@@ -21,8 +21,10 @@ import { GAME } from './constants.js';
 import { achievements } from './achievements.js';
 import { input, input2 } from './input.js';
 import { audio } from './audio.js';
+import { DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { sprites } from './sprites.js';
-import { drawText, drawTextOutlined } from './pixelfont.js';
+import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
+import { actionPrompt } from './control_prompts.js';
 
 // Layout — matches fps_arena's third-person framing
 const VANISH_X    = GAME.W / 2;
@@ -65,6 +67,8 @@ const FIRE_RATE = 4;
 const OVERHEAT_RATE = 1.4;
 const OVERHEAT_COOLDOWN = 0.8;
 const OVERHEAT_MAX = 100;
+const WAVE_BREAK_FRAMES = 60;
+const BOSS_APPROACH_FRAMES = 90;
 
 const MONSTER_HP_BASE = 3;
 const MONSTER_BASE_SPEED = 0.0035;    // depth advance per frame (t goes 0→1)
@@ -125,12 +129,39 @@ function depthY(t) {
     return VANISH_Y + (RAIL_Y - VANISH_Y) * t;
 }
 
+// Entry point of a moving tracer into a painted target rectangle. Depth is
+// already projected into this rectangle; testing a second, unrelated depth
+// coordinate made accurate crosshair shots pass through visible monsters.
+function tracerEntry(x0, y0, x1, y1, x, y, w, h) {
+    let enter = 0, leave = 1;
+    for (const [origin, delta, lo, hi] of [
+        [x0, x1 - x0, x, x + w], [y0, y1 - y0, y, y + h],
+    ]) {
+        if (Math.abs(delta) < 1e-8) {
+            if (origin < lo || origin > hi) return null;
+            continue;
+        }
+        const a = (lo - origin) / delta, b = (hi - origin) / delta;
+        enter = Math.max(enter, Math.min(a, b));
+        leave = Math.min(leave, Math.max(a, b));
+        if (enter > leave) return null;
+    }
+    return enter;
+}
+
 export class TurretArena {
     constructor(stageData, ctx, game) {
         this.game = game;
         this.ctx = ctx || game?.ctx;
         this.data = stageData || {};
         this.t = 0;
+        // Match the other native engines: integer hearts encode incoming
+        // damage difficulty, while bosses use half-strength HP scaling.
+        // Daily runs stay on the fixed Normal profile for comparable scores.
+        const diff = game?.dailyMode ? DIFFICULTY_MULTS.normal : difficultyMults();
+        this._playerMaxHp = Math.max(2, Math.round(6 / diff.taken));
+        this._diffEnemyHp = diff.enemyHp;
+        this._diffBossHp = 1 + (diff.enemyHp - 1) * 0.5;
 
         // R708: true duo — two gunners manning the SAME emplacement.
         // Each gunner owns their aim/fire/heat/grenades (and kill/score
@@ -167,7 +198,13 @@ export class TurretArena {
 
         this.waveIdx = 0;
         this.waveSpawned = 0;
-        this.waveSpawnT = -60;            // 1s breather before first wave
+        this.waveSpawnT = 0;
+        // R717: count recovery separately from the intra-wave spawn gap.
+        // The first target arrives one second after controls become active,
+        // following the existing 90-frame native title overlay.
+        this.waveBreakT = WAVE_BREAK_FRAMES;
+        this.waveBreakTotal = WAVE_BREAK_FRAMES;
+        this._waveBreakCleared = false;
         this.phase = 'fight';
         this.clearT = 0;
 
@@ -181,8 +218,8 @@ export class TurretArena {
     _makeGunner(pIdx) {
         return {
             pIdx,
-            hp: 6,
-            maxHp: 6,
+            hp: this._playerMaxHp,
+            maxHp: this._playerMaxHp,
             lives: 3,
             iframes: 0,
             score: 0,
@@ -259,21 +296,30 @@ export class TurretArena {
     // input and P2 on input2 through the exact same body.
     _tickPlayer(p, src = input) {
         const ax = src.axis();
-        // Move crosshair via stick / arrows
+        // Right stick moves the reticle, while arrows / left stick remain
+        // available. Read live deflection, not the latched platformer aim.
+        // In duo, the pad belongs exclusively to the second gunner even
+        // while P1's keyboard or mouse is the most recently used device.
+        const stick = src.getAimStick?.() || { x: 0, y: 0 };
+        const padOwnsAim = this.duo ? p.pIdx === 1 : input.activeDevice === 'gamepad';
+        const aim = padOwnsAim && (stick.x || stick.y) ? stick : ax;
         const aimSpeed = 2.4;
-        p.aimX += ax.x * aimSpeed;
-        p.aimY += ax.y * aimSpeed;
+        p.aimX += aim.x * aimSpeed;
+        p.aimY += aim.y * aimSpeed;
         p.aimX = Math.max(CROSSHAIR_MIN_X, Math.min(CROSSHAIR_MAX_X, p.aimX));
         p.aimY = Math.max(CROSSHAIR_MIN_Y, Math.min(CROSSHAIR_MAX_Y, p.aimY));
 
-        // Mouse aim (if available via input.mouseX/Y) — P1 only; the duo
-        // split gives P2 keyboard/pad axis, there is no second pointer.
-        if (p.pIdx !== 1 && input.mouseX != null) {
-            const sx = input.screenToInternalX?.(input.mouseX);
-            const sy = input.screenToInternalY?.(input.mouseY);
-            if (sx != null && sy != null) {
-                p.aimX = Math.max(CROSSHAIR_MIN_X, Math.min(CROSSHAIR_MAX_X, sx));
-                p.aimY = Math.max(CROSSHAIR_MIN_Y, Math.min(CROSSHAIR_MAX_Y, sy));
+        // Pointer coordinates already use internal canvas pixels. Consume
+        // only fresh movement/clicks so stale mouse aim cannot fight arrows,
+        // touch controls, or a controller after a device change.
+        if (p.pIdx !== 1) {
+            const pointer = src.getPointerAim?.();
+            if (pointer && pointer.revision !== (p._pointerAimRevision || 0)) {
+                p._pointerAimRevision = pointer.revision;
+                if (input.activeDevice !== 'gamepad' && Number.isFinite(pointer.x) && Number.isFinite(pointer.y)) {
+                    p.aimX = Math.max(CROSSHAIR_MIN_X, Math.min(CROSSHAIR_MAX_X, pointer.x));
+                    p.aimY = Math.max(CROSSHAIR_MIN_Y, Math.min(CROSSHAIR_MAX_Y, pointer.y));
+                }
             }
         }
 
@@ -402,98 +448,57 @@ export class TurretArena {
     _tickBullets() {
         for (let i = this.bullets.length - 1; i >= 0; i--) {
             const b = this.bullets[i];
-            // Advance bullet t backwards (toward vanishing point)
-            b.t -= BULLET_SPEED;
+            const oldX = b.x, oldY = b.y;
+            b.t = Math.max(0, b.t - BULLET_SPEED);
             b.life--;
-            if (b.t <= 0 || b.life <= 0) {
+            if (b.life <= 0) {
                 this.bullets.splice(i, 1);
                 continue;
             }
-            // Position interpolation: at t=1 at startX/Y, at t=0 at aimX/Y
             b.x = b.startX + (b.ax - b.startX) * (1 - b.t);
             b.y = b.startY + (b.ay - b.startY) * (1 - b.t);
-            // Check monster collision — monsters live in depth space
+            // Match the visible tracer to the visible target. Test the final
+            // endpoint before retiring the shot and choose the first contact
+            // along this frame's path, regardless of enemy insertion order.
+            let hit = null;
+            const consider = (target, isBoss, x, y, w, h) => {
+                const entry = tracerEntry(oldX, oldY, b.x, b.y, x, y, w, h);
+                if (entry != null && (!hit || entry < hit.entry)) hit = { target, isBoss, entry };
+            };
             for (const m of this.monsters) {
                 if (!m.alive) continue;
-                // R567c: t window widened 0.06→0.10. With BULLET_SPEED 0.05/f
-                // a bullet only spends ~2 frames in a 0.06 window — hit rate
-                // was abysmal. 0.10 = ~4 frames of "hittable" time, matches
-                // how a tracer actually crosses the depth space visually.
-                if (Math.abs(b.t - m.t) > 0.10) continue;
-                const ms = depthScale(m.t);
-                // R567c: hitbox now matches the full painted walk-cycle
-                // sprite size (h * 1.5 — sprite includes legs that hang
-                // below the chassis). Was h-only which meant the bullet
-                // could pass through the visible legs without registering.
-                const visH = m.h * 1.5;
-                const mx = depthX(m.lane, m.t) - (m.w * ms) / 2;
-                const my = depthY(m.t) - (visH * ms);
-                const mw = m.w * ms;
-                const mh = visH * ms;
-                if (b.x >= mx && b.x <= mx + mw &&
-                    b.y >= my && b.y <= my + mh) {
-                    m.hp--;
-                    m.hitFlash = 5;
-                    this.bullets.splice(i, 1);
-                    this.explosions.push({
-                        x: b.x, y: b.y, t: m.t, age: 0, maxAge: 8,
-                        color: '#a0d0ff', small: true,
-                    });
-                    // R528: damage number floats up from impact
-                    this.damageNumbers.push({
-                        x: b.x, y: b.y,
-                        vy: -0.8,
-                        age: 0, maxAge: 30,
-                        value: '1',
-                        color: '#ffe070',
-                    });
-                    if (m.hp <= 0) this._killMonster(m, b._pIdx || 0);
-                    else audio.sfx?.('hit');
-                    break;
-                }
+                const scale = depthScale(m.t);
+                const width = m.w * scale, height = m.h * 1.5 * scale;
+                consider(m, false, depthX(m.lane, m.t) - width / 2,
+                    depthY(m.t) - height, width, height);
             }
-            // R526: bullet vs Voltron — boss lives in screen-coords, not
-            // depth-receding. Check against its bounding box.
-            // R567c: dropped `b.t < 0.35` gate. That gate assumed Voltron
-            // sat at back-wall depth, but Voltron's screen position is
-            // BOTTOM of screen near the player. A bullet aimed at its
-            // center body never reached t<0.35 — collision never fired,
-            // boss was untouchable. Now: any bullet whose screen-XY hits
-            // Voltron's painted box counts.
-            if (this.voltron && this.voltron.hp > 0) {
-                const v = this.voltron;
-                const vw = VOLTRON_W * v.scale;
-                const vh = VOLTRON_H * v.scale;
-                const vx = v.x - vw / 2;
-                const vy = v.y - vh;
-                if (b.x >= vx && b.x <= vx + vw &&
-                    b.y >= vy && b.y <= vy + vh) {
-                    v.hp--;
-                    v.hitFlash = 6;
-                    // 30f window of HURT face after each hit
-                    v.face = FACE_HURT;
-                    v.faceLockT = 10;
-                    this.bullets.splice(i, 1);
-                    this.explosions.push({
-                        x: b.x, y: b.y, age: 0, maxAge: 10,
-                        color: '#a0d0ff', small: true,
-                    });
-                    // R528: damage number — bigger pop for boss hits
-                    this.damageNumbers.push({
-                        x: b.x, y: b.y,
-                        vy: -1.0,
-                        age: 0, maxAge: 36,
-                        value: '1',
-                        color: v.phase === 2 ? '#ff8060' : '#ffe070',
-                        big: true,
-                    });
-                    if (v.hp <= 0) {
-                        this._triggerVoltronDeath(b._pIdx || 0);
-                    } else {
-                        audio.sfx?.('bossHit');
-                    }
-                    break;
-                }
+            const v = this.voltron;
+            if (v && v.hp > 0) {
+                const width = VOLTRON_W * v.scale, height = VOLTRON_H * v.scale;
+                consider(v, true, v.x - width / 2, v.y - height, width, height);
+            }
+            if (hit) {
+                const target = hit.target;
+                const x = oldX + (b.x - oldX) * hit.entry;
+                const y = oldY + (b.y - oldY) * hit.entry;
+                target.hp--;
+                target.hitFlash = hit.isBoss ? 6 : 5;
+                this.bullets.splice(i, 1);
+                this.explosions.push({ x, y, t: hit.isBoss ? undefined : target.t,
+                    age: 0, maxAge: hit.isBoss ? 10 : 8, color: '#a0d0ff', small: true });
+                this.damageNumbers.push({ x, y, vy: hit.isBoss ? -1 : -0.8,
+                    age: 0, maxAge: hit.isBoss ? 36 : 30, value: '1',
+                    color: hit.isBoss && target.phase === 2 ? '#ff8060' : '#ffe070', big: hit.isBoss });
+                if (hit.isBoss) {
+                    target.face = FACE_HURT;
+                    target.faceLockT = 10;
+                    if (target.hp <= 0) this._triggerVoltronDeath(b._pIdx || 0);
+                    else audio.sfx?.('bossHit');
+                } else if (target.hp <= 0) {
+                    this._killMonster(target, b._pIdx || 0);
+                } else audio.sfx?.('hit');
+            } else if (b.t <= 0) {
+                this.bullets.splice(i, 1);
             }
         }
     }
@@ -647,7 +652,7 @@ export class TurretArena {
         // Stride for stomping
         v.stride += 0.06;
         // Phase transition at 50% HP
-        if (v.hp <= VOLTRON_HP / 2 && v.phase === 1) {
+        if (v.hp <= v.maxHp / 2 && v.phase === 1) {
             v.phase = 2;
             v.face = FACE_SCREAM;
             v.faceLockT = 60;
@@ -963,29 +968,45 @@ export class TurretArena {
         if (this._bossNameplateT > 0) this._bossNameplateT--;
         if (this.waveIdx >= WAVES.length) return;
         const wave = WAVES[this.waveIdx];
+        const endingBreak = this.waveBreakT > 0;
+        if (endingBreak && --this.waveBreakT > 0) return;
         if (wave.isVoltron) {
             if (!this.voltron && !this._voltronSpawned) {
-                this.waveSpawnT++;
-                // R567h: fire bossSpotted sting + start the name-plate
-                // overlay on the FIRST frame of the build-up so the boss
-                // approach has impact before CRTRON renders.
-                if (this.waveSpawnT === 1) {
-                    audio.sfx?.('bossSpotted');
-                    this._bossNameplateT = 90;     // 90f hold for the name plate
-                }
-                if (this.waveSpawnT >= 60) {
-                    this._spawnVoltron();
-                    this._voltronSpawned = true;
-                }
+                this._spawnVoltron();
+                this._voltronSpawned = true;
             }
             return;
         }
         if (this.waveSpawned >= wave.count) return;
-        this.waveSpawnT++;
+        // No second hidden gap after the countdown. Later enemies retain
+        // their authored cadence, count, speed and health.
+        if (endingBreak) this.waveSpawnT = wave.gap;
+        else this.waveSpawnT++;
         if (this.waveSpawnT >= wave.gap) {
             this.waveSpawnT = 0;
             this._spawnMonster(wave);
             this.waveSpawned++;
+        }
+    }
+
+    _startWaveBreak() {
+        const bossNext = !!WAVES[this.waveIdx]?.isVoltron;
+        this.waveSpawnT = 0;
+        this.waveBreakT = bossNext ? BOSS_APPROACH_FRAMES : WAVE_BREAK_FRAMES;
+        this.waveBreakTotal = this.waveBreakT;
+        this._waveBreakCleared = true;
+        // The old 128–140-frame empty intervals allowed a full cooldown.
+        // Make that recovery an explicit clear reward when shortening them.
+        // Both gunners keep their aim, ammo, score, health and repair pool.
+        for (const p of this.players) {
+            p.heat = 0;
+            p.overheated = false;
+        }
+        if (bossNext) {
+            this._bossNameplateT = BOSS_APPROACH_FRAMES;
+            audio.sfx?.('bossSpotted');
+        } else {
+            audio.sfx?.('pickup');
         }
     }
 
@@ -1000,15 +1021,17 @@ export class TurretArena {
             targetScale: 0.9,
             // R708: duo scales the boss 1.25x (half strength vs regulars,
             // same convention as R699/R707)
-            hp: Math.ceil(VOLTRON_HP * this._duoBossMul),
-            maxHp: Math.ceil(VOLTRON_HP * this._duoBossMul),
+            hp: Math.ceil(VOLTRON_HP * this._diffBossHp * this._duoBossMul),
+            maxHp: Math.ceil(VOLTRON_HP * this._diffBossHp * this._duoBossMul),
             hitFlash: 0,
             face: FACE_ANGRY,
             faceT: 0,
             faceLockT: 60,                // forces ANGRY for first 60f
             phase: 1,
             // Attack pattern state
-            attackCD: 90,
+            // Grow-in remains 90f, then a full second before the first
+            // attack. Subsequent phase-one/two cadences stay 75f/45f.
+            attackCD: 60,
             attackIdx: 0,
             barkCD: 180,
             barkIdx: 0,
@@ -1038,8 +1061,8 @@ export class TurretArena {
             speed: MONSTER_BASE_SPEED * wave.speedMul,
             // R708: duo scales monster HP 1.5x (same convention as the
             // platformer's R699 duoHpMult and beatem_up's R707).
-            hp: Math.ceil(MONSTER_HP_BASE * wave.hpMul * this._duoEnemyMul),
-            maxHp: Math.ceil(MONSTER_HP_BASE * wave.hpMul * this._duoEnemyMul),
+            hp: Math.ceil(MONSTER_HP_BASE * wave.hpMul * this._diffEnemyHp * this._duoEnemyMul),
+            maxHp: Math.ceil(MONSTER_HP_BASE * wave.hpMul * this._diffEnemyHp * this._duoEnemyMul),
             hitFlash: 0,
             alive: true,
             isBoss,
@@ -1097,12 +1120,7 @@ export class TurretArena {
         if (this.waveSpawned >= wave.count && this.monsters.every(m => !m.alive)) {
             this.waveIdx++;
             this.waveSpawned = 0;
-            if (this.waveIdx >= WAVES.length) {
-                // Voltron wave is next — let _tickWave spawn it after a beat
-                this.waveSpawnT = -60;
-            } else {
-                this.waveSpawnT = -90;
-            }
+            this._startWaveBreak();
         }
     }
 
@@ -2450,7 +2468,10 @@ export class TurretArena {
         const ctx = this.ctx;
         const p = this.player;
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        ctx.fillRect(4, 4, 8 + 6 * 8, 10);
+        // Easy has 12 hearts. Size the backing and adjacent repair counter
+        // from the actual count so extra hearts cannot overwrite the pool.
+        const hpWidth = 8 + p.maxHp * 8;
+        ctx.fillRect(4, 4, hpWidth, 10);
         for (let i = 0; i < p.maxHp; i++) {
             ctx.fillStyle = i < p.hp ? '#ff5040' : '#3a1a1a';
             ctx.fillRect(6 + i * 8, 6, 6, 6);
@@ -2459,9 +2480,10 @@ export class TurretArena {
         // (solo has no lives concept on this engine — rig death is final).
         if (this.duo) {
             ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            ctx.fillRect(62, 4, 20, 10);
+            const repairX = 4 + hpWidth + 2;
+            ctx.fillRect(repairX, 4, 20, 10);
             drawText(ctx, 'x' + Math.max(0, this.game?.sharedLives ?? 0),
-                     64, 6, '#ffcc80', 1, 'left');
+                     repairX + 2, 6, '#ffcc80', 1, 'left');
         }
         const total = WAVES.length;
         const txt = 'WAVE ' + Math.min(this.waveIdx + 1, total) + ' / ' + total;
@@ -2519,8 +2541,22 @@ export class TurretArena {
         // the OVERHEATED blink above (different row) — a new player who melts
         // the gun in wave 1 needs the reminder most.
         if (this.waveIdx === 0) {
-            drawText(ctx, 'AIM ARROWS   HOLD X FIRE   V GRENADE',
-                     GAME.W / 2, GAME.H - 14, '#c0a0d0', 1, 'center');
+            this._drawControlHint(GAME.H - 24);
+        }
+        // R717: a short, readable recovery beat replaces an unexplained
+        // empty arena. The shrinking rail shows exactly when action resumes.
+        if (this.waveBreakT > 0 && this._introT <= 0 && !WAVES[this.waveIdx]?.isVoltron) {
+            const seconds = Math.ceil(this.waveBreakT / 60);
+            const header = this._waveBreakCleared ? `WAVE ${this.waveIdx} CLEAR` : 'INCOMING';
+            const detail = this._waveBreakCleared ? `COOLED - NEXT IN ${seconds}` : `WAVE 1 IN ${seconds}`;
+            ctx.fillStyle = '#0a1216';
+            ctx.fillRect(68, 38, 120, 26);
+            drawText(ctx, header, GAME.W / 2, 42, '#ffe070', 1, 'center');
+            drawText(ctx, detail, GAME.W / 2, 52, '#7cf49a', 1, 'center');
+            ctx.fillStyle = '#284840';
+            ctx.fillRect(72, 62, 112, 2);
+            ctx.fillStyle = '#7cf49a';
+            ctx.fillRect(72, 62, Math.ceil(112 * this.waveBreakT / this.waveBreakTotal), 2);
         }
         // R567h: boss-name plate during the pre-Voltron build-up. Slide-in
         // from top with red-glow + name reveal. Anchored at top-center,
@@ -2554,7 +2590,27 @@ export class TurretArena {
             ctx.globalAlpha = npAlpha * pulse;
             drawTextOutlined(ctx, 'CRTRON', GAME.W / 2, by + 13, '#ffe070', '#1a0000', 1, 'center');
             ctx.restore();
+            if (this.waveBreakT > 0) {
+                drawTextOutlined(ctx, 'WEAPONS COOLED', GAME.W / 2, 68, '#7cf49a', '#0a1216', 1, 'center');
+            }
         }
+    }
+
+    _controlHintLines() {
+        const prompt = action => actionPrompt(action, { compact: true });
+        const actions = input.activeDevice === 'touch'
+            ? `HOLD ${prompt('shoot')}  TAP ${prompt('grenade')}`
+            : `HOLD ${prompt('shoot')} FIRE  ${prompt('grenade')} BOMB`;
+        return [`${prompt('aim')} AIM`, actions];
+    }
+
+    _drawControlHint(y) {
+        this._controlHintLines().forEach((line, row) => {
+            // Named/rebound keyboard keys can be longer than face buttons.
+            // Keep both rows inside the 256px canvas even for unusual keys.
+            const scale = Math.min(1, (GAME.W - 16) / textWidth(line));
+            drawText(this.ctx, line, GAME.W / 2, y + row * 10, '#c0a0d0', scale, 'center');
+        });
     }
 
     _drawIntro() {
@@ -2569,7 +2625,7 @@ export class TurretArena {
         ctx.save();
         ctx.globalAlpha = alpha;
         drawTextOutlined(ctx, 'HOLD THE LINE', GAME.W / 2, titleY, '#ffe070', '#1a0a14', 2, 'center');
-        drawText(ctx, 'AIM ARROWS   HOLD X FIRE   V GRENADE', GAME.W / 2, subY, '#c0a0d0', 1, 'center');
+        this._drawControlHint(subY);
         ctx.restore();
     }
 

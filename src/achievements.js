@@ -180,6 +180,7 @@ class Achievements {
             // THE COMPETITION (stage 26). Gates co-op menu visibility AND
             // the BONZI gallery entries.
             bonziDefeated: false,
+            bonziSightings: 0,
             // R695: lifetime totals for the STATS screen. Unlike the
             // run-cumulative snapshot fields above (totalKills etc., which
             // reset every run and are NOT persisted), everything in here is
@@ -308,6 +309,7 @@ class Achievements {
                 this.stats.duoTouchRevives       = Math.max(0, data.stats.duoTouchRevives | 0);
                 this.stats.bestDuoEndlessWave    = Math.max(0, data.stats.bestDuoEndlessWave | 0);
                 this.stats.bonziDefeated         = data.stats.bonziDefeated === true;
+                this.stats.bonziSightings        = Math.max(0, Math.min(999, Number(data.stats.bonziSightings) || 0));
                 // R695: lifetime STATS-screen totals. Type-guard each field —
                 // a save written by a pre-695 build simply has no life block.
                 if (data.stats.life && typeof data.stats.life === 'object') {
@@ -385,6 +387,7 @@ class Achievements {
                     duoTouchRevives:       this.stats.duoTouchRevives | 0,
                     bestDuoEndlessWave:    this.stats.bestDuoEndlessWave | 0,
                     bonziDefeated:         this.stats.bonziDefeated === true,
+                    bonziSightings:        this.stats.bonziSightings || 0,
                     // R695: lifetime STATS-screen totals.
                     life: this.stats.life,
                 },

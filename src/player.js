@@ -5,12 +5,33 @@ import { GAME, STATE, AIM, WEAPON, HURT_FLASH, AMBIENT, STAGES } from './constan
 import { input } from './input.js';
 import { audio } from './audio.js';
 import { particles } from './particles.js';
-import { drawClippyFrame, getSpriteDims, getFrameAnchorX, sprites } from './sprites.js';
+import { drawClippyFrame, getSpriteDims, getFrameAnchorX, getFrameMuzzle, sprites } from './sprites.js';
 import { drawText } from './pixelfont.js';
 import { options } from './options.js';
+import { chainsawBlade, chainsawContact, chainsawCanReach } from './chainsaw.js';
+import { playerArtFrame, playerFrameData } from './r720-player-art.js';
+import { MOVE_FRAMES } from './r722-movement-art.js';
+import { GRAPPLE_RELEASE_FRAMES } from './r725-player-art.js';
+import { THUNDER_BOLT_LIFE, drawThunderBolt } from './thunder.js';
 
 // Quick alias so the call site reads cleanly.
 const spriteDims = getSpriteDims;
+
+// R713: body recoil belongs to the weapon, not to the camera. Small energy
+// pulses recover quickly; the shotgun/launcher have a heavier, longer settle.
+// The painted muzzle follows these offsets; movement and fire rate do not.
+const RECOIL_FEEL = {
+    MG:       { kick: 2,   lift: 0.5, recovery: 1.4 },
+    SPREAD:   { kick: 3,   lift: 0.7, recovery: 1.1 },
+    LASER:    { kick: 1,   lift: 0,   recovery: 2 },
+    FLAME:    { kick: 0.5, lift: 0,   recovery: 2 },
+    HOMING:   { kick: 4,   lift: 0.8, recovery: 0.8 },
+    THUNDER:  { kick: 2,   lift: 0.3, recovery: 1.5 },
+    SHOTGUN:  { kick: 4,   lift: 1,   recovery: 0.7 },
+    CHAINSAW: { kick: 0,   lift: 0,   recovery: 1 },
+    BANANA:   { kick: 1.5, lift: 0.3, recovery: 1.2 },
+    CHARGED:  { kick: 4,   lift: 1,   recovery: 1 },
+};
 
 // Per-stage rim-light palette. `side` = which side of the sprite the
 // dominant light hits (-1 left, +1 right). `top` = whether to also
@@ -43,14 +64,14 @@ export const CHARACTER_PROFILE = {
 };
 const JUMP_CUT = 0.42;       // velocity * this when jump released early
 const SLIDE_V = 3.2;
-const SLIDE_FRAMES = 22;
+const SLIDE_FRAMES = MOVE_FRAMES.slide;
 const ROLL_V = 2.8;
-const ROLL_FRAMES = 26;
+const ROLL_FRAMES = MOVE_FRAMES.roll;
 const DASH_ATK_V = 3.6;        // faster than roll, shorter
-const DASH_ATK_FRAMES = 18;
+const DASH_ATK_FRAMES = MOVE_FRAMES.dashAttack;
 const DASH_ATK_DAMAGE = 3;     // knife slash damage
 const BACKDASH_V = 3.4;
-const BACKDASH_FRAMES = 16;
+const BACKDASH_FRAMES = MOVE_FRAMES.backdash;
 const DOUBLE_TAP_WINDOW = 18;  // frames between taps to count as double-tap
 const HURT_FRAMES = 36;
 const IFRAMES = 90;
@@ -249,11 +270,8 @@ export class Player {
         // Doom-mode colored keycards. Reset every stage in resetForStage().
         this.hasExitKey = false;
 
-        // R216: MG charged-shot state. Hold SHOOT while standing still
-        // on the ground (no horizontal input, no jump) to charge for
-        // CHARGE_FRAMES; release after full charge to fire a fat
-        // piercing burst. Doesn't apply to other weapons — they spam
-        // through the held key as usual. Reset on any move/jump/swap.
+        // MG charged-shot state. Hold DOWN + SHOOT on the ground and
+        // release for a piercing burst; a short tap fires a normal round.
         this._chargeTimer = 0;
         this._chargeActive = false;
 
@@ -284,6 +302,7 @@ export class Player {
         this.backdashTimer = 0;
         this.spinJump = false;
         this.spinAngle = 0;
+        this._spinJumpVisual = false;
 
         // Double-tap tracking for roll
         this.lastLeftTap = -999;
@@ -334,6 +353,13 @@ export class Player {
 
         // Recoil visual offset
         this.recoilTimer = 0;
+        this._chainsawRevTimer = 0;
+        this._chainsawAge = 0;
+        this._chainsawHitTimer = 0;
+        this._chainsawSfxCooldown = 0;
+        this._chainsawImpactCooldown = 0;
+        this._chainsawContacts = new Set();
+        this._shotRecoil = null;
 
         // MG heat meter — 0..100. Each MG shot adds 8, idle decay -1.5/frame.
         // At 100 the gun overheats: forced lock for 30 frames, vented-puff
@@ -352,6 +378,7 @@ export class Player {
         this._grappleTipX = 0;
         this._grappleTipY = 0;
         this._grappleCooldown = 0;
+        this._grappleReleaseFrames = 0;
         // Ledge-grab — STATE.LEDGE_HANG anchors to (x, y) of the top-left
         // corner of the ledge tile. STATE.LEDGE_CLIMB tweens from hang
         // position to landing position over LEDGE_CLIMB_F frames.
@@ -411,7 +438,37 @@ export class Player {
         // state and Clippy ends up frozen or falling through the floor.
         this.state = STATE.IDLE;
         this.h = STAND_HEIGHT;
+        this.vx = 0;
+        this.vy = 0;
+        this.hurtTimer = 0;
+        this.knockX = 0;
+        this.deathTimer = 0;
+        this.fireCooldown = 0;
+        this.mgHeat = 0;
+        this.mgVentLock = 0;
+        this.recoilTimer = 0;
+        this._chainsawRevTimer = 0;
+        this._chainsawAge = 0;
+        this._chainsawHitTimer = 0;
+        this._chainsawSfxCooldown = 0;
+        this._chainsawImpactCooldown = 0;
+        this._chainsawContacts = new Set();
+        this._shotRecoil = null;
+        this._chargeTimer = 0;
+        this._chargeActive = false;
+        this.comboTimer = 0;
+        this.bulletTimeFrames = 0;
+        this.spinAngle = 0;
+        this._spinJumpVisual = false;
+        this.aimLocked = false;
+        this.tapHistory.length = 0;
+        this._afterimages.length = 0;
+        this._ledgeAnchor = null;
+        this._ledgeFacing = 0;
+        this._ledgeClimbT = 0;
+        this._ledgeCooldown = 0;
         this.onGround = false;
+        this.onLadder = false;
         this.onCover = false;
         this.coverHp = 5;
         this.coyote = 0;
@@ -425,6 +482,7 @@ export class Player {
         this._grappleCooldown = 0;
         this._grappleTimer = 0;
         this._grappleStuck = 0;
+        this._grappleReleaseFrames = 0;
         // R164: clear taunt cooldown so the next stage's first kill can fire
         // a welcome taunt instead of being suppressed by stale state from
         // the previous stage's final kill.
@@ -442,11 +500,18 @@ export class Player {
         // Cache camera origin for aim-relative-to-screen calculation
         if (camera) { this._cameraX = camera.viewX; this._cameraY = camera.viewY; }
         else { this._cameraX = this._cameraX || 0; this._cameraY = this._cameraY || 0; }
+        this._updateChainsawAnimation();
         // Bullet-time slows everything else; player still moves normally.
         if (this.bulletTimeFrames > 0) this.bulletTimeFrames--;
 
         if (this.state === STATE.DIE) {
             this.deathTimer++;
+            // Effects belong to simulation, so extra renders and pause cannot
+            // duplicate the same opening burst or consume random numbers.
+            if (this.deathTimer < 20 && this.deathTimer % 6 === 0) {
+                particles.hitSpark(this.x + this.w / 2 + (Math.random() - 0.5) * 8,
+                    this.y + this.h / 2 + (Math.random() - 0.5) * 8, '#ffe070');
+            }
             this.vy += GAME.GRAVITY * this.gravityMult;
             this.vy = Math.min(this.vy, GAME.MAX_FALL);
             // Light horizontal drift so Clippy arcs sideways instead of
@@ -519,6 +584,12 @@ export class Player {
         if (this.mgHeat > 0) this.mgHeat = Math.max(0, this.mgHeat - 1.5);
         if (this.mgVentLock > 0) this.mgVentLock--;
         if (this._grappleCooldown > 0) this._grappleCooldown--;
+        if (this._grappleReleaseFrames > 0) {
+            if (this.onGround || ![STATE.JUMP,STATE.FALL].includes(this.state)
+                || this.input.isPressed('jump') || this.input.isPressed('special')
+                || this.input.isHeld('shoot')) this._grappleReleaseFrames = 0;
+            else this._grappleReleaseFrames--;
+        }
         if (this._tauntCooldown > 0) this._tauntCooldown--;
         // R180: shield tick — read input, manage cooldown / recharge / FX
         // timers, set shieldActive flag for hurt() and draw paths to consume.
@@ -582,17 +653,17 @@ export class Player {
                     10 + Math.random() * 4, '#c0a080', 1, 0.04
                 );
             }
-            if (this.slideTimer <= 0) this._endSlide();
+            if (this.slideTimer <= 0) this._endSlide(level);
             // Allow shooting during slide
-            if (this.input.isHeld('shoot') && this.fireCooldown <= 0) this._shoot();
+            if (this.input.isHeld('shoot') && this.fireCooldown <= 0) this._shoot(level);
             // SLIDE-CANCEL: pressing special (C) mid-slide pivots into the
             // knife-strike dash. Preserves forward momentum, transfers most
             // of the slide's i-frames into the dash window, and rewards skilled
             // chaining — slide under a sniper's bullet, cancel into a knife
             // strike on the enemy behind. Costs the rest of the slide window
             // but adds the full dash damage frame.
-            if (this.input.isPressed('special') && this.state !== STATE.DASH_ATTACK) {
-                this._endSlide();
+            if (this.input.isPressed('special') && this.state !== STATE.DASH_ATTACK
+                && this._endSlide(level)) {
                 this.state = STATE.DASH_ATTACK;
                 this.dashAtkTimer = DASH_ATK_FRAMES;
                 this.dashAtkHits = new Set();
@@ -604,7 +675,10 @@ export class Player {
             this.rollTimer--;
             this.vx = this.facing * ROLL_V * (this.rollTimer / ROLL_FRAMES + 0.5);
             this.vy += GAME.GRAVITY * this.gravityMult;
-            if (this.rollTimer <= 0) { this.state = STATE.IDLE; this.h = STAND_HEIGHT; this.iFrames = Math.max(this.iFrames, 4); }
+            if (this.rollTimer <= 0) {
+                this.state = this._setStanceHeight(STAND_HEIGHT, level) ? STATE.IDLE : STATE.CRAWL;
+                this.iFrames = Math.max(this.iFrames, 4);
+            }
         } else if (this.state === STATE.DASH_ATTACK) {
             this.dashAtkTimer--;
             // Linear lunge with brief tail-off — front-loaded for snap
@@ -654,7 +728,7 @@ export class Player {
                 }
             }
             // Can shoot while backdashing — Contra style
-            if (this.input.isHeld('shoot') && this.fireCooldown <= 0) this._shoot();
+            if (this.input.isHeld('shoot') && this.fireCooldown <= 0) this._shoot(level);
         } else if (this.state === STATE.CLIMB) {
             this._handleClimb(level);
         } else if (this.state === STATE.GRAPPLE) {
@@ -716,6 +790,18 @@ export class Player {
             }
         }
         if (this._ledgeCooldown > 0) this._ledgeCooldown--;
+
+        // Hurt, jump, ladder, and special moves can interrupt a low stance.
+        // Restore its full hitbox as soon as there is room above the feet.
+        if (![STATE.CROUCH, STATE.PRONE, STATE.CRAWL, STATE.SLIDE, STATE.ROLL].includes(this.state)) {
+            this._setStanceHeight(STAND_HEIGHT, level);
+        }
+        // An interrupted charge must not survive a dash, hit, or climb and
+        // unexpectedly discharge when ordinary controls resume.
+        if (![STATE.IDLE, STATE.RUN, STATE.CROUCH, STATE.CRAWL, STATE.PRONE].includes(this.state)) {
+            this._chargeTimer = 0;
+            this._chargeActive = false;
+        }
 
         // Move and resolve collision
         const prevY = this.y + this.h;
@@ -1094,7 +1180,8 @@ export class Player {
         // Horizontal movement
         const canMove = !this.aimLocked && this.state !== STATE.PRONE;
         if (canMove && lookX !== 0) {
-            this.facing = lookX;
+            // Pointer/stick aim owns the gun direction while strafing.
+            if (!this.input.aimActive) this.facing = lookX;
             // R418: rage boosts ground speed +50% — Clippy SPRINTS through enemies
             const rageMul = this.rageFrames > 0 ? 1.5 : 1;
             const charAccelMul = this._profile.accelMul;
@@ -1125,20 +1212,23 @@ export class Player {
                 // Crawl: prone + moving
                 if (this.state !== STATE.CRAWL) this._enterCrawl();
             } else {
-                this._enterCrouch();
+                this._enterCrouch(level);
             }
         } else if (this.state === STATE.CROUCH || this.state === STATE.PRONE || this.state === STATE.CRAWL) {
-            this._exitCrouch();
+            this._exitCrouch(level);
         }
 
-        // Jump (with buffer + coyote). Super Contra style: ALWAYS spin in air.
-        if ((this.input.isPressed('jump') || this.input.isBuffered('jump')) && this.coyote > 0 && this.state !== STATE.SLIDE) {
+        // Normal jumps show rise/apex/fall art; air and wall jumps retain a flip.
+        // This is a visual distinction only; movement and jump timing are unchanged.
+        if ((this.input.isPressed('jump') || this.input.isBuffered('jump')) && this.coyote > 0
+            && this.state !== STATE.SLIDE && this._setStanceHeight(STAND_HEIGHT, level)) {
             this.input.consume('jump');
             this.vy = JUMP_V * this._profile.jumpMul;
             this.onGround = false;
             this.coyote = 0;
             this.state = STATE.SPIN_JUMP;
             this.spinAngle = 0;
+            this._spinJumpVisual = false;
             audio.sfx('jump');
         }
         // Mid-air jump press — try wall-jump first, fall through to
@@ -1163,6 +1253,7 @@ export class Player {
                     this.airJumpsLeft = 1; // refresh — chain wall-jumps along a tall surface
                     this.state = STATE.SPIN_JUMP;
                     this.spinAngle = 0;
+                    this._spinJumpVisual = true;
                     audio.sfx('jump');
                     const dustX = this.x + (leftWall ? 0 : this.w);
                     particles.dust(dustX, this.y + this.h - 4);
@@ -1176,6 +1267,7 @@ export class Player {
                 this.vy = JUMP_V * 0.85;
                 this.state = STATE.SPIN_JUMP;
                 this.spinAngle = 0;
+                this._spinJumpVisual = true;
                 audio.sfx('jump');
                 // Visual: ring puff at feet to telegraph the double-jump
                 particles.dust(this.x + this.w / 2, this.y + this.h);
@@ -1217,21 +1309,28 @@ export class Player {
             // While charging, suppress normal MG fire by not calling _shoot.
             return;
         }
-        // Released or invalidated — fire charged shot if we were full.
-        if (this._chargeActive && this.input.isReleased('shoot')) {
-            this._fireChargedMG();
+        // Releasing DOWN and SHOOT together still discharges the shot that
+        // was charged while crouching; jumping or swapping weapons cancels it.
+        if (this.weapon === 'MG' && this.onGround && this.mgVentLock <= 0
+            && this._chargeTimer > 0 && this.input.isReleased('shoot')) {
+            if (this._chargeActive) {
+                this._fireChargedMG(level);
+                this.fireCooldown = 20;
+            } else if (this.fireCooldown <= 0) {
+                this._shoot(level);
+            }
             this._chargeTimer = 0;
             this._chargeActive = false;
-            this.fireCooldown = 20;
             return;
         }
-        // Partial charge dropped (moved, jumped, swapped) — reset silently.
-        if (!eligible) {
+        // Releasing before full charge, jumping, or changing weapons clears
+        // the meter. Separate taps cannot bank fragments of a charged shot.
+        if (!eligible || !this.input.isHeld('shoot')) {
             this._chargeTimer = 0;
             this._chargeActive = false;
         }
         if (this.input.isHeld('shoot') && this.fireCooldown <= 0) {
-            this._shoot();
+            this._shoot(level);
         }
     }
 
@@ -1267,7 +1366,7 @@ export class Player {
 
     _enterCrawl() {
         this.state = STATE.CRAWL;
-        this.h = PRONE_HEIGHT;
+        this._setStanceHeight(PRONE_HEIGHT);
     }
 
     _handleClimb(level) {
@@ -1289,6 +1388,7 @@ export class Player {
         }
         // Jump while climbing detaches
         if (this.input.isPressed('jump')) {
+            this.input.consume('jump');
             this.state = STATE.JUMP;
             this.vy = JUMP_V * 0.7;
             this.onLadder = false;
@@ -1301,7 +1401,7 @@ export class Player {
         }
         // Shoot while climbing (Contra)
         if (this.input.isHeld('shoot') && this.fireCooldown <= 0) {
-            this._shoot();
+            this._shoot(level);
         }
     }
 
@@ -1346,21 +1446,37 @@ export class Player {
         return this.facing > 0 ? AIM.RIGHT : AIM.LEFT;
     }
 
-    _enterCrouch() {
+    // Keep the soles in place when changing posture. Growing downward made
+    // crouches briefly float, then pop into floors when the player stood up.
+    // Solid overhead terrain keeps the player low until they crawl clear;
+    // one-way platforms correctly do not block standing up through them.
+    _setStanceHeight(height, level = null) {
+        if (height === this.h) return true;
+        const nextY = this.y + this.h - height;
+        if (height > this.h && level) {
+            for (let py = nextY; py < this.y; py++) {
+                if (level.isSolid(this.x + 1, py) || level.isSolid(this.x + this.w - 2, py)) return false;
+            }
+        }
+        this.y = nextY;
+        this.h = height;
+        return true;
+    }
+
+    _enterCrouch(level = null) {
         if (this.state !== STATE.CROUCH && this.state !== STATE.PRONE) {
-            this.state = STATE.CROUCH;
-            this.h = STAND_HEIGHT - 4;
+            if (this._setStanceHeight(STAND_HEIGHT - 4, level)) this.state = STATE.CROUCH;
         }
     }
-    _exitCrouch() {
-        if (this.state === STATE.CROUCH || this.state === STATE.PRONE) {
-            this.state = STATE.IDLE;
-            this.h = STAND_HEIGHT;
+    _exitCrouch(level = null) {
+        if (this.state === STATE.CROUCH || this.state === STATE.PRONE || this.state === STATE.CRAWL) {
+            if (this._setStanceHeight(STAND_HEIGHT, level)) this.state = STATE.IDLE;
         }
     }
     _startSlide() {
         this.state = STATE.SLIDE;
-        this.h = PRONE_HEIGHT;
+        this._setStanceHeight(PRONE_HEIGHT);
+        this.input.consume('jump');
         this.slideTimer = SLIDE_FRAMES;
         this.iFrames = Math.max(this.iFrames, SLIDE_FRAMES); // brief invincibility
         audio.sfx('slide');
@@ -1369,9 +1485,9 @@ export class Player {
         // single charge can chain through a crowd but not double-hit one enemy.
         if (this.character === 'bonzi') this._chargeHits = new Set();
     }
-    _endSlide() {
-        this.state = STATE.IDLE;
-        this.h = STAND_HEIGHT;
+    _endSlide(level = null) {
+        const standing = this._setStanceHeight(STAND_HEIGHT, level);
+        this.state = standing ? STATE.IDLE : STATE.CRAWL;
         // Settling dust puff at the stop point — sells the "skidded to a halt"
         // beat. Small burst centered at feet, biased opposite the slide
         // direction so the dust kicks back behind the player.
@@ -1382,6 +1498,7 @@ export class Player {
             const dy = -0.4 - Math.random() * 0.3;
             particles.spawn(cx, cy, dx, dy, 10 + Math.random() * 4, '#c0a080', 1, 0.05);
         }
+        return standing;
     }
 
     _updateState() {
@@ -1448,6 +1565,9 @@ export class Player {
     }
 
     _updateAnim() {
+        // Ladder animation advances with actual climbing in _handleClimb.
+        // Keeping this generic idle clock out prevents hands cycling at rest.
+        if (this.state === STATE.CLIMB) return;
         this.animTimer++;
         // Run cycle speed scales with horizontal velocity so a sprint frame-
         // cycles faster than a creep. Falls to 12-frame idle when not running.
@@ -1468,13 +1588,12 @@ export class Player {
     // is 3× damage, piercing, fat (visible larger), white-hot color,
     // single shot. Plays a heavier muzzle FX + screen-shake to sell
     // the recoil so the moment of release feels earned.
-    _fireChargedMG() {
+    _fireChargedMG(level = null) {
         const w = WEAPON.MG;
-        const mz = this._muzzleWorldPos();
+        this._beginShotRecoil(this.aim.x, this.aim.y, true);
+        const mz = this._shotOrigin(level);
         const baseX = mz.x, baseY = mz.y;
-        const dx = this.aim.x, dy = this.aim.y;
-        const norm = Math.hypot(dx, dy) || 1;
-        const ndx = dx / norm, ndy = dy / norm;
+        const { x: ndx, y: ndy } = this._shotDirection(mz);
         const sp = w.bulletSpeed * 1.3;
         const tier = this.combo >= 50 ? 3 : this.combo >= 25 ? 2 : this.combo >= 10 ? 1 : 0;
         const COMBO_MULT = [1, 1.25, 1.5, 2.0];
@@ -1510,14 +1629,13 @@ export class Player {
         // pre-roll + heavy MG bark — reads as "stored energy released".
         audio.sfx('mgCharged');
         this.shotsFired++;
-        this.recoilTimer = 12;
         this.requestShake = Math.max(this.requestShake || 0, 2.5);
         // Push Clippy back a touch for kickback feel.
         this.vx -= ndx * 1.2;
     }
 
     // ---------- shooting ----------
-    _shoot() {
+    _shoot(level = null) {
         // MG-only overheat gate: while venting, the gun is locked.
         if (this.weapon === 'MG' && this.mgVentLock > 0) {
             this.fireCooldown = 2; // small cooldown so we don't poll constantly
@@ -1571,16 +1689,6 @@ export class Player {
             }
         }
 
-        // World-space muzzle position — derived from the SAME shoulder + arm +
-        // barrel offsets as the visible procedural barrel (_drawAimArm). The
-        // shoulder anchor lives slightly above-center and toward the facing
-        // direction; total reach is armLen (5) + barrelLen (8) = 13px along
-        // the aim. Keeping bullet spawn, muzzle flash, and visible barrel tip
-        // sharing one anchor means the projectile actually leaves the gun the
-        // player sees — not the body center.
-        const mz = this._muzzleWorldPos();
-        const baseX = mz.x, baseY = mz.y;
-
         // Combo damage multiplier — bullets get stronger as the player
         // sustains a kill streak. Tiers: <10 = 1x (white-tier), 10-24 = 1.25x
         // (gold), 25-49 = 1.5x (orange), 50+ = 2x (white-hot). Bullet color
@@ -1610,27 +1718,19 @@ export class Player {
             this.bullets.push(b);
         };
 
-        let dx = this.aim.x, dy = this.aim.y;
-        // R568e: GAZE soft autoaim — when Bonzi has a locked target alive,
-        // bend his aim 30% toward it. Doesn't replace player aim entirely;
-        // just gives a helping hand so the lock visibly pays off.
-        if (this._gazeTimer > 0 && this._gazeTarget?.alive) {
-            const tcx = this._gazeTarget.x + this._gazeTarget.w / 2;
-            const tcy = this._gazeTarget.y + this._gazeTarget.h / 2;
-            const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
-            const tdx = tcx - cx, tdy = tcy - cy;
-            const tn = Math.hypot(tdx, tdy) || 1;
-            const lerp = 0.30;
-            dx = dx * (1 - lerp) + (tdx / tn) * lerp;
-            dy = dy * (1 - lerp) + (tdy / tn) * lerp;
-        }
         const sp = w.bulletSpeed;
-        const norm = Math.hypot(dx, dy) || 1;
-        const ndx = dx / norm, ndy = dy / norm;
+        // Establish the firing pose and kick BEFORE sampling its painted lip.
+        this._beginShotRecoil(this.aim.x, this.aim.y);
+        const mz = this._shotOrigin(level);
+        const baseX = mz.x, baseY = mz.y;
+        const { x: ndx, y: ndy } = this._shotDirection(mz);
 
         if (this.weapon === 'SPREAD') {
-            for (let i = 0; i < (w.shots + this.weaponLevel - 1); i++) {
-                const ang = (i - (w.shots - 1) / 2) * w.spread;
+            const shotsN = w.shots + this.weaponLevel - 1;
+            for (let i = 0; i < shotsN; i++) {
+                // Keep upgraded volleys centered on the reticle too. Using
+                // the base count made each extra pellet bias the fan down.
+                const ang = (i - (shotsN - 1) / 2) * w.spread;
                 const cos = Math.cos(ang), sin = Math.sin(ang);
                 fire(ndx * sp * cos - ndy * sp * sin, ndx * sp * sin + ndy * sp * cos);
             }
@@ -1654,14 +1754,7 @@ export class Player {
                 this.bullets[this.bullets.length - 1].life = w.life;
             }
         } else if (this.weapon === 'CHAINSAW') {
-            // Melee — no projectile. _tickChainsaw on every fire frame
-            // applies damage to any enemy within the front arc. Audio is
-            // handled by _shoot's audio.sfx(w.sound) below (chainsaw rev).
-            this._tickChainsaw();
-            // Eat the shell-eject + muzzle-flash + recoil block below; we
-            // route through a sentinel that skips post-fire FX since
-            // chainsaw doesn't shoot a projectile.
-            this._chainsawTickedThisShoot = true;
+            this._tickChainsaw(level);
         } else if (this.weapon === 'THUNDER') {
             // Hit-scan along the aim ray. Walks MAX_RANGE px out from the
             // muzzle, sampling each STEP px. Every enemy AABB the ray pierces
@@ -1684,7 +1777,7 @@ export class Player {
             const STEP = 4;
             const HALF_WIDTH = 12;
             const game = (typeof window !== 'undefined') ? window.__game : null;
-            const lvl = game?.level || null;
+            const lvl = level || game?.level || null;
             const enemies = game?.enemies?.enemies || [];
             let hitX = baseX + ndx * MAX_RANGE;
             let hitY = baseY + ndy * MAX_RANGE;
@@ -1823,12 +1916,11 @@ export class Player {
             tb.boltY = hitY;
             tb.piercing = true;
             tb.damage = 0;
-            tb.life = 14;
-            // Pre-fill hits with all the enemies we already damaged + a
-            // sentinel so EnemyManager's b.hits.has(e) gate skips this
-            // decorative bullet against everyone.
+            tb.life = THUNDER_BOLT_LIFE;
+            // The after-image never participates in projectile collisions.
             tb.hits = struck;
             tb._decorative = true;
+            this._hitArcSwitch(lvl, hitX, hitY, tb.color);
         } else {
             const j = (Math.random() - 0.5) * (w.spread || 0) * sp;
             fire(ndx * sp + (Math.abs(ndy) < 0.1 ? 0 : j), ndy * sp + (Math.abs(ndx) < 0.1 ? 0 : j));
@@ -1841,16 +1933,25 @@ export class Player {
             particles.muzzleFlash(baseX, baseY, ndx, ndy, w.color, this.weapon);
             // R646: painted muzzle-flash overlay (no-op until art lands).
             // Shotgun gets its fatter signature flash if that pack exists.
-            particles.muzzleFlashSprite(baseX, baseY, ndx, ndy,
-                this.weapon === 'SHOTGUN' ? 'fx_muzzle_shotgun' : 'fx_muzzle');
+            // The warm rifle overlay used to hide the distinct energy/goo
+            // particle signatures. Reserve it for actual ballistic weapons.
+            if (this.weapon === 'MG' || this.weapon === 'SPREAD' || this.weapon === 'SHOTGUN') {
+                particles.muzzleFlashSprite(baseX, baseY, ndx, ndy,
+                    this.weapon === 'SHOTGUN' ? 'fx_muzzle_shotgun' : 'fx_muzzle');
+            }
             // Pass floorY when grounded so the shell bounces + settles on the
             // ground tile beneath Clippy instead of falling forever.
-            const shellFloor = this.onGround ? this.y + this.h : null;
-            particles.shellEject(this.x + this.w / 2 - this.facing * 2, this.y + 8, this.facing, shellFloor);
+            if (this.weapon === 'MG' || this.weapon === 'SPREAD' || this.weapon === 'SHOTGUN') {
+                const shellFloor = this.onGround ? this.y + this.h : null;
+                particles.shellEject(this.x + this.w / 2 - this.facing * 2, this.y + 8,
+                    this.facing, shellFloor, this.weapon === 'SHOTGUN');
+            }
         }
-        audio.sfx(w.sound);
+        if (this.weapon !== 'CHAINSAW' || this._chainsawSfxCooldown <= 0) {
+            audio.sfx(w.sound);
+            if (this.weapon === 'CHAINSAW') this._chainsawSfxCooldown = 16;
+        }
         this.shotsFired++;
-        this.recoilTimer = 6;
         // Camera kick on each shot. Only THUNDER actually shakes — the smaller
         // kicks at 0.5-0.9 stacked into a constant tremor during sustained MG fire,
         // which read as twitch rather than weight. Recoil now lives in muzzle FX +
@@ -1859,6 +1960,30 @@ export class Player {
         const kickMap = { THUNDER: 2.0, SHOTGUN: 1.2 };
         const kick = kickMap[this.weapon] || 0;
         if (kick) this.requestShake = Math.max(this.requestShake || 0, kick);
+    }
+
+    _beginShotRecoil(dx, dy, charged = false) {
+        this.recoilTimer = charged ? 12 : 6;
+        this._shotRecoil = {
+            weapon: charged ? 'CHARGED' : this.weapon,
+            color: charged ? '#ffffff' : WEAPON[this.weapon].color,
+            dx, dy, duration: this.recoilTimer,
+        };
+    }
+
+    _shotRecoilOffset() {
+        if (this.recoilTimer <= 0 || !this._shotRecoil || options.get('reducedMotion')) {
+            return { x: 0, y: 0 };
+        }
+        const shot = this._shotRecoil;
+        const feel = RECOIL_FEEL[shot.weapon] || RECOIL_FEEL.MG;
+        const settle = Math.pow(Math.min(1, this.recoilTimer / shot.duration), feel.recovery);
+        // Freeze the shot's direction: turning immediately after firing must
+        // not flip the already-playing kick to the other side of the body.
+        return {
+            x: -shot.dx * feel.kick * settle,
+            y: (-shot.dy * feel.kick - Math.abs(shot.dx) * feel.lift) * settle,
+        };
     }
 
     // R180: shield tick. Reads `shield` input each frame and manages charge,
@@ -1910,61 +2035,131 @@ export class Player {
         this.shieldActive = held && !blocked;
     }
 
-    // CHAINSAW melee tick — damages all enemies whose center lies within
-    // `range` px of Clippy's center AND inside a `arcDeg` cone facing
-    // `this.facing`. Called every fire frame; damage is per-frame so a
-    // close-range hold tears through HP fast. No projectile.
-    _tickChainsaw() {
-        const w = WEAPON.CHAINSAW;
+    _updateChainsawAnimation() {
+        if (this.weapon !== 'CHAINSAW' || this.state === STATE.HURT || this.state === STATE.DIE) {
+            this._chainsawRevTimer = this._chainsawAge = this._chainsawHitTimer = 0;
+            this._chainsawContacts.clear();
+        } else if (this._chainsawRevTimer > 0) {
+            this._chainsawRevTimer--;
+            if (this.input.isHeld('shoot')) this._chainsawAge++;
+            else this._chainsawContacts.clear();
+        } else {
+            this._chainsawAge = 0;
+            this._chainsawContacts.clear();
+        }
+        if (this._chainsawHitTimer > 0) this._chainsawHitTimer--;
+        if (this._chainsawSfxCooldown > 0) this._chainsawSfxCooldown--;
+        if (this._chainsawImpactCooldown > 0) this._chainsawImpactCooldown--;
+    }
+
+    _chainsawFrame() {
+        if (this._chainsawRevTimer <= 0) return null;
+        if (!this.input.isHeld('shoot')) return 'chainsaw_attack_4';
+        if (this._chainsawAge < 3) return 'chainsaw_attack_1';
+        // Contact sparks belong to a successful bite, never to empty air.
+        return this._chainsawHitTimer > 0 && Math.floor(this._chainsawAge / 3) % 2
+            ? 'chainsaw_attack_3' : 'chainsaw_attack_2';
+    }
+
+    _chainsawBladeTip() {
+        const meta = playerFrameData.get(this._frameForState());
+        return meta?.baseKey?.startsWith('r722_') && meta.grip
+            && (this.state === STATE.SLIDE || this.state === STATE.BACKDASH)
+            ? this._muzzleWorldPos() : null;
+    }
+
+    _chainsawGuards(enemy) {
+        // Only the enemy currently caught in the blade loses body-contact
+        // damage. Bullets, hazards and enemies behind Clippy remain dangerous.
+        return this.weapon === 'CHAINSAW' && this._chainsawRevTimer > 0
+            && this.input.isHeld('shoot') && this._chainsawContacts.has(enemy)
+            && !!chainsawContact(chainsawBlade(this), enemy);
+    }
+
+    _tickChainsaw(level = null) {
+        if (this.state === STATE.DIE || this.state === STATE.HURT) return;
+        if (this._chainsawRevTimer <= 0) this._chainsawAge = 0;
+        // Animate even with no enemies. The old timer was written but never
+        // consumed by draw(), leaving a motionless saw with no attack read.
+        this._chainsawRevTimer = Math.max(8, this.fireCooldown + 2);
+        if (this._chainsawAge < 3) return; // three-frame raised-blade wind-up
         const game = (typeof window !== 'undefined') ? window.__game : null;
-        if (!game?.enemies?.enemies) return;
-        const cx = this.x + this.w / 2;
-        const cy = this.y + this.h / 2;
-        const range = w.range;
-        const halfArc = (w.arcDeg * Math.PI / 180) / 2;
-        // Damage scales with weapon level (1, 1.5, 2.0); R606 overcharge boost; R607 glass-cannon
-        const dmg = w.damage * (1 + (this.weaponLevel - 1) * 0.5) * this._overchargeMult() * this.damageDealtMult * this.relicDmgMult;
-        for (const e of game.enemies.enemies) {
-            if (!e.alive) continue;
-            const ex = e.x + e.w / 2;
-            const ey = e.y + e.h / 2;
-            const dx = ex - cx, dy = ey - cy;
-            const d = Math.hypot(dx, dy);
-            if (d > range) continue;
-            // Angle from Clippy to enemy, measured against the facing axis.
-            // facing>0 → forward axis is +X; facing<0 → -X.
-            const forwardAng = this.facing > 0 ? Math.atan2(dy, dx) : Math.atan2(dy, -dx);
-            if (Math.abs(forwardAng) > halfArc) continue;
-            // Knock back AWAY from Clippy, slight chunky chip.
-            const killed = e.hurt(dmg, dx > 0 ? 1 : -1, { knockBack: 0.6 });
-            // R240: chainsaw locks the target in place + visibly vibrates it
-            // while the saw is grinding. The user feedback: "chainsaw needs
-            // to stun + enemies should shake while being chainsaw'd" — the
-            // short range otherwise lets grunts walk through it.
-            // _stunTimer is refreshed every tick so as long as the saw is on
-            // the enemy, AI is gated. _shakeTimer drives the per-frame jitter
-            // in Enemy.draw(). Both decay naturally once the saw moves off.
-            e._stunTimer = Math.max(e._stunTimer || 0, 10);
-            e._shakeTimer = Math.max(e._shakeTimer || 0, 8);
-            // Per-tick blood spurt — small red mote at contact.
-            particles.spawn(ex, ey, (Math.random() - 0.5) * 1.5, -1 - Math.random() * 0.8, 18, '#ff3030', 1, 0.04);
-            // Stat tracking through normal kill pipeline; chainsaw "bullet"
-            // is a synthetic for combo/dmgDealt accounting.
-            this.dmgDealt.CHAINSAW = (this.dmgDealt.CHAINSAW || 0) + dmg;
-            if (killed) {
-                // Trigger combo + score the way bullet kills do — synthetic bullet.
-                const fakeBullet = { weapon: 'CHAINSAW', x: ex, y: ey, color: w.color, damage: dmg, comboTier: 0 };
-                this.onBulletHit(fakeBullet, e, true);
+        const collisionLevel = level || game?.level;
+        const blade = chainsawBlade(this);
+        const w = WEAPON.CHAINSAW;
+        const dmg = w.damage * (1 + (this.weaponLevel - 1) * 0.5)
+            * this._overchargeMult() * this.damageDealtMult * this.relicDmgMult;
+        this._chainsawContacts.clear();
+        let impact = null;
+        for (const enemy of game?.enemies?.enemies || []) {
+            if (!enemy.alive) continue;
+            const contact = chainsawContact(blade, enemy);
+            if (!contact || !chainsawCanReach(blade, contact, collisionLevel)) continue;
+            const hpBefore = enemy.hp;
+            const killed = enemy.hurt(dmg, this.facing, { knockBack: 0.3, fromDir: this.facing });
+            const dealt = Math.max(0, Math.min(hpBefore, hpBefore - enemy.hp));
+            if (dealt <= 0) continue;
+            this._chainsawContacts.add(enemy);
+            // Grinding pins ordinary enemies without interrupting boss phases.
+            if (enemy.behavior !== 'boss' && !enemy.isMini) enemy._stunTimer = Math.max(enemy._stunTimer || 0, 10);
+            enemy._shakeTimer = Math.max(enemy._shakeTimer || 0, 8);
+            this._chainsawHitTimer = 8;
+            impact = contact;
+            // Use the normal scoring/damage-number/kill path exactly once.
+            this.onBulletHit({ weapon: 'CHAINSAW', ...contact, vx: this.facing, vy: 0,
+                color: w.color, damage: dealt, comboTier: 0 }, enemy, killed);
+        }
+        // The saw is a real tool: chew through supply crates and secret walls.
+        // Use PickupManager's drop rules, including daily/practice suppression.
+        for (const target of [...(game?.pickups?.walls || []), ...(game?.pickups?.crates || [])]) {
+            if (!target.alive) continue;
+            const contact = chainsawContact(blade, target);
+            if (!contact || !chainsawCanReach(blade, contact, collisionLevel, target)) continue;
+            target.hp -= dmg;
+            target.hitFlash = 5;
+            if ('cracks' in target) target.cracks = Math.min(3, Math.floor((6 - target.hp) / 2));
+            this._chainsawHitTimer = 8;
+            impact = contact;
+            if (target.hp <= 0) {
+                target.alive = false;
+                particles.explosion(target.x + target.w / 2, target.y + target.h / 2, '#806040', 12);
+                audio.sfx('explode');
+                if (target.drop) game.pickups.spawn(target.x + target.w / 2 - 6, target.y + target.h / 2 - 6, target.drop);
             }
         }
-        // Flag for sprite/HUD to render the rev wobble + sawdust.
-        this._chainsawRevTimer = 4;
+        if (impact && this._chainsawImpactCooldown <= 0) {
+            particles.hitSpark(impact.x, impact.y, '#ffb040');
+            audio.sfx('crateHit');
+            this.input.rumble?.(0.12, 0.3, 45);
+            this._chainsawImpactCooldown = 6;
+        }
+    }
+
+    _hitArcSwitch(level, x, y, color) {
+        if (!level?.isArcSwitch?.(x, y) || !level.disableArcs) return false;
+        if (level.disableArcs()) {
+            audio.sfx?.('explosion');
+            audio.sfx?.('powerup');
+            particles.explosion(x, y, '#80e0ff', 12);
+            particles.floatingText(x, y - 10, 'ARCS OFFLINE', '#80e0ff', 50, -0.5, 1.1);
+            for (let s = 0; s < 8; s++) {
+                const a = (s / 8) * Math.PI * 2;
+                particles.spawn(x, y, Math.cos(a) * 1.4, Math.sin(a) * 1.4,
+                    14 + (Math.random() * 6 | 0), '#d8f4ff', 1, -0.04);
+            }
+        }
+        particles.hitSpark(x, y, color);
+        return true;
     }
 
     _updateBullets(level) {
         for (let i = this.bullets.length - 1; i >= 0; i--) {
             const b = this.bullets[i];
             b.life--;
+            if (b._decorative) {
+                if (b.life <= 0) this.bullets.splice(i, 1);
+                continue;
+            }
 
             // R568d: banana goo stuck to enemy follows that enemy each frame
             // so it doesn't drift off as the enemy moves. Auto-detonates when
@@ -2015,29 +2210,15 @@ export class Player {
             // permanently defusing the stage's arc circuit. The switch is solid,
             // so this resolves inside the wall-hit branch before the usual
             // stick/splice logic. Only the first hit does the work + fanfare.
-            if (level.isArcSwitch && level.isArcSwitch(b.x, b.y) && level.disableArcs) {
-                if (level.disableArcs()) {
-                    const sx = b.x, sy = b.y;
-                    audio.sfx?.('explosion');
-                    audio.sfx?.('powerup');
-                    particles.explosion(sx, sy, '#80e0ff', 12);
-                    particles.floatingText(sx, sy - 10, 'ARCS OFFLINE', '#80e0ff', 50, -0.5, 1.1);
-                    for (let s = 0; s < 8; s++) {
-                        const a = (s / 8) * Math.PI * 2;
-                        particles.spawn(sx, sy, Math.cos(a) * 1.4, Math.sin(a) * 1.4,
-                            14 + (Math.random() * 6 | 0), '#d8f4ff', 1, -0.04);
-                    }
-                }
-                // Consume the bullet regardless (already-spent switch eats it too).
-                particles.hitSpark(b.x, b.y, b.color);
+            if (this._hitArcSwitch(level, b.x, b.y, b.color)) {
                 this.bullets.splice(i, 1);
                 continue;
             }
             if (level.isSolid(b.x, b.y) && !onBreakableWall) {
                 particles.hitSpark(b.x, b.y, b.color);
                 // Impact-stick: MG/SPREAD/LASER bury into the wall and fade.
-                // FLAME/THUNDER/HOMING have their own visual death (puff, lightning
-                // dissipation, explosion) so they vanish on contact as before.
+                // FLAME/HOMING have their own impact effects and vanish here.
+                // Thunder after-images bypass this physical collision path.
                 if (b.weapon === 'MG' || b.weapon === 'SPREAD' || b.weapon === 'LASER') {
                     // Step back to last clear position so the bullet sits flush
                     // against the wall surface, not embedded inside the tile.
@@ -2527,6 +2708,7 @@ export class Player {
 
     // Called by EnemyManager when a bullet hits an enemy.
     onBulletHit(bullet, enemy, killed) {
+        if (bullet._decorative) return;
         // R568d: banana goo sticks to the enemy it hit instead of despawning.
         // It will detonate on either Bonzi's next fire press or the auto-timer.
         // If the hit killed the enemy outright, fall through to the splice
@@ -2625,7 +2807,9 @@ export class Player {
                 }
             }
         }
-        particles.weaponHitBurst(bullet.x, bullet.y, bullet.weapon, bullet.color);
+        if (bullet.weapon !== 'CHAINSAW' || this._chainsawImpactCooldown <= 0) {
+            particles.weaponHitBurst(bullet.x, bullet.y, bullet.weapon, bullet.color, bullet.vx, bullet.vy);
+        }
         this.dmgDealt[bullet.weapon] = (this.dmgDealt[bullet.weapon] || 0) + bullet.damage;
         // A bullet can hit a non-enemy target (e.g. a shot-down sapper mine,
         // which calls onBulletHit with enemy=null). Bullet cleanup + hit FX
@@ -2866,6 +3050,8 @@ export class Player {
                 }
             }
             this.weaponTimer = -1;   // R181: persist until hit
+            const game = typeof window !== 'undefined' ? window.__game : null;
+            game?._noteWeaponPickup?.(this, type);
         }
     }
 
@@ -2953,6 +3139,8 @@ export class Player {
             return;
         }
         this.state = STATE.HURT;
+        this._chargeTimer = 0;
+        this._chargeActive = false;
         this.hurtTimer = HURT_FRAMES;
         this.iFrames = IFRAMES;
         this.knockX = knockDir * 2.4;
@@ -2991,6 +3179,7 @@ export class Player {
         this._ledgeAnchor = null;
         this._ledgeCooldown = 18;
         this._grappleCooldown = 12;
+        this._grappleReleaseFrames = 0;
         audio.sfx('hurt');
         this.input.rumble(0.7, 0.3, 140);   // R666: damage thump on gamepad
         particles.blood(this.x + this.w / 2, this.y + 6, knockDir > 0 ? -1 : 1);
@@ -3014,7 +3203,10 @@ export class Player {
             return;
         }
         this.state = STATE.DIE;
+        this._chargeTimer = 0;
+        this._chargeActive = false;
         this.deathTimer = 0;
+        this._grappleReleaseFrames = 0;
         // Bigger pop-up — Clippy launches dramatically before gravity yanks him
         // back. Direction biased away from facing so he flies backward.
         this.vy = -5.5;
@@ -3274,29 +3466,8 @@ export class Player {
             ctx.restore();
         }
 
-        const frame = this._maybeBonzifyFrame(this._frameForState());
-        const dims = spriteDims(frame);
-        // Bump recoil for readable kickback: 3-2-1px back, 1px upward at the peak.
-        // Sells the "feels punchy" feedback that was missing from the static fire pose.
-        const recoilDX = this.recoilTimer > 0
-            ? -this.facing * (this.recoilTimer > 4 ? 3 : this.recoilTimer > 2 ? 2 : 1)
-            : 0;
-        const recoilDY = this.recoilTimer > 3 ? -1 : 0;
-        // Anchor the sprite's body-core (not its geometric bbox center) on the
-        // hitbox center. Wide firing/crawl frames overhang one side (gun, arm,
-        // trailing leg) which would otherwise drag the torso off the 12px
-        // hitbox and produce hits that look like they missed. The offset is
-        // measured right-facing, so flip its sign when facing left.
-        const coreDX = getFrameAnchorX(frame) * (this.facing < 0 ? 1 : -1);
-        const cx = this.x + this.w / 2 - camera.viewX + recoilDX + coreDX;
-        const cy = this.y + this.h - dims.h / 2 - camera.viewY + 1 + recoilDY;
-        // Geometric-center pivot (no body-core offset). Rotation branches must
-        // pivot here, not on `cx`: the spin/die frames have DIFFERENT core
-        // offsets per frame (spin_1 −0.8 vs spin_2 −3.9), so pivoting on the
-        // cored cx would jump the pivot ~3px between frames and make the spin
-        // wobble. The body-core correction is only meaningful for the upright,
-        // ground-anchored draw where the 12px hitbox column matters.
-        const pivotX = cx - coreDX;
+        const pose = this._spritePose(camera);
+        const { frame, dims, cx, cy, pivotX } = pose;
 
         // R606: Overcharge aura — a pulsing molten-gold ring under the sprite
         // while the boost is lit, plus a brighter flash burst on ignition.
@@ -3377,13 +3548,15 @@ export class Player {
         }
 
         // Spin-jump rotates the whole sprite around its center
-        if (this.state === STATE.SPIN_JUMP) {
+        if (this.state === STATE.SPIN_JUMP && this._spinJumpVisual
+            && !playerFrameData.get(frame)?.pose?.startsWith('somersault_')
+            && !(this._airFirePose() && sprites.has('jump_aim'))) {
             ctx.save();
             ctx.translate(Math.round(pivotX), Math.round(cy));
             ctx.rotate(this.spinAngle * (this.facing > 0 ? 1 : -1));
             drawClippyFrame(ctx, frame, -dims.w / 2, -dims.h / 2, this.facing < 0);
             ctx.restore();
-        } else if (this.state === STATE.DIE) {
+        } else if (this.state === STATE.DIE && !playerFrameData.get(frame)?.authoredReaction) {
             // R388: was a full-rotation spin + red glow rectangle — user
             // called this "flying spinning red box." Now: a short
             // hit-pop tumble (first 18f) that settles into the painted
@@ -3406,35 +3579,11 @@ export class Player {
                 // Settled — paint the death sprite face-up, no rotation
                 drawClippyFrame(ctx, frame, drawX, drawY, this.facing < 0);
             }
-            // A couple of opening spark bursts to sell the hit, then quiet
-            if (this.deathTimer < 20 && this.deathTimer % 6 === 0) {
-                const sx = this.x + this.w / 2 + (Math.random() - 0.5) * 8;
-                const sy = this.y + this.h / 2 + (Math.random() - 0.5) * 8;
-                particles.hitSpark(sx, sy, '#ffe070');
-            }
         } else if (!waded) {   // R373: skip body re-draw when wading already drew clipped body
             const drawX = Math.round(cx - dims.w / 2);
-            // Idle breath bob — sub-pixel vertical drift when stationary on
-            // ground. Frequency ~1.3 Hz so it reads as breathing, not jitter.
-            // Suppressed during any non-idle state to avoid stacking with
-            // run animation.
-            let idleBob = 0;
-            if (this.state === STATE.IDLE && this.onGround && Math.abs(this.vx) < 0.1) {
-                idleBob = Math.sin(performance.now() * 0.008) > 0 ? -1 : 0;
-            }
-            const drawY = Math.round(cy - dims.h / 2) + idleBob;
-            // Squash/stretch on landing: vertical squish that bounces back over
-            // ~8 frames. Curve starts at 1.0 (full squash), eases to 1.15
-            // (overshoot), settles at 1.0. Sells the impact without altering
-            // the hitbox.
-            if (this._squashFrames > 0) {
-                // Phase 0..1 across the squash window.
-                const phase = 1 - this._squashFrames / 10;
-                // 0..0.4 squash (sy 0.75 → 1.0), 0.4..1.0 settle (sy 1.0 → 1.05 → 1.0)
-                let sy;
-                if (phase < 0.4) sy = 0.75 + (phase / 0.4) * 0.25;
-                else sy = 1.0 + Math.sin((phase - 0.4) / 0.6 * Math.PI) * 0.10;
-                const sx = 2 - sy; // conserve volume — squat wider, stretch thinner
+            const drawY = pose.drawY;
+            if (pose.scaleY !== 1) {
+                const sx = pose.scaleX, sy = pose.scaleY;
                 ctx.save();
                 // Anchor at feet so the squash compresses toward the ground,
                 // not the center.
@@ -3539,16 +3688,18 @@ export class Player {
                 ctx.restore();
             }
 
-            // Muzzle-flash light cast: while firing, paint a warm radial
+            // Muzzle-flash light cast: while firing, paint a weapon-colored
             // wash over the sprite from the muzzle outward. Uses 'lighter'
             // so the wash adds to the existing pixels instead of replacing.
             // Decays with recoilTimer so it pulses with each shot.
-            if (this.recoilTimer > 0) {
-                const flashT = this.recoilTimer / 6;
-                const ax = Math.cos(this.aimAngle || 0) * this.facing;
-                const ay = Math.sin(this.aimAngle || 0);
-                const muzzleX = cx + ax * 10;
-                const muzzleY = cy + ay * 4;
+            if (this.recoilTimer > 0 && this._shotRecoil
+                && this._shotRecoil.weapon !== 'CHAINSAW' && !options.get('reducedMotion')) {
+                const flashT = Math.min(1, this.recoilTimer / this._shotRecoil.duration);
+                const hex = parseInt(this._shotRecoil.color.slice(1), 16);
+                const rgb = `${hex >> 16},${(hex >> 8) & 255},${hex & 255}`;
+                const muzzle = this._muzzleWorldPos(camera);
+                const muzzleX = muzzle.x - camera.viewX;
+                const muzzleY = muzzle.y - camera.viewY;
                 ctx.save();
                 // Clip to the sprite's rect + a couple pixels of bleed so the
                 // wash only colors the player and doesn't bleed onto the bg.
@@ -3558,24 +3709,16 @@ export class Player {
                 ctx.globalCompositeOperation = 'lighter';
                 const grad = ctx.createRadialGradient(muzzleX, muzzleY, 0, muzzleX, muzzleY, 22);
                 const a = (0.55 * flashT).toFixed(3);
-                grad.addColorStop(0, `rgba(255,210,140,${a})`);
-                grad.addColorStop(0.5, `rgba(255,140,60,${(0.30 * flashT).toFixed(3)})`);
-                grad.addColorStop(1, 'rgba(255,80,30,0)');
+                grad.addColorStop(0, `rgba(${rgb},${a})`);
+                grad.addColorStop(0.5, `rgba(${rgb},${(0.30 * flashT).toFixed(3)})`);
+                grad.addColorStop(1, `rgba(${rgb},0)`);
                 ctx.fillStyle = grad;
                 ctx.fillRect(drawX - 1, drawY - 1, dims.w + 2, dims.h + 2);
                 ctx.restore();
             }
         }
 
-        // Aim-direction arm overlay: small procedural arm + gun barrel that points
-        // in the actual aim direction. Layered on top of the base sprite so we get
-        // 8-way aim coverage without needing a sprite-frame per direction.
-        // Aim-direction arm overlay: small procedural arm + gun barrel that
-        // points in the actual aim direction. Layered on top of the base
-        // R203: procedural aim-arm overlay fully retired. The v6 painted
-        // weapon poses (run-cycle + per-weapon idle) own the entire gun
-        // silhouette. Bullets still spawn from `_muzzleWorldPos` (math
-        // only, no draw) so projectile origin stays correct.
+        // The painted pose owns the gun; its muzzle metadata also anchors fire.
 
         // Grapple line — taut diagonal line from Clippy's torso to the anchor.
         // Dark navy outline + cream-yellow core so it reads against painted
@@ -3587,8 +3730,9 @@ export class Player {
         if (this.state === STATE.GRAPPLE && this._grappleAnchor && this._grapplePhase === 'pull') {
             const ax = Math.round(this._grappleAnchor.x - camera.viewX);
             const ay = Math.round(this._grappleAnchor.y - camera.viewY);
-            const px = Math.round(cx);
-            const py = Math.round(cy - 2);
+            const grip=playerFrameData.get(frame)?.grappleGrip;
+            const px = grip ? Math.round(pose.drawX + (this.facing < 0 ? dims.w-grip[0] : grip[0])) : Math.round(cx);
+            const py = grip ? Math.round(pose.drawY + grip[1]) : Math.round(cy-2);
             ctx.save();
             ctx.lineWidth = 2;
             ctx.strokeStyle = '#1a1828';
@@ -3603,14 +3747,14 @@ export class Player {
             ctx.lineTo(ax, ay);
             ctx.stroke();
             // Anchor pulse
-            const pulse = (performance.now() % 200) < 100 ? '#fff' : '#ffe070';
+            const pulse = options.get('reducedMotion') || ((this._grappleTimer || 0) % 12) < 6 ? '#fff' : '#ffe070';
             ctx.fillStyle = pulse;
             ctx.fillRect(ax - 1, ay - 1, 3, 3);
             ctx.restore();
         }
 
         // Dash-attack: render a quick knife slash arc out in front
-        if (this.state === STATE.DASH_ATTACK) {
+        if (this.state === STATE.DASH_ATTACK && !playerFrameData.get(frame)?.bakedMelee) {
             const t = 1 - (this.dashAtkTimer / DASH_ATK_FRAMES);
             const arcCx = Math.round(cx + this.facing * 8);
             const arcCy = Math.round(cy + 2);
@@ -3631,7 +3775,7 @@ export class Player {
         // the player aim (the crosshair already shows the target); removed.
         // R698: hasMouse gate — duo P2's stick aim sets aimActive but has no
         // cursor position, so the crosshair would pin at (0,0).
-        if (this.input.hasMouse && this.input.aimActive && this.state !== STATE.DIE && this.state !== STATE.HURT) {
+        if (this.weapon !== 'CHAINSAW' && this.input.hasMouse && this.input.aimActive && this.state !== STATE.DIE && this.state !== STATE.HURT) {
             const mx = this.input.mouseX, my = this.input.mouseY;
             // Crosshair: 4 bars + center dot, with a pulsing outer ring so the
             // reticle stays findable against busy painted bgs.
@@ -3654,14 +3798,15 @@ export class Player {
             ctx.fillRect(cx, cy + 2, 1, 3);
             ctx.fillStyle = '#ffe070';
             ctx.fillRect(cx, cy, 1, 1);
-        } else if (!this.input.hasMouse && this.input.aimActive
+        } else if (this.weapon !== 'CHAINSAW' && !this.input.hasMouse && this.input.aimActive
                    && this.state !== STATE.DIE && this.state !== STATE.HURT) {
             // R699: duo P2 aims with the right stick — no cursor position, so
             // float a small reticle a fixed distance from the player along the
             // aim direction. aimVec is sticky after release, which is correct:
             // aimFor() keeps returning it, so shots still go where this shows.
-            const ax = Math.round(this.x + this.w / 2 + this.input.aimVec.x * 24 - camera.viewX);
-            const ay = Math.round(this.y + this.h / 2 + this.input.aimVec.y * 24 - camera.viewY);
+            const muzzle = this._muzzleWorldPos(camera);
+            const ax = Math.round(muzzle.x + this.input.aimVec.x * 24 - camera.viewX);
+            const ay = Math.round(muzzle.y + this.input.aimVec.y * 24 - camera.viewY);
             const pulse = (Math.sin(performance.now() * 0.012) + 1) * 0.5; // 0..1
             // Same palette as the mouse crosshair (opaque red ticks + yellow
             // center + pulsing accents) so both reticles read as one language;
@@ -3746,47 +3891,7 @@ export class Player {
                 ctx.fillStyle = '#fff';
                 ctx.fillRect(bx, by, 1, 1);
             } else if (b.weapon === 'THUNDER') {
-                // Zigzag bolt from muzzle (chainStartX/Y) to resolved hit
-                // point (boltX/Y). Each segment jitters perpendicular to the
-                // ray so the bolt reads as electric, not a straight beam.
-                const sx0 = Math.round((b.chainStartX ?? b.x) - camera.viewX);
-                const sy0 = Math.round((b.chainStartY ?? b.y) - camera.viewY);
-                const ex = Math.round((b.boltX ?? b.x) - camera.viewX);
-                const ey = Math.round((b.boltY ?? b.y) - camera.viewY);
-                const dxL = ex - sx0, dyL = ey - sy0;
-                const lenL = Math.hypot(dxL, dyL) || 1;
-                const ux = dxL / lenL, uy = dyL / lenL;
-                // Perpendicular for jitter
-                const px = -uy, py = ux;
-                const SEGS = Math.max(4, Math.floor(lenL / 6));
-                ctx.fillStyle = '#fffac8';
-                let prevX = sx0, prevY = sy0;
-                for (let i = 1; i <= SEGS; i++) {
-                    const t = i / SEGS;
-                    const jitter = (i === SEGS) ? 0 : (Math.random() * 4 - 2);
-                    const nx = sx0 + dxL * t + px * jitter;
-                    const ny = sy0 + dyL * t + py * jitter;
-                    // 2-wide bolt
-                    this._line(ctx, prevX, prevY, nx, ny, '#fffac8', 2);
-                    prevX = nx; prevY = ny;
-                }
-                // Hot core overlay — 1px white center re-trace
-                prevX = sx0; prevY = sy0;
-                for (let i = 1; i <= SEGS; i++) {
-                    const t = i / SEGS;
-                    const jitter = (i === SEGS) ? 0 : (Math.random() * 3 - 1.5);
-                    const nx = sx0 + dxL * t + px * jitter;
-                    const ny = sy0 + dyL * t + py * jitter;
-                    this._line(ctx, prevX, prevY, nx, ny, '#ffffff', 1);
-                    prevX = nx; prevY = ny;
-                }
-                // Impact burst at the bolt terminus
-                ctx.globalAlpha = 0.7;
-                ctx.fillStyle = '#fffac8';
-                ctx.fillRect(ex - 3, ey - 3, 7, 7);
-                ctx.globalAlpha = 1;
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(ex - 1, ey - 1, 3, 3);
+                drawThunderBolt(ctx, b, camera, options.get('reducedMotion'));
             } else if (b.weapon === 'FLAME') {
                 // R646: animated painted flame-puff loop if present. Each puff
                 // gets a per-bullet phase offset (b.fxPhase, set once below) so
@@ -4093,6 +4198,7 @@ export class Player {
         this._grappleTipX = foundX;
         this._grappleTipY = foundY;
         this._grappleTimer = 0;
+        this._grappleReleaseFrames = 0;
         this.state = STATE.GRAPPLE;
         this.iFrames = Math.max(this.iFrames, 18);
         audio.sfx('slide');
@@ -4145,6 +4251,7 @@ export class Player {
             this.vy = Math.min(this.vy, -4.2);
             this.airJumpsLeft = Math.max(this.airJumpsLeft, 1);
             this._grappleCooldown = 6;
+            this._grappleReleaseFrames = GRAPPLE_RELEASE_FRAMES;
             return;
         }
         this.vx = (ax / d) * PULL_SPEED;
@@ -4285,7 +4392,7 @@ export class Player {
         // If we came from COVER state, releasing input would normally drop us
         // back to IDLE next tick — but state is now POUNCE so that branch
         // skips. Just clear the visual cover flag.
-        this.facing = side > 0 ? -1 : 1; // face TOWARD the enemy initially
+        this.facing = side; // approach and vault follow the target-facing direction
         audio.sfx('slide');
         // Visual: tight ring burst from spawn point
         particles.dust(playerCX, this.y + this.h);
@@ -4386,28 +4493,97 @@ export class Player {
         }
     }
 
-    // Canonical muzzle position in WORLD coordinates. Single source of truth
-    // shared by bullet spawn (fire), muzzle-flash particles, and the visible
-    // procedural barrel (_drawAimArm). Before this was unified, bullet origin
-    // sat at body-center+12 while the visible barrel sat at shoulder+13 —
-    // bullets looked like they came from Clippy's chest, not his rifle.
-    _muzzleWorldPos() {
-        // Shoulder offset: (+facing*2, -3) from sprite center. Sprite center
-        // sits at (x + w/2, y + h/2 - 1) — the +1 below matches the render-time
-        // offset in render() so the world-space anchor lines up with the
-        // visible sprite when no recoil is applied.
-        const cx = this.x + this.w / 2;
-        const cy = this.y + this.h / 2 - 1;
-        const sx = cx + this.facing * 2;
-        const sy = cy - 3;
-        const ax = this.aim?.x ?? this.facing;
-        const ay = this.aim?.y ?? 0;
-        const armLen = 5, barrelLen = 8;
-        const recoilPull = this.recoilTimer > 0 ? Math.min(3, this.recoilTimer / 2) : 0;
-        return {
-            x: sx + ax * (armLen + barrelLen - recoilPull),
-            y: sy + ay * (armLen + barrelLen - recoilPull),
-        };
+    // Shared body geometry for rendering and barrel anchoring. Keep pixel
+    // snapping, recoil, idle bob and feet-centered landing squash together.
+    _spritePose(camera = { viewX: this._cameraX || 0, viewY: this._cameraY || 0 }) {
+        const frame = this._maybeBonzifyFrame(this._frameForState());
+        const dims = spriteDims(frame);
+        const recoil = this._shotRecoilOffset();
+        const coreDX = getFrameAnchorX(frame) * (this.facing < 0 ? 1 : -1);
+        const sawVibration = this.weapon === 'CHAINSAW' && this._chainsawRevTimer > 0
+            && this._chainsawAge >= 3 && this.input.isHeld('shoot') && !options.get('reducedMotion')
+            ? (this._chainsawAge % 2) * this.facing : 0;
+        const cx = this.x + this.w / 2 - camera.viewX + recoil.x + coreDX + sawVibration;
+        const footOffset = playerFrameData.get(frame)?.footOffset || 0;
+        const cy = this.y + this.h - dims.h / 2 - camera.viewY + 1 + recoil.y + footOffset;
+        const wading = this.inWater && this.waterFeet;
+        const bob = !wading && this.state === STATE.IDLE && this.onGround
+            && Math.abs(this.vx) < 0.1 && this.recoilTimer <= 0
+            && Math.sin(performance.now() * 0.008) > 0 ? -1 : 0;
+        let scaleY = 1;
+        if (!wading && this._squashFrames > 0 && !playerFrameData.get(frame)?.authoredReaction) {
+            const phase = 1 - this._squashFrames / 10;
+            scaleY = phase < 0.4 ? 0.75 + phase / 0.4 * 0.25
+                : 1 + Math.sin((phase - 0.4) / 0.6 * Math.PI) * 0.10;
+        }
+        return { frame, dims, cx, cy, pivotX: cx - coreDX,
+            drawX: Math.round(cx - dims.w / 2),
+            drawY: Math.round(cy - dims.h / 2) + bob,
+            scaleX: 2 - scaleY, scaleY };
+    }
+
+    _muzzleWorldPos(camera = { viewX: this._cameraX || 0, viewY: this._cameraY || 0 }) {
+        const pose = this._spritePose(camera);
+        const tip = getFrameMuzzle(pose.frame);
+        if (tip) {
+            const localX = this.facing < 0 ? pose.dims.w - tip[0] : tip[0];
+            return {
+                x: camera.viewX + pose.drawX + pose.dims.w / 2
+                    + (localX - pose.dims.w / 2) * pose.scaleX,
+                y: camera.viewY + pose.drawY + pose.dims.h
+                    + (tip[1] - pose.dims.h) * pose.scaleY,
+            };
+        }
+        // Missing art / characters without a measured weapon retain a safe
+        // body-relative emitter rather than applying PNG offsets to fallback art.
+        const ax = this.aim?.x ?? this.facing, ay = this.aim?.y ?? 0;
+        return { x: this.x + this.w / 2 + this.facing * 2 + ax * 13,
+            y: this.y + this.h / 2 - 4 + ay * 13 };
+    }
+
+    _shotDirection(muzzle) {
+        let { x: dx, y: dy } = this.aim;
+        // Mouse is a fixed target; directional inputs remain a parallel ray.
+        // Measuring from the body would send the newly aligned shot above the
+        // crosshair, especially at close range and on the long flame barrel.
+        if (this.input.hasMouse && this.input.aimActive) {
+            dx = this.input.mouseX + (this._cameraX || 0) - muzzle.x;
+            dy = this.input.mouseY + (this._cameraY || 0) - muzzle.y;
+        }
+        let norm = Math.hypot(dx, dy);
+        if (norm < 0.001) { dx = this.aim.x; dy = this.aim.y; norm = Math.hypot(dx, dy) || 1; }
+        dx /= norm; dy /= norm;
+        // Preserve Bonzi's GAZE assist, now relative to the actual emitter.
+        if (this._gazeTimer > 0 && this._gazeTarget?.alive) {
+            const tx = this._gazeTarget.x + this._gazeTarget.w / 2 - muzzle.x;
+            const ty = this._gazeTarget.y + this._gazeTarget.h / 2 - muzzle.y;
+            const distance = Math.hypot(tx, ty) || 1;
+            dx = dx * 0.7 + tx / distance * 0.3;
+            dy = dy * 0.7 + ty / distance * 0.3;
+        }
+        norm = Math.hypot(dx, dy) || 1;
+        return { x: dx / norm, y: dy / norm };
+    }
+
+    _airFirePose() {
+        return this.input.isHeld('shoot') || this.recoilTimer > 0;
+    }
+
+    _shotOrigin(level) {
+        const muzzle = this._muzzleWorldPos();
+        if (!level?.isSolid) return muzzle;
+        // A long painted barrel can overlap a wall. Stop the emitter on the
+        // near side instead of letting shots originate beyond a whole tile.
+        const x = this.x + this.w / 2, y = this.y + this.h / 2 - 4;
+        const dx = muzzle.x - x, dy = muzzle.y - y;
+        const steps = Math.ceil(Math.hypot(dx, dy));
+        let previous = { x, y };
+        for (let i = 1; i <= steps; i++) {
+            const point = { x: x + dx * i / steps, y: y + dy * i / steps };
+            if (level.isSolid(point.x, point.y)) return previous;
+            previous = point;
+        }
+        return muzzle;
     }
 
     // R203: `_drawAimArm` is now dead code — no callers in the codebase.
@@ -4752,6 +4928,12 @@ export class Player {
     }
 
     _frameForState() {
+        const paintedFrame = playerArtFrame(this, sprites);
+        if (paintedFrame) return paintedFrame;
+        if (this.character !== 'bonzi' && this.weapon === 'CHAINSAW' && this.state !== STATE.DIE && this.state !== STATE.HURT) {
+            const sawFrame = this._chainsawFrame();
+            if (sawFrame && sprites.has(sawFrame)) return sawFrame;
+        }
         // R202: weapon-specific body sprite override. For every weapon
         // OTHER than MG (which uses the 4-frame run cycle), we have a
         // single painted Clippy-with-weapon pose. RUN/idle/shoot/aim all
@@ -4779,15 +4961,12 @@ export class Player {
             }
         }
         // Are we shooting (or just shot)? Use shoot-pose variants
-        const shooting = this.fireCooldown > 0 && this.fireCooldown >= (WEAPON[this.weapon].fireRate - 4);
-        // Aim band: convert aimAngle to up / diag / forward / diag-down / down
-        // angles measured from horizontal; up = -PI/2, down = +PI/2
-        const a = this.aimAngle;
+        const shooting = this.recoilTimer > 0 || (this.fireCooldown > 0
+            && this.fireCooldown >= (WEAPON[this.weapon].fireRate - 4));
+        // Fold left/right onto the same elevation. World atan2 angles near
+        // +/- PI are horizontal LEFT, not straight down/up.
+        const a = Math.atan2(this.aim.y, Math.abs(this.aim.x));
         let aimBand = 'forward';
-        // Use absolute angle relative to facing
-        const angleAbs = Math.abs(a);
-        const angleNorm = (a < 0 ? -a : a);  // 0=right, PI/2=down, PI=left
-        // We care about: up (close to -PI/2), diag-up (-PI/2..-PI/4), forward, diag-down, down
         if (a < -1.2) aimBand = 'up';
         else if (a < -0.4) aimBand = 'diag-up';
         else if (a > 1.2) aimBand = 'down';
@@ -4818,31 +4997,33 @@ export class Player {
             // swaps to the painted rifle-overhead jump pose.
             case STATE.JUMP:
             case STATE.FALL: {
-                // R381: was `shooting` (fireCooldown-based, 4-frame window
-                // after firing). That made jumps mid-recoil show the
-                // gun-extended pose for ~4 frames — user kept seeing
-                // "jump with gun" even after R353. Tighten to only show
-                // jump_aim when the shoot button is CURRENTLY HELD
-                // (intent-based, not recoil-tail).
-                if (this.input.isHeld('shoot') && sprites.has('jump_aim')) return 'jump_aim';
+                // Keep the gun visible while firing and through the brief
+                // shot recoil, then return to the neutral jump arc.
+                if ((this.input.isHeld('shoot') || shooting) && sprites.has('jump_aim')) return 'jump_aim';
                 if (this.vy < -1.5) return 'jump';                // rising
                 if (this.vy > 1.5) return sprites.has('fall') ? 'fall' : 'jump';
                 // R668: dedicated apex pose completes the 3-beat jump arc.
                 return sprites.has('jump_peak') ? 'jump_peak' : 'jump';
             }
             case STATE.SPIN_JUMP:
+                // Uncoil while firing so the visible gun can stay on the shot
+                // line; releasing fire resumes the existing spin jump.
+                if (this._airFirePose() && sprites.has('jump_aim')) return 'jump_aim';
+                // fall through
             case STATE.POUNCE: {
                 // 4-frame spin: jump → spin_1 (90°) → spin_2 (180°) → spin_1 mirrored (270°)
                 const phase = Math.floor(this.spinAngle / (Math.PI / 2)) % 4;
                 const seq = ['jump', 'spin_1', 'spin_2', 'spin_1'];
                 return seq[phase];
             }
-            case STATE.CROUCH: return 'crouch';
+            case STATE.CROUCH: return shooting ? 'crouch_shoot' : 'crouch';
             // R602: SLIDE/ROLL now use the dedicated low slide pose (falls
             // back to prone if the asset is missing). PRONE/CRAWL keep the
             // flat crawl read.
             case STATE.SLIDE:
-            case STATE.ROLL: return sprites.has('slide') ? 'slide' : 'prone';
+            case STATE.ROLL:
+                if (shooting && sprites.has('slide_brace')) return 'slide_brace';
+                return sprites.has('slide') ? 'slide' : 'prone';
             case STATE.PRONE: return shooting && sprites.has('prone_shoot') ? 'prone_shoot' : 'prone';
             case STATE.CRAWL: {
                 // R668: 2-beat hand-over-hand crawl cycle (crawl_1/crawl_2,
@@ -4855,11 +5036,15 @@ export class Player {
                 }
                 return alt && sprites.has('prone_2') ? 'prone_2' : 'prone';
             }
-            case STATE.BACKDASH: return 'backdash';
+            case STATE.BACKDASH:
+                return shooting && this.character === 'bonzi' ? 'crouch_shoot' : 'backdash';
             // R602: real hand-over-hand climb art (climb_1/climb_2) instead of
             // recycling the run cycle, which made ladder-climbing look like
             // running on the spot.
             case STATE.CLIMB:
+                if (shooting) return aimBand === 'up' ? 'aim_up'
+                    : aimBand === 'diag-up' ? 'aim_diag'
+                    : aimBand === 'diag-down' ? 'aim_diag_down' : 'shoot';
                 return sprites.has('climb_1')
                     ? (Math.floor(this.animFrame) % 2 === 0 ? 'climb_1' : 'climb_2')
                     : (Math.floor(this.animFrame) % 2 === 0 ? 'run_1' : 'run_2');
@@ -4885,7 +5070,7 @@ export class Player {
             }
             default: {
                 // Pick sprite by aim band — fall back gracefully if a variant is missing.
-                // Procedural arm overlay handles fine-grained aim direction on top.
+                // Fine-grained shot direction is independent of the painted pose.
                 if (aimBand === 'up') return 'aim_up';
                 if (aimBand === 'diag-up') return 'aim_diag';
                 if (aimBand === 'diag-down' && sprites.has('aim_diag_down')) return 'aim_diag_down';

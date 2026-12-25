@@ -6,6 +6,12 @@ import { audio } from './audio.js';
 import { particles } from './particles.js';
 import { drawEnemyFrame, sprites, getSpriteDims } from './sprites.js';
 import { drawText } from './pixelfont.js';
+import { options } from './options.js';
+import { r720EnemyPose } from './r720-enemy-art.js';
+import { EnemyDefeatSprites } from './r722-enemy-defeat.js';
+import { R723_BOSS_DATA, r723BossPose, r723BossReleasePoint } from './r723-boss-art.js';
+import { bossProjectileFamily, drawBossProjectile } from './r724-projectile-art.js';
+import { drawHazard } from './r725-hazard-art.js';
 
 // Running module-level counter of distinct "target lost" bubble events
 // across the current stage. Read by EnemyManager.lostCount getter and used
@@ -80,7 +86,7 @@ const TYPES = {
         w: 28, h: 18,
         hp: 1, contactDmg: 1, score: 120,
         speed: 1.6, behavior: 'dive_bomb',
-        diveSpeed: 3.4, diveTriggerDx: 16,
+        diveSpeed: 3.4, diveTriggerDx: 16, diveWindup: 18,
         activateRange: 280,
         gibPalette: ['#e0e0e8', '#a0a0b0', '#404048'],
     },
@@ -203,6 +209,7 @@ class Bullet {
     constructor(x, y, vx, vy, dmg = 1) {
         this.x = x; this.y = y; this.vx = vx; this.vy = vy;
         this.dmg = dmg; this.life = 180;
+        this.age = 0;
         this.color = '#ff8050';
         // Position history for trail render — 4-step tail in direction of travel.
         this.prevX = x; this.prevY = y;
@@ -213,7 +220,29 @@ class Bullet {
         this.stuckLife = 0;
         this.stuckLifeMax = 20;
     }
+    _paintedImpact(contact, terminal = true, familyOverride = null) {
+        // A reflected live hazard has not detonated. Its existing white
+        // parry spark confirms reflection; reserve blast art for destruction.
+        if (!terminal && (this._mine || this._mortar)) return false;
+        const family = familyOverride || bossProjectileFamily(this)
+            || (this._mine ? (this._minePunt ? 'punt_blast' : 'mine_blast') : this._mortar ? 'mortar_blast' : null);
+        if (!family) return false;
+        // A parry is a distinct contact, not projectile death. It can show one
+        // cue here and one later at the real terminal hit, never on expiry.
+        if (terminal && this._projectileImpactDone) return this._projectileImpactPainted;
+        if (!terminal && this._projectileParryShown) return this._projectileParryPainted;
+        const painted = particles.projectileImpact(this.x, this.y, family, contact);
+        if (terminal) {
+            this._projectileImpactDone = true;
+            this._projectileImpactPainted = painted;
+        } else {
+            this._projectileParryShown = true;
+            this._projectileParryPainted = painted;
+        }
+        return painted;
+    }
     update(level) {
+        this.age++;
         if (this.stuck) {
             this.stuckLife--;
             if (this.stuckLife <= 0) this.life = 0;
@@ -244,6 +273,9 @@ class Bullet {
         }
         this.x += this.vx; this.y += this.vy;
         this.life--;
+        // Expiration wins over a coincident terrain sample: a removed boss
+        // projectile must not manufacture an impact on its last lifetime tick.
+        if (this.life <= 0 && bossProjectileFamily(this)) return;
         // R630: mortar shell — once it descends to (or below) its telegraphed
         // ground reticle, it detonates into a splash regardless of exact tile
         // alignment, so the impact always matches the reticle the player saw.
@@ -313,6 +345,9 @@ class Bullet {
             this.stuck = true;
             this.stuckLife = this.stuckLifeMax;
             this.dmg = 0; // can't damage anything once embedded
+            // The existing inert wall divot still expires on its old clock;
+            // authored contact art lives separately with no damaging collider.
+            if (this._paintedImpact('terrain')) return;
             particles.hitSpark(this.x, this.y, this.color);
             // Tiny debris burst — 3 dark fragments scatter back along the
             // incoming vector for the "chunk of wall blew off" beat.
@@ -334,15 +369,17 @@ class Bullet {
     // no new collision code. The shell itself dies. R631: if the shell was
     // intercepted in the air (_intercepted) it pops harmlessly with NO splash.
     _detonateMortar(level) {
+        if (this._hazardDetonated) return;
+        this._hazardDetonated = true;
         this.life = 0;
         const cx = this.x, cy = this.y;
         if (this._intercepted) {
             // Harmless mid-air pop — a smaller, white-hot burst, no ground splash.
-            particles.explosion(cx, cy, '#fff0c0', 8);
+            if (!this._paintedImpact('intercept', true, 'hazard_clear')) particles.explosion(cx, cy, '#fff0c0', 8);
             audio.sfx?.('hitSpark');
             return;
         }
-        particles.explosion(cx, cy, '#ff9040', 16);
+        if (!this._paintedImpact('detonate', true, 'mortar_blast')) particles.explosion(cx, cy, '#ff9040', 16);
         audio.sfx?.('explosion');
         this._spawnShrapnel(cx, cy);
     }
@@ -382,15 +419,19 @@ class Bullet {
     // PUNTED mine (_minePunt) bursts ENEMY-damaging shrapnel — the player kicked
     // it into an enemy/wall, so the AoE turns against the enemies.
     _detonateMine(level) {
+        if (this._hazardDetonated) return;
+        this._hazardDetonated = true;
         this.life = 0;
         const cx = this.x, cy = this.y;
         if (this._intercepted) {
-            particles.explosion(cx, cy, '#fff0c0', 6);
+            if (!this._paintedImpact('intercept', true, 'hazard_clear')) particles.explosion(cx, cy, '#fff0c0', 6);
             audio.sfx?.('hitSpark');
             return;
         }
         const vsEnemies = !!this._minePunt;
-        particles.explosion(cx, cy, vsEnemies ? '#80e0ff' : '#ff7030', 14);
+        if (!this._paintedImpact('detonate', true, vsEnemies ? 'punt_blast' : 'mine_blast')) {
+            particles.explosion(cx, cy, vsEnemies ? '#80e0ff' : '#ff7030', 14);
+        }
         // R641: chain links get the rising 'mineChainPop' cascade voice from
         // the manager instead of this flat boom, so a cluster sounds like a
         // building ripple. Standalone (non-chained) mines keep 'explosion'.
@@ -398,8 +439,10 @@ class Bullet {
         this._spawnShrapnel(cx, cy, vsEnemies);
     }
     draw(ctx, camera) {
+        if ((this._mine || this._mortar) && this.life <= 0) return;
         const dx = Math.round(this.x - camera.viewX);
         const dy = Math.round(this.y - camera.viewY);
+        const reducedMotion = options.get('reducedMotion');
         // R630: mortar shell renders as a tumbling dark shell with a bright
         // ember tail, plus a ground reticle telegraph at its predicted impact
         // so the player always sees where it will land before it does.
@@ -407,7 +450,16 @@ class Bullet {
             // Ground reticle — pulsing target ring at the impact point.
             const rx = Math.round(this._reticleX - camera.viewX);
             const ry = Math.round(this._reticleY - camera.viewY);
-            const pulse = (Math.floor(this.life / 4) % 2) === 0;
+            const pulse = reducedMotion || (Math.floor(this.age / 8) % 2) === 0;
+            // The end brackets show the splash's ground footprint; the old
+            // tiny cross alone made an area attack look like a point hazard.
+            const spread = this._splashR || 26;
+            ctx.fillStyle = '#1a0810';
+            ctx.fillRect(rx - spread - 1, ry - 3, 3, 5);
+            ctx.fillRect(rx + spread - 1, ry - 3, 3, 5);
+            ctx.fillStyle = '#ffad70';
+            ctx.fillRect(rx - spread, ry - 2, 1, 3);
+            ctx.fillRect(rx + spread, ry - 2, 1, 3);
             ctx.globalAlpha = pulse ? 0.9 : 0.5;
             ctx.fillStyle = '#ff5030';
             // crosshair ring
@@ -416,9 +468,12 @@ class Bullet {
             ctx.globalAlpha = pulse ? 0.5 : 0.25;
             ctx.fillRect(rx - 4, ry - 4, 9, 9);
             ctx.globalAlpha = 1;
+            // Keep the truthful landing/splash marker; the shell body and
+            // its tumble are authored art anchored to the same collision point.
+            if (drawHazard(ctx, camera, this, sprites, reducedMotion)) return;
             // Ember tail behind the shell.
             ctx.fillStyle = '#ff8030';
-            for (let i = 1; i <= 3; i++) {
+            for (let i = 1; i <= (reducedMotion ? 1 : 3); i++) {
                 ctx.globalAlpha = 0.4 - i * 0.1;
                 ctx.fillRect(Math.round(dx - this.vx * i) - 1,
                     Math.round(dy - this.vy * i) - 1, 2, 2);
@@ -435,10 +490,13 @@ class Bullet {
         // light. Slow amber pulse while arming, fast red blink once armed, so
         // the player can read the threat state before stepping near it.
         if (this._mine) {
+            if (drawHazard(ctx, camera, this, sprites, reducedMotion)) return;
             const armed = this._mineArm <= 0;
-            const blink = armed
-                ? (Math.floor(this.life / 4) % 2) === 0     // fast when armed
-                : (Math.floor(this.life / 12) % 2) === 0;   // slow while arming
+            // Mine life is held constant by update(), so using life as a
+            // blink clock left the armed indicator permanently dark.
+            const blink = reducedMotion || (armed
+                ? (Math.floor(this.age / 8) % 2) === 0
+                : (Math.floor(this.age / 16) % 2) === 0);
             // Casing.
             ctx.fillStyle = '#303038';
             ctx.fillRect(dx - 3, dy - 1, 6, 3);
@@ -449,14 +507,17 @@ class Bullet {
             ctx.fillRect(dx - 2, dy - 2, 1, 1);
             ctx.fillRect(dx + 1, dy - 2, 1, 1);
             // Indicator light.
-            ctx.fillStyle = blink ? (armed ? '#ff3020' : '#ffb030') : '#601008';
-            ctx.fillRect(dx, dy - 1, 1, 1);
+            ctx.fillStyle = this._minePunt ? '#80e0ff'
+                : armed ? (blink ? '#ff6040' : '#c43828')
+                : (blink ? '#ffd060' : '#a87830');
+            ctx.fillRect(dx - 1, dy - 1, 2, 1);
             return;
         }
         // Stuck-in-wall divot: small fading pixel, no trail, no glow. Same
         // beat as the player-bullet impact-stick — "you hit the wall, here's
         // the scorch mark" before the bullet vanishes.
         if (this.stuck) {
+            if (this._projectileImpactPainted) return;
             const fade = this.stuckLife / this.stuckLifeMax;
             ctx.globalAlpha = fade * 0.9;
             ctx.fillStyle = this.color;
@@ -467,9 +528,41 @@ class Bullet {
             ctx.globalAlpha = 1;
             return;
         }
+        if (drawBossProjectile(ctx, camera, this, sprites, reducedMotion)) return;
+        // Bonzi's hostile shots have separate silhouettes as well as colors.
+        // These are ordinary Bullets: terrain, parries and damage share the
+        // same collision path as every other boss projectile.
+        if (this._bonziShot) {
+            ctx.save();
+            ctx.fillStyle = '#100b21';
+            if (this._bonziShot === 'banana') {
+                ctx.fillRect(dx - 3, dy - 3, 7, 6);
+                ctx.fillStyle = this.color;
+                ctx.fillRect(dx - 2, dy - 2, 2, 3);
+                ctx.fillRect(dx - 1, dy + 1, 4, 1);
+                ctx.fillRect(dx + 2, dy - 1, 1, 2);
+                ctx.fillStyle = '#fff2b0'; ctx.fillRect(dx - 1, dy, 3, 1);
+            } else if (this._bonziShot === 'popup') {
+                ctx.fillRect(dx - 4, dy - 3, 9, 7);
+                ctx.fillStyle = '#d5ebff'; ctx.fillRect(dx - 3, dy - 2, 7, 5);
+                ctx.fillStyle = '#357dc4'; ctx.fillRect(dx - 3, dy - 2, 7, 2);
+                ctx.fillStyle = '#d75273'; ctx.fillRect(dx + 2, dy - 2, 1, 1);
+                ctx.fillStyle = '#526681'; ctx.fillRect(dx - 2, dy + 1, 4, 1);
+            } else {
+                ctx.fillRect(dx - 4, dy - 3, 9, 7);
+                ctx.fillStyle = this.color;
+                ctx.fillRect(dx - 3, dy - 1, 1, 3);
+                ctx.fillRect(dx - 1, dy - 2, 1, 5);
+                ctx.fillRect(dx + 1, dy - 1, 1, 3);
+                ctx.fillRect(dx + 3, dy, 1, 1);
+                ctx.fillStyle = '#fff0ff'; ctx.fillRect(dx, dy, 1, 1);
+            }
+            ctx.restore();
+            return;
+        }
         // Trail: 4 ghost steps back along the velocity vector, each fainter
         ctx.fillStyle = this.color;
-        for (let i = 1; i <= 4; i++) {
+        for (let i = 1; i <= (reducedMotion ? 1 : 4); i++) {
             ctx.globalAlpha = 0.32 - i * 0.06;
             const tx = Math.round(dx - this.vx * i);
             const ty = Math.round(dy - this.vy * i);
@@ -525,7 +618,10 @@ class Enemy {
     }
 
     update(level, player) {
+        if (!this.alive) return;
         this.timer++;
+        if (this._artAction > 0) this._artAction--;
+        this._artSummonWindup = false;
         if (this.hitFlash > 0) this.hitFlash--;
         if (this.owlPause > 0) this.owlPause--;
         this._tickStatus();
@@ -620,36 +716,43 @@ class Enemy {
         // standing in tall grass); respect owl-pause too. When the player
         // hides, queue a "where did he go?" thought bubble.
         if (player.waterHidden || player.grassHidden || player.state === STATE.COVER) {
+            this._fireWindup = 0;
+            this._preFire = 0;
             this._noticeTargetLost();
             return;
         }
-        if (this.owlPause > 0) return;
-        // Pre-fire telegraph: in the 8 frames leading up to a shot, set
-        // _preFire to a 0..1 ramp so the draw can paint a charging muzzle
-        // flare. Lets the player see incoming bullets before they spawn.
-        if (distAbs < 200) {
-            const phase = this.timer % fireRate;
-            if (phase >= fireRate - 8) {
-                this._preFire = (phase - (fireRate - 8)) / 7;
-                // Snapshot the aim vector so the telegraph points where the
-                // shot will go, not the player's current position by the time
-                // it fires.
-                const d2 = Math.hypot(dx, dy) || 1;
-                this._preFireDx = dx / d2;
-                this._preFireDy = dy / d2;
-            } else {
-                this._preFire = 0;
-            }
-        } else {
+        if (this.owlPause > 0 || distAbs >= 200) {
+            this._fireWindup = 0;
             this._preFire = 0;
+            return;
         }
-        if (this.timer % fireRate === 0 && distAbs < 200) {
-            const d = Math.hypot(dx, dy) || 1;
-            const vx = dx / d * tpl.projectileSpeed;
-            const vy = dy / d * tpl.projectileSpeed;
+        // A real wind-up clock guarantees a complete warning even when the
+        // player crosses the near/far fire-rate boundary or emerges from
+        // cover. Commit the direction on the first warning frame: dodging
+        // the visible muzzle cue must also dodge the shot it announced.
+        const windupFrames = 14;
+        if (this._fireWindup > 0) {
+            this._fireWindup--;
+            this._preFire = 1 - this._fireWindup / windupFrames;
+            if (this._fireWindup > 0) return;
+            const vx = this._preFireDx * tpl.projectileSpeed;
+            const vy = this._preFireDy * tpl.projectileSpeed;
             globalEnemyBullets.push(new Bullet(this.x + this.w / 2, this.y + this.h / 2, vx, vy));
-            // Retreat for a beat after firing — gives the player a window to advance
+            this._artAction = 8;
+            this._preFire = 0;
+            this._shotCooldown = Math.max(1, fireRate - windupFrames);
             this._retreatTimer = 25;
+        } else {
+            this._shotCooldown = (this._shotCooldown ?? Math.max(1, fireRate - windupFrames)) - 1;
+            if (this._shotCooldown <= 0) {
+                const tx = player.x + player.w / 2 - (this.x + this.w / 2);
+                const ty = player.y + player.h / 2 - (this.y + this.h / 2);
+                const d = Math.hypot(tx, ty) || 1;
+                this._preFireDx = tx / d;
+                this._preFireDy = ty / d;
+                this._fireWindup = windupFrames;
+                this._preFire = 1 / windupFrames;
+            }
         }
     }
 
@@ -706,8 +809,8 @@ class Enemy {
             if (this.subTimer >= tpl.chargeWindup) {
                 this.subState = 2;
                 this.subTimer = 0;
-                // Re-aim at moment of release so player can dodge but a perfect strafe is rewarded
-                this.facing = dx > 0 ? 1 : -1;
+                // Keep the direction announced during wind-up. A player
+                // who crosses behind the cabinet has earned the dodge.
             }
         } else if (this.subState === 2) {
             this.vx = this.facing * tpl.chargeSpeed;
@@ -751,10 +854,11 @@ class Enemy {
         this.facing = dx > 0 ? 1 : -1;
         // Only fire when player is in range, not hidden, not owl-paused
         if (player.waterHidden || player.grassHidden || player.state === STATE.COVER) {
+            this.subTimer = 0;
             this._noticeTargetLost();
             return;
         }
-        if (this.owlPause > 0) return;
+        if (this.owlPause > 0) { this.subTimer = 0; return; }
         if (distAbs < 220 && this.timer % tpl.shootInterval === 0 && this.subTimer === 0) {
             this.subTimer = tpl.beamCharge;
             // Snapshot aim point ahead of player based on their velocity (lead shot)
@@ -802,10 +906,12 @@ class Enemy {
         }
         // Fairness gates — never fire at a hidden / owl-paused player.
         if (player.waterHidden || player.grassHidden || player.state === STATE.COVER) {
+            this.subTimer = 0;
+            this._burstLeft = 0;
             this._noticeTargetLost();
             return;
         }
-        if (this.owlPause > 0) return;
+        if (this.owlPause > 0) { this.subTimer = 0; this._burstLeft = 0; return; }
         // R629: overheat window — after a burst the barrel cools for
         // overheatTime frames. It can't charge or fire while hot; the cooldown
         // ticks here so the punish window resolves even if the player leaves.
@@ -816,10 +922,20 @@ class Enemy {
         // Only fire when actually facing the player's side and in range, and
         // not mid-burst / mid-charge already.
         const facingPlayer = wantFacing === this.facing;
+        if (!facingPlayer || distAbs >= tpl.activateRange) {
+            // Crossing its blind side cancels a pending shot as well as
+            // preventing a new one. Previously a charging turret could
+            // fire backwards without completing its swivel animation.
+            this.subTimer = 0;
+            this._burstLeft = 0;
+            return;
+        }
         if (facingPlayer && distAbs < tpl.activateRange
             && this.timer % tpl.shootInterval === 0
             && this.subTimer === 0 && (this._burstLeft || 0) === 0) {
             this.subTimer = tpl.beamCharge;   // charge telegraph window
+            this._aimX = player.x + player.w / 2;
+            this._aimY = player.y + player.h / 2;
         }
         // Charge -> first shot of a burst.
         if (this.subTimer > 0) {
@@ -833,8 +949,8 @@ class Enemy {
         if ((this._burstLeft || 0) > 0) {
             if (this._burstTimer <= 0) {
                 const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
-                const tx = player.x + player.w / 2 - cx;
-                const ty = player.y + player.h / 2 - cy;
+                const tx = this._aimX - cx;
+                const ty = this._aimY - cy;
                 const d = Math.hypot(tx, ty) || 1;
                 const b = new Bullet(cx, cy,
                     tx / d * tpl.projectileSpeed, ty / d * tpl.projectileSpeed);
@@ -920,6 +1036,7 @@ class Enemy {
         shell.life = Math.round(t) + 30;   // generous cap; detonation ends it first
         shell.color = '#ffb060';
         globalEnemyBullets.push(shell);
+        this._artAction = 12;
         audio.sfx?.('shoot');
         // Muzzle puff at the barrel.
         for (let i = 0; i < 4; i++) {
@@ -1027,6 +1144,7 @@ class Enemy {
         mine.life = tpl.mineLife;
         mine.color = '#ff7030';
         globalEnemyBullets.push(mine);
+        this._artAction = 12;
         audio.sfx?.('select');
         // Small drop puff.
         for (let i = 0; i < 3; i++) {
@@ -1067,6 +1185,13 @@ class Enemy {
     _diveBomb(level, player) {
         const tpl = this.tpl;
         const dx = player.x - this.x;
+        if (this._diveWindup > 0) {
+            // Brake visibly before the dive and hold its announced vector.
+            // The previous commit flash only appeared after movement began.
+            this._diveWindup--;
+            if (this._diveWindup === 0) this._dived = true;
+            return;
+        }
         if (this._dived) {
             // Already committed: maintain ballistic velocity
             this.x += this._diveVx;
@@ -1075,7 +1200,9 @@ class Enemy {
             if (level.isSolid(this.x + this.w / 2, this.y + this.h / 2)) {
                 this.hp = 0;
                 this.alive = false;
-                particles.explosion(this.x + this.w / 2, this.y + this.h / 2, '#ffaa50', 14);
+                const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
+                if (this._defeatVisuals?.add(this, sprites)) particles.hitSpark(cx, cy, '#ffaa50');
+                else particles.explosion(cx, cy, '#ffaa50', 14);
                 return;
             }
             return;
@@ -1088,8 +1215,7 @@ class Enemy {
         this.y = this.spawnY + Math.sin(this.timer / 18) * 2;
         // Commit to dive when player is below + close in X
         if (Math.abs(dx) < tpl.diveTriggerDx && player.y > this.y + this.h) {
-            this._dived = true;
-            this._telegraph = 1;   // bright outline on commit frame
+            this._diveWindup = tpl.diveWindup;
             // 45° dive vector toward player
             const dy = player.y - this.y;
             const a = Math.atan2(dy, dx);
@@ -1123,6 +1249,7 @@ class Enemy {
         const summonPhase = this.timer % tpl.summonInterval;
         if (summonPhase >= tpl.summonInterval - 30) {
             this._telegraph = 1 - (tpl.summonInterval - summonPhase) / 30;
+            this._artSummonWindup = true;
         }
         if (summonPhase === 0 && this.timer > 0) {
             const spawnX = this.x + (this.facing > 0 ? 16 : -16);
@@ -1130,6 +1257,7 @@ class Enemy {
             // Request the EnemyManager to spawn it on its next tick. `summoner`
             // lets the manager link the real Enemy back into _spawned for the cap.
             this._pendingSummon = { x: spawnX, y: spawnY, type: tpl.summonType, summoner: this };
+            this._artAction = 16;
             particles.shockRing(this.x + this.w / 2, this.y + this.h / 2, 14, 18, '#a0a0ff');
             audio.sfx?.('respawn');
         }
@@ -1183,6 +1311,9 @@ class Enemy {
     }
 
     hurt(dmg, knockDir = 0, opts = {}) {
+        // A corpse cannot take a second lethal hit, spawn another mine, or
+        // produce a second kill event while awaiting the manager's next cull.
+        if (!this.alive) return false;
         // R627/R629: turret damage-amp windows. Two ways to punish the turret,
         // and a hit that satisfies BOTH takes the larger multiplier (no stack),
         // so the numbers stay readable.
@@ -1221,26 +1352,30 @@ class Enemy {
         audio.sfx('bossHit');
         if (this.hp <= 0) {
             this.alive = false;
+            this._clearAttackArt?.();
             const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
-            // Main explosion
-            particles.explosion(cx, cy);
-            // Dust ring — 8 small puffs radiating outward, lingers behind the
-            // explosion to sell the "thing just popped" beat.
-            for (let i = 0; i < 8; i++) {
-                const a = (Math.PI * 2 * i) / 8;
+            // Keep the authored breaking body visible under a small impact.
+            // Bosses and missing assets retain the established explosion.
+            const paintedDefeat = this._defeatVisuals?.add(this, sprites);
+            if (paintedDefeat) particles.hitSpark(cx, cy, '#ffe090');
+            else particles.explosion(cx, cy);
+            // A shorter, lighter dust ring leaves the painted wreck readable.
+            const dustCount = paintedDefeat ? 4 : 8;
+            for (let i = 0; i < dustCount; i++) {
+                const a = (Math.PI * 2 * i) / dustCount;
                 particles.spawn(
                     cx, cy + this.h / 4,
                     Math.cos(a) * 1.4, Math.sin(a) * 0.5 - 0.3,
-                    24 + (i & 3), '#604030', 1, 0.03
+                    (paintedDefeat ? 12 : 24) + (i & 3), '#604030', 1, 0.03
                 );
             }
             // Chunky debris — 6 heavier 2px chunks arc out with strong
             // gravity and fall, using the enemy's body palette so each
             // grunt type's death reads physically distinct (folder = manila,
             // stapler = chrome, cabinet = grey, holepunch = steel-blue).
-            if (this.gibPalette) particles.gibChunks(cx, cy, this.gibPalette);
+            if (!paintedDefeat && this.gibPalette) particles.gibChunks(cx, cy, this.gibPalette);
             // Outward shock ring — bosses get a bigger second ring on top.
-            particles.shockRing(cx, cy, this.behavior === 'boss' ? 36 : 22, 14, '#fff');
+            particles.shockRing(cx, cy, this.behavior === 'boss' ? 36 : paintedDefeat ? 10 : 22, 14, '#fff');
             if (this.behavior === 'boss') particles.shockRing(cx, cy, 52, 22, '#ffe070');
             audio.sfx('explode');
             // R639: dead man's switch — a killed sapper leaves a live mine.
@@ -1266,6 +1401,7 @@ class Enemy {
     }
 
     _tickStatus() {
+        if (!this.alive) return;
         // Burn DOT — small recurring damage with flame particle
         if (this.burnTimer > 0) {
             this.burnTimer--;
@@ -1280,10 +1416,13 @@ class Enemy {
             }
             if (this.hp <= 0) {
                 this.alive = false;
+                this._clearAttackArt?.();
                 const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
-                particles.explosion(cx, cy);
-                if (this.gibPalette) particles.gibChunks(cx, cy, this.gibPalette);
-                particles.shockRing(cx, cy, 22, 14, '#ff8050');
+                const paintedDefeat = this._defeatVisuals?.add(this, sprites);
+                if (paintedDefeat) particles.hitSpark(cx, cy, '#ff8050');
+                else particles.explosion(cx, cy);
+                if (!paintedDefeat && this.gibPalette) particles.gibChunks(cx, cy, this.gibPalette);
+                particles.shockRing(cx, cy, paintedDefeat ? 10 : 22, 14, '#ff8050');
                 audio.sfx('explode');
                 // R639: dead man's switch fires on a burn-death too.
                 if (this.tpl.deathMine) this._dropDeathMine();
@@ -1300,6 +1439,7 @@ class Enemy {
     }
 
     draw(ctx, camera) {
+        if (!this.alive) return;
         // Ground-contact drop shadow under non-flying grunts. Skipped for
         // hover_sniper since they float. Same trick as the player — anchors
         // the sprite to the painted floor instead of floating on top.
@@ -1317,26 +1457,20 @@ class Enemy {
         // Pick frame: attack (charge wind-up / hop / sniper telegraph),
         // hurt (recent damage), or base. Falls back gracefully if variant missing.
         const dyingShortly = this.hp <= 1 && this.maxHp > 2;
+        const reducedMotion = options.get('reducedMotion');
         const attackPose = (this.behavior === 'charge' && this.subState === 1)
+                        || (this.behavior === 'fly_sine' && (this._preFire > 0 || this._artAction > 0))
                         || (this.behavior === 'hover_sniper' && this.subTimer > 0)
                         || (this.behavior === 'turret' && this.subTimer > 0)
                         || (this.behavior === 'mortar' && this.subTimer > 0)
-                        || (this.behavior === 'hop' && this.vy < -1);
+                        || (this.behavior === 'hop' && this.vy < -1)
+                        || (this._diveWindup || 0) > 0;
         let useSprite = this.sprite;
-        // R346: shielder swap — painted 'shielder' sprite has the shield
-        // baked in. When shieldDown (the 60-frame exposed window), swap
-        // to 'cabinet' so the body is visibly without a shield. Gives
-        // the player a clear shoot-now signal.
-        if (this.behavior === 'shielded_walk' && !this.shieldUp && sprites.has('cabinet')) {
-            useSprite = 'cabinet';
-        }
         if (dyingShortly) {
-            // Prefer painted _death pose for the final hp tick so the kill
-            // stroke reads as a real beat. Falls back to _hurt then base.
-            const d = this.sprite + '_death';
+            // A wounded enemy is still a threat; reserve defeat art for the
+            // inert renderer-only snapshot after its actual lethal hit.
             const h = this.sprite + '_hurt';
-            if (sprites.has(d)) useSprite = d;
-            else if (sprites.has(h)) useSprite = h;
+            if (sprites.has(h)) useSprite = h;
         } else if (this.hitFlash > 4) {
             const v = this.sprite + '_hurt';
             if (sprites.has(v)) useSprite = v;
@@ -1344,6 +1478,7 @@ class Enemy {
             const v = this.sprite + '_attack';
             if (sprites.has(v)) useSprite = v;
         } else if (this.behavior === 'charge'
+                || this.behavior === 'fly_sine'
                 || this.behavior === 'hover_sniper'
                 || (this.behavior === 'hop' && Math.abs(this.vx) > 0.1)
                 || (this.behavior === 'patrol' && Math.abs(this.vx) > 0.1)) {
@@ -1353,6 +1488,10 @@ class Enemy {
             const v = this.sprite + '_walk';
             if (sprites.has(v)) useSprite = v;
         }
+        // Authored action poses preserve each enemy's body and ground anchor.
+        // In particular, lowering a shield no longer turns into another enemy.
+        const actionSprite = r720EnemyPose(this);
+        if (actionSprite && sprites.has(actionSprite)) useSprite = actionSprite;
         const dims = getSpriteDims(useSprite);
         const dx = Math.round(this.x + this.w / 2 - dims.w / 2 - camera.viewX);
         let dy = Math.round(this.y + this.h - dims.h - camera.viewY);
@@ -1366,7 +1505,7 @@ class Enemy {
             && this.subState !== 1
             && Math.abs(this.vx || 0) < 0.2
             && Math.abs(this.vy || 0) < 0.2;
-        if (calmState) {
+        if (calmState && !reducedMotion) {
             const bob = Math.sin(this.timer * 0.05 + this._breathPhase) > 0.5 ? -1 : 0;
             dy += bob;
         }
@@ -1377,8 +1516,10 @@ class Enemy {
         // attack window when other state updates may be gated by stun.
         let shakeDX = 0, shakeDY = 0;
         if ((this._shakeTimer || 0) > 0) {
-            shakeDX = ((Math.random() * 2) | 0) - 1;
-            shakeDY = ((Math.random() * 2) | 0) - 1;
+            if (!reducedMotion) {
+                shakeDX = ((Math.random() * 2) | 0) - 1;
+                shakeDY = ((Math.random() * 2) | 0) - 1;
+            }
             this._shakeTimer--;
         }
         // Always draw the base sprite first so the silhouette stays
@@ -1411,7 +1552,7 @@ class Enemy {
         // sprite's own pixels, like the hit-flash.
         if ((this._overheat || 0) > 0) {
             ctx.save();
-            const pulse = 0.4 + Math.sin(this.timer * 0.5) * 0.25;
+            const pulse = reducedMotion ? 0.4 : 0.4 + Math.sin(this.timer * 0.5) * 0.25;
             ctx.globalCompositeOperation = 'lighter';
             ctx.globalAlpha = pulse;
             ctx.beginPath();
@@ -1436,7 +1577,7 @@ class Enemy {
         // "one more shot kills this guy" without needing a HP bar. Skip
         // during hit-flash so the flash isn't muddied.
         if (dyingShortly && this.hitFlash === 0) {
-            const pulse = 0.45 + Math.sin(this.timer * 0.35) * 0.35;
+            const pulse = reducedMotion ? 0.75 : 0.45 + Math.sin(this.timer * 0.35) * 0.35;
             ctx.save();
             ctx.globalAlpha = pulse;
             ctx.fillStyle = '#ff3030';
@@ -1465,13 +1606,18 @@ class Enemy {
                 ctx.fillRect(Math.round(px + Math.cos(a) * 4), Math.round(py + Math.sin(a) * 2), 1, 1);
             }
         }
-        // Charge tell: red flash on cabinet wind-up
+        // A steady fill and direction chevron announce both when and where
+        // a cabinet will lunge. No disappearing flash at the critical beat.
         if (this.behavior === 'charge' && this.subState === 1) {
-            const t = this.subTimer % 8;
-            if (t < 4) {
-                ctx.fillStyle = '#ff5050';
-                ctx.fillRect(dx, dy - 4, this.w, 2);
-            }
+            const cx = Math.round(this.x + this.w / 2 - camera.viewX);
+            const fill = Math.max(1, Math.ceil(14 * this.subTimer / this.tpl.chargeWindup));
+            ctx.fillStyle = '#1a0810';
+            ctx.fillRect(cx - 8, dy - 5, 16, 4);
+            ctx.fillStyle = '#ffad70';
+            ctx.fillRect(cx - 7, dy - 4, fill, 2);
+            const tip = cx + this.facing * 12;
+            ctx.fillRect(tip, dy - 4, 1, 2);
+            ctx.fillRect(tip - this.facing, dy - 5, 1, 4);
         }
         // Stunned visual — 3 yellow stars orbiting above the enemy's head.
         // Reads from across the screen as "this one is helpless, finish it".
@@ -1495,12 +1641,12 @@ class Enemy {
             }
         }
         // Pre-fire muzzle telegraph — glowing red dot at enemy center
-        // along the aim direction, intensifying over the last 8 frames before
+        // along the aim direction, intensifying over the 14 frames before
         // the shot. Gives the player time to dodge instead of bullets
         // appearing instantly from a still sprite.
         if (this._preFire > 0) {
-            const cx = dx + this.w / 2;
-            const cy = dy + this.h / 2;
+            const cx = this.x + this.w / 2 - camera.viewX;
+            const cy = this.y + this.h / 2 - camera.viewY;
             const ax = this._preFireDx || 0;
             const ay = this._preFireDy || 0;
             // Glow site: 5px out along aim
@@ -1577,25 +1723,30 @@ class Enemy {
             ctx.globalAlpha = 1;
             this._lostBubble.life--;
         }
-        // Sniper telegraph — laser dot at aim point, intensifying as fire approaches
-        if (this.behavior === 'hover_sniper' && this.subTimer > 0 && this._aimX != null) {
-            const cx = dx + this.w / 2;
-            const cy = dy + this.h / 2;
+        // Shared committed aim cue for snipers and turrets. Its origin uses
+        // the bullet's world-space muzzle, not the painted sprite's bounds.
+        if ((this.behavior === 'hover_sniper' || this.behavior === 'turret')
+            && (this.subTimer > 0 || (this._burstLeft || 0) > 0) && this._aimX != null) {
+            const cx = this.x + this.w / 2 - camera.viewX;
+            const cy = this.y + this.h / 2 - camera.viewY;
             const ax = Math.round(this._aimX - camera.viewX);
             const ay = Math.round(this._aimY - camera.viewY);
             const t = 1 - (this.subTimer / this.tpl.beamCharge);
             // Aim line: faint → bright
-            ctx.globalAlpha = 0.15 + t * 0.45;
-            ctx.strokeStyle = '#ff5050';
+            ctx.globalAlpha = 0.2 + t * 0.3;
+            ctx.strokeStyle = '#ffad70';
             ctx.lineWidth = 1;
             ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ax, ay); ctx.stroke();
-            // Pulsing target dot
-            ctx.globalAlpha = 0.4 + Math.sin(this.timer * 0.5) * 0.3 + t * 0.3;
-            ctx.fillStyle = '#ff5050';
-            const dotR = 2 + Math.round(t * 3);
-            ctx.fillRect(ax - dotR, ay - 1, dotR * 2, 2);
-            ctx.fillRect(ax - 1, ay - dotR, 2, dotR * 2);
+            // Steady outlined reticle: readable on bright backgrounds and
+            // still visible with reduced motion, without a strobing target.
             ctx.globalAlpha = 1;
+            const dotR = 4;
+            ctx.fillStyle = '#1a0810';
+            ctx.fillRect(ax - dotR - 1, ay - 1, dotR * 2 + 3, 3);
+            ctx.fillRect(ax - 1, ay - dotR - 1, 3, dotR * 2 + 3);
+            ctx.fillStyle = t > 0.7 ? '#ffe8a8' : '#ff8050';
+            ctx.fillRect(ax - dotR, ay, dotR * 2 + 1, 1);
+            ctx.fillRect(ax, ay - dotR, 1, dotR * 2 + 1);
         }
         // R325 + R346: shielder front-shield overlay. The R346 painted
         // 'shielder' sprite has the shield baked in; only draw the
@@ -1627,19 +1778,25 @@ class Enemy {
             }
             ctx.restore();
         }
-        // R325: dive-bomber commit-flash. When the bomber commits to a
-        // dive, it briefly outlines bright orange so the player gets a
-        // visual telegraph beat (already has audio cue from bossChargeTell).
-        if (this.behavior === 'dive_bomb' && this._dived && this._telegraph > 0) {
-            this._telegraph -= 0.08;
-            const bx = Math.round(this.x - camera.viewX) - 1;
-            const by = Math.round(this.y - camera.viewY) - 1;
-            ctx.save();
-            ctx.globalAlpha = Math.max(0, this._telegraph);
-            ctx.strokeStyle = '#ffaa50';
-            ctx.lineWidth = 1;
-            ctx.strokeRect(bx + 0.5, by + 0.5, this.w + 1, this.h + 1);
-            ctx.restore();
+        // Bomber brake cue: a short trajectory tick and a filling warning
+        // bar. It remains visible for the entire pre-dive pause.
+        if (this.behavior === 'dive_bomb' && this._diveWindup > 0) {
+            const cx = this.x + this.w / 2 - camera.viewX;
+            const cy = this.y + this.h / 2 - camera.viewY;
+            const progress = 1 - this._diveWindup / this.tpl.diveWindup;
+            ctx.fillStyle = '#1a0810';
+            ctx.fillRect(Math.round(cx) - 8, dy - 5, 16, 4);
+            ctx.fillStyle = '#ffad70';
+            ctx.fillRect(Math.round(cx) - 7, dy - 4, Math.max(1, Math.ceil(progress * 14)), 2);
+            const ux = this._diveVx / this.tpl.diveSpeed;
+            const uy = this._diveVy / this.tpl.diveSpeed;
+            for (let i = 10; i <= 16; i += 3) {
+                const x = Math.round(cx + ux * i), y = Math.round(cy + uy * i);
+                ctx.fillStyle = '#1a0810';
+                ctx.fillRect(x - 1, y - 1, 3, 3);
+                ctx.fillStyle = '#ffad70';
+                ctx.fillRect(x, y, 1, 1);
+            }
         }
     }
 }
@@ -1676,14 +1833,34 @@ class Boss extends Enemy {
         this._movement = tpl.movement || 'sweep';
         // Movement speed multiplier — phase 2 enrage doubles it.
         this._moveSpeed = tpl.moveSpeed || 0.5;
+        this._artAttackVariant = null;
+        this._artAttackPhase = 0;
+        this._artAttackFacing = -1;
+    }
+
+    _recordAttackArt(variant, targetX) {
+        this._artAttackVariant = variant;
+        this._artAttackPhase = this.phase;
+        this._artAttackFacing = targetX < this.x + this.w / 2 ? -1 : 1;
+    }
+
+    _clearAttackArt() {
+        this._artAttackVariant = null;
+        this._artAttackPhase = 0;
+        this._fireFlash = 0;
+        this._artRecovery = 0;
+        this._bonziAttack = null;
+        this._spindlerTarget = null;
     }
 
     update(level, player) {
+        if (!this.alive) return;
         this.timer++;
         if (this.hitFlash > 0) this.hitFlash--;
         // R662: fire-pose window — set when a pattern actually fires so the
         // boss_<KIND>_fire frame (if painted) shows for a beat.
         if (this._fireFlash > 0) this._fireFlash--;
+        if (this._artRecovery > 0) this._artRecovery--;
         // R512: tick down JOBS "ONE MORE THING" telegraph counter so the
         // pre-fire yellow halo only shows during the 30-frame windup
         if (this._oneMoreThingTelegraph > 0) this._oneMoreThingTelegraph--;
@@ -1772,6 +1949,7 @@ class Boss extends Enemy {
         }
         // 'static' bosses skip patrol entirely (use case: bosses whose
         // pattern is "stand and chuck projectiles" by design).
+        if (this.kind === 'BONZI' && this._bonziAttack) desiredVX = 0;
         if (this._movement !== 'static' && this._movement !== 'hop') {
             const xRes = level.moveX(this, desiredVX);
             this.x = xRes.x;
@@ -1815,6 +1993,7 @@ class Boss extends Enemy {
         if (this.phase === 1 && this.hp <= this.maxHp / 2 && !this._noPhase2) {
             this.phase = 2;
             this.attackTimer = 60;
+            this._clearAttackArt();
             this.hitFlash = 18;
             audio.sfx('explode');
             audio.sfx('bossHit');
@@ -1874,6 +2053,24 @@ class Boss extends Enemy {
         // bright outline pulse. Fair-warning beat that also sells the AI
         // making a decision.
         this.attackTimer--;
+        if (this.kind === 'BONZI' && !this._bonziAttack) {
+            const variant = this.attackIndex % 3;
+            // Scream deals two damage, so it gets a longer warning. A short
+            // externally-set timer must still provide the full dodge window.
+            const windup = variant === 2 ? 45 : 30;
+            if (this.attackTimer <= windup) {
+                this.attackTimer = windup;
+                this._bonziAttack = { variant, x: player.x + player.w / 2, y: player.y + player.h / 2 };
+                this._recordAttackArt(variant, this._bonziAttack.x);
+            }
+        }
+        // Spindler commits to the specimen's position for a full half-second.
+        // Even a shortened externally-set timer cannot skip the warning.
+        if (this.kind === 'SPINDLER' && this.attackTimer <= 30 && !this._spindlerTarget) {
+            this.attackTimer = 30;
+            this._spindlerTarget = { x: player.x + player.w / 2, y: player.y + player.h / 2 };
+            this._recordAttackArt(this._miniAttackOnly ? 0 : this.attackIndex % 2, this._spindlerTarget.x);
+        }
         if (this.attackTimer > 0 && this.attackTimer <= 8) {
             this._telegraph = 1 - (this.attackTimer / 8);
         } else {
@@ -1887,7 +2084,7 @@ class Boss extends Enemy {
             const cy = this.y + this.h / 2;
             const startR = Math.max(this.w, this.h) * 0.9 + 8;
             const color = this.phase === 2 ? '#ff3030' : '#ff8030';
-            particles.chargeRing(cx, cy, startR, 30, color, this);
+            if (this.kind !== 'BONZI' || !options.get('reducedMotion')) particles.chargeRing(cx, cy, startR, 30, color, this);
             audio.sfx?.('bossChargeTell');
         }
         // R325: tick hazard zones (SHREDDER Shred Field, etc.).
@@ -1913,6 +2110,7 @@ class Boss extends Enemy {
         }
         if (this.attackTimer <= 0) {
             this._fireFlash = 14;
+            this._artRecovery = 24;
             this._runPattern(level, player);
         }
     }
@@ -1927,6 +2125,16 @@ class Boss extends Enemy {
         // Pin attackIndex to a multiple of every modulus the patterns use
         // (lcm of 2, 3, 4 = 12) — guarantees `attackIndex % N === 0`.
         if (this._miniAttackOnly) this.attackIndex = 0;
+
+        // These painted release poses must emit from the body position drawn
+        // after the existing end-of-pattern drift. Predict it here without
+        // changing movement, timing, or the fallback assetless attack path.
+        let releaseBodyX = this.x;
+        if ((this.kind === 'BONZI' || this.kind === 'SPINDLER')
+            && (this._miniAttackOnly ? this.attackIndex : this.attackIndex + 1) % 2 === 0) {
+            const tx = dx > 0 ? player.x - this.w - 80 : player.x + 80;
+            releaseBodyX += Math.sign(tx - this.x) * 0.8;
+        }
 
         // R232: helper — aimed shot DIRECTLY at the player. Used by most
         // bosses as a third "punisher" variant when the player tries to
@@ -1964,6 +2172,84 @@ class Boss extends Enemy {
         if (fireSfx) audio.sfx?.(fireSfx);
 
         switch (this.kind) {
+            case 'BONZI': {
+                const target = this._bonziAttack || { variant: this.attackIndex % 3, x: player.x + player.w / 2, y: player.y + player.h / 2 };
+                this._recordAttackArt(target.variant, target.x);
+                const release = r723BossReleasePoint(this, releaseBodyX);
+                const { x: cx, y: cy } = release && sprites.has(release.key) ? release
+                    : { x: this.x + this.w / 2, y: this.y + this.h / 2 };
+                if (target.variant === 0) {
+                    // Lob toward the marked positions, with no homing or
+                    // lingering ground hazard. Walking away beats the volley.
+                    const count = this.phase === 2 ? 5 : 3;
+                    const spacing = this.phase === 2 ? 24 : 28;
+                    const flight = 48, gravity = 0.07;
+                    for (let i = 0; i < count; i++) {
+                        const tx = target.x + (i - (count - 1) / 2) * spacing;
+                        const b = new Bullet(cx, cy, (tx - cx) / flight,
+                            (target.y - cy - gravity * flight * (flight + 1) / 2) / flight, 1);
+                        b._gravity = gravity; b._bonziShot = 'banana';
+                        b.color = '#e5c86a'; b.life = 120;
+                        globalEnemyBullets.push(b);
+                    }
+                    audio.sfx?.('popupStorm');
+                } else {
+                    const base = Math.atan2(target.y - cy, target.x - cx);
+                    const popup = target.variant === 1;
+                    const count = popup ? (this.phase === 2 ? 5 : 3) : 1;
+                    const spread = this.phase === 2 ? 0.32 : 0.48;
+                    const velocity = popup ? (this.phase === 2 ? 2.4 : 2.0) : (this.phase === 2 ? 3.8 : 3.2);
+                    for (let i = 0; i < count; i++) {
+                        const a = base + (i - (count - 1) / 2) * spread;
+                        const b = new Bullet(cx, cy, Math.cos(a) * velocity, Math.sin(a) * velocity, popup ? 1 : 2);
+                        b._bonziShot = popup ? 'popup' : 'scream';
+                        b.color = popup ? '#95d4ff' : '#ff8be3';
+                        b.life = popup ? 100 : 90;
+                        globalEnemyBullets.push(b);
+                    }
+                    audio.sfx?.(popup ? 'popupStorm' : 'dialUpScream');
+                }
+                this._bonziAttack = null;
+                break;
+            }
+            case 'SPINDLER': {
+                // The lab doctor alternates direct injections with lobbed
+                // serum vials. Both target the location marked during windup;
+                // neither corrects its course after the specimen moves.
+                const target = this._spindlerTarget || { x: player.x + player.w / 2, y: player.y + player.h / 2 };
+                this._recordAttackArt(this.attackIndex % 2, target.x);
+                const jitterX = this.hitFlash > 0 && !options.get('reducedMotion') ? ((this.timer & 1) ? 1 : -1) : 0;
+                const release = r723BossReleasePoint(this, releaseBodyX, jitterX);
+                const { x: cx, y: cy } = release && sprites.has(release.key) ? release
+                    : { x: this.x + this.w / 2, y: this.y + this.h / 2 };
+                if (this.attackIndex % 2 === 0) {
+                    const a = Math.atan2(target.y - cy, target.x - cx);
+                    const count = this.phase === 2 ? 3 : 1;
+                    const syringeSpeed = this.phase === 2 ? 2.8 : 2.4;
+                    for (let i = 0; i < count; i++) {
+                        const angle = a + (i - (count - 1) / 2) * 0.20;
+                        const b = new Bullet(cx, cy, Math.cos(angle) * syringeSpeed, Math.sin(angle) * syringeSpeed, 1);
+                        b._spindlerShot = 'syringe';
+                        b.color = '#80ffac';
+                        globalEnemyBullets.push(b);
+                    }
+                } else {
+                    const count = this.phase === 2 ? 3 : 2;
+                    const flight = 45, gravity = 0.07;
+                    for (let i = 0; i < count; i++) {
+                        const tx = target.x + (i - (count - 1) / 2) * 28;
+                        // Bullet.update applies gravity before displacement.
+                        const vy = (target.y - cy - gravity * flight * (flight + 1) / 2) / flight;
+                        const b = new Bullet(cx, cy, (tx - cx) / flight, vy, 1);
+                        b._spindlerShot = 'vial';
+                        b.color = '#cf9cff';
+                        b._gravity = gravity;
+                        globalEnemyBullets.push(b);
+                    }
+                }
+                this._spindlerTarget = null;
+                break;
+            }
             case 'COPIER_3000':
                 // R325: 3-variant cycle in phase 1, 4-variant in phase 2 (adds
                 // Paper Cyclone — 360° radial spray with ricochet). Modulo
@@ -2453,7 +2739,8 @@ class Boss extends Enemy {
         if (!this._miniAttackOnly) this.attackIndex++;
         // R348: _fireRateMul lets mini-bosses fire faster (lower multiplier)
         // to compensate for their limited attack variety.
-        const baseTimer = Math.max(30, 90 - this.phase * 20);
+        const baseTimer = this.kind === 'BONZI' ? (this.phase === 2 ? 84 : 105)
+            : this.kind === 'SPINDLER' ? (this.phase === 2 ? 72 : 90) : Math.max(30, 90 - this.phase * 20);
         this.attackTimer = Math.max(20, Math.round(baseTimer * (this._fireRateMul || 1)));
 
         // Drift toward / away from player a bit (NES boss behavior)
@@ -2465,6 +2752,65 @@ class Boss extends Enemy {
     }
 
     draw(ctx, camera) {
+        if (!this.alive) return;
+        if (this.kind === 'BONZI' && this._bonziAttack) {
+            const target = this._bonziAttack;
+            const cx = this.x + this.w / 2 - camera.viewX, cy = this.y + this.h / 2 - camera.viewY;
+            const tx = target.x - camera.viewX, ty = target.y - camera.viewY;
+            ctx.save();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = ['#e5c86a', '#95d4ff', '#ff8be3'][target.variant];
+            ctx.fillStyle = ctx.strokeStyle;
+            if (target.variant === 0) {
+                const count = this.phase === 2 ? 5 : 3, spacing = this.phase === 2 ? 24 : 28;
+                for (let i = 0; i < count; i++) {
+                    const x = Math.round(tx + (i - (count - 1) / 2) * spacing);
+                    ctx.beginPath(); ctx.moveTo(x - 3, ty - 3); ctx.lineTo(x, ty); ctx.lineTo(x + 3, ty - 3); ctx.stroke();
+                }
+            } else {
+                const base = Math.atan2(ty - cy, tx - cx), distance = Math.hypot(tx - cx, ty - cy);
+                const count = target.variant === 1 ? (this.phase === 2 ? 5 : 3) : 1;
+                ctx.globalAlpha = 0.65;
+                ctx.setLineDash(target.variant === 1 ? [2, 4] : [5, 2]);
+                for (let i = 0; i < count; i++) {
+                    const a = base + (i - (count - 1) / 2) * (this.phase === 2 ? 0.32 : 0.48);
+                    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(a) * distance, cy + Math.sin(a) * distance); ctx.stroke();
+                }
+                ctx.setLineDash([]); ctx.globalAlpha = 1;
+                ctx.strokeRect(Math.round(tx) - 4.5, Math.round(ty) - 4.5, 9, 9);
+            }
+            ctx.restore();
+        }
+        // The syringe's aim line and the vial landing marks stay steady,
+        // including with reduced motion enabled. Marks indicate projectile
+        // paths rather than an instant area-damage zone.
+        if (this.kind === 'SPINDLER' && this._spindlerTarget && this.attackTimer <= 30) {
+            const tx = Math.round(this._spindlerTarget.x - camera.viewX);
+            const ty = Math.round(this._spindlerTarget.y - camera.viewY);
+            const vial = this.attackIndex % 2 === 1;
+            ctx.save();
+            ctx.strokeStyle = vial ? '#cf9cff' : '#80ffac';
+            ctx.fillStyle = ctx.strokeStyle;
+            ctx.lineWidth = 1;
+            if (vial) {
+                const count = this.phase === 2 ? 3 : 2;
+                for (let i = 0; i < count; i++) {
+                    const x = tx + (i - (count - 1) / 2) * 28;
+                    ctx.strokeRect(x - 3.5, ty - 3.5, 7, 7);
+                }
+            } else {
+                ctx.globalAlpha = 0.55;
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath();
+                ctx.moveTo(Math.round(this.x + this.w / 2 - camera.viewX), Math.round(this.y + this.h / 2 - camera.viewY));
+                ctx.lineTo(tx, ty);
+                ctx.stroke();
+                ctx.globalAlpha = 1;
+                ctx.fillRect(tx - 4, ty, 9, 1);
+                ctx.fillRect(tx, ty - 4, 1, 9);
+            }
+            ctx.restore();
+        }
         // R325: draw hazard zones (SHREDDER Shred Field). Drawn FIRST so
         // enemies/bullets/player render on top. Warning phase = blinking
         // dashed outline. Active phase = whirling-blade animated strip.
@@ -2536,6 +2882,13 @@ class Boss extends Enemy {
             ctx.fill();
             ctx.restore();
         }
+        // Bonzi's painted pair uses its own naming and scale. Select the
+        // windup from the actual committed attack, never a cosmetic modulo.
+        if (this.kind === 'BONZI') {
+            BOSS_TEMPLATES.BONZI.draw(ctx, Math.round(this.x - camera.viewX), Math.round(this.y - camera.viewY),
+                this.w, this.h, this.timer, this.phase, this);
+            return;
+        }
         // R199: prefer the in-game `enemy_<kind>` sprite (side-view game
         // character) over `boss_<kind>` (which for JOBS is now the chest-up
         // intro portrait with backdrop baked in — only correct in the
@@ -2563,9 +2916,16 @@ class Boss extends Enemy {
         // hurt so an attack read isn't masked by chip damage.
         if (this._fireFlash > 0 && sprites.has(spriteKey + '_fire')) {
             spriteKey += '_fire';
+        } else if (this._telegraph > 0 && sprites.has(spriteKey + '_windup')) {
+            spriteKey += '_windup';
+        } else if (this._artRecovery > 0 && sprites.has(spriteKey + '_recover')) {
+            spriteKey += '_recover';
         } else if (this.hitFlash > 0 && sprites.has(spriteKey + '_hurt')) {
             spriteKey += '_hurt';
         }
+        const authoredKey = r723BossPose(this);
+        const authoredData = authoredKey && sprites.has(authoredKey) ? R723_BOSS_DATA[authoredKey] : null;
+        if (authoredData) spriteKey = authoredKey;
         if (sprites.has(spriteKey)) {
             // Use PNG, anchored to bottom-center of hitbox
             const dims = getSpriteDims(spriteKey);
@@ -2579,29 +2939,32 @@ class Boss extends Enemy {
             // since their movement already handles vertical motion.
             const allowBob = !BOSS_TEMPLATES[this.kind]?.grounded || this._movement === 'static';
             let bobY = 0;
-            if (allowBob && this._movement !== 'chase' && this._movement !== 'flyby') {
+            if (!authoredData && allowBob && this._movement !== 'chase' && this._movement !== 'flyby') {
                 bobY = Math.sin(this.timer * 0.04) * 1.5;
             }
             // Telegraph windup — _telegraph is 0..1 during 8-frame pre-fire ramp
             const tele = this._telegraph || 0;
-            const windupY = -tele * 2;       // boss compresses up slightly
+            const windupY = authoredData ? 0 : -tele * 2;
             // Hit jitter — small horizontal twitch on contact
-            const jitterX = (this.hitFlash > 0)
+            const jitterX = this.hitFlash > 0 && !(authoredData && options.get('reducedMotion'))
                 ? ((this.timer & 1) ? 1 : -1)
                 : 0;
-            const dx = Math.round(this.x + this.w / 2 - dims.w / 2 - camera.viewX) + jitterX;
-            const dy = Math.round(this.y + this.h - dims.h - camera.viewY + bobY + windupY);
+            const flipH = !!authoredData && this._artAttackFacing !== authoredData.facing;
+            const anchorX = authoredData ? (flipH ? dims.w - authoredData.anchorX : authoredData.anchorX) : dims.w / 2;
+            const footY = authoredData ? authoredData.footY : dims.h;
+            const dx = Math.round(this.x + this.w / 2 - anchorX - camera.viewX) + jitterX;
+            const dy = Math.round(this.y + this.h - footY - camera.viewY + bobY + windupY);
             if (this.hitFlash > 0 && this.hitFlash % 2 === 0) {
                 // White flash on hit
                 ctx.save();
                 ctx.globalCompositeOperation = 'lighter';
                 ctx.globalAlpha = 0.5;
-                sprites.draw(ctx, spriteKey, dx, dy, false);
+                sprites.draw(ctx, spriteKey, dx, dy, flipH);
                 ctx.restore();
             }
             // R341: phase-2 enrage tint — pulse a faint red multiply
             // overlay over the boss sprite once it crosses 50% HP.
-            sprites.draw(ctx, spriteKey, dx, dy, false);
+            sprites.draw(ctx, spriteKey, dx, dy, flipH);
             // R361: chopper rotor animation. The sprite has static rotor
             // blades — paint a fast-spinning translucent ellipse over the
             // top to sell the rotor blur. Period ~3 frames so it reads as
@@ -2638,12 +3001,15 @@ class Boss extends Enemy {
                 ctx.restore();
             }
             if (this.phase === 2) {
-                const pulse = 0.10 + 0.10 * Math.sin(this.timer * 0.18);
+                const pulse = authoredData && options.get('reducedMotion') ? 0.10 : 0.10 + 0.10 * Math.sin(this.timer * 0.18);
                 ctx.save();
                 ctx.globalCompositeOperation = 'multiply';
                 ctx.globalAlpha = pulse;
-                ctx.fillStyle = '#ff5040';
-                ctx.fillRect(dx, dy, dims.w, dims.h);
+                if (authoredData) sprites.drawSilhouette(ctx, spriteKey, '#ff5040', dx, dy, flipH);
+                else {
+                    ctx.fillStyle = '#ff5040';
+                    ctx.fillRect(dx, dy, dims.w, dims.h);
+                }
                 ctx.restore();
             }
             // Mini-boss parry tell: a brief cyan pre-flash (12f) then a thick
@@ -2686,13 +3052,17 @@ class Boss extends Enemy {
             // tint only paints onto existing sprite pixels.
             if (this._telegraph > 0) {
                 ctx.save();
-                ctx.beginPath();
-                ctx.rect(dx - 1, dy - 1, dims.w + 2, dims.h + 2);
-                ctx.clip();
-                ctx.globalCompositeOperation = 'source-atop';
                 ctx.globalAlpha = 0.55 * this._telegraph;
-                ctx.fillStyle = this.phase === 2 ? '#ff3030' : '#ff8030';
-                ctx.fillRect(dx - 1, dy - 1, dims.w + 2, dims.h + 2);
+                const color = this.phase === 2 ? '#ff3030' : '#ff8030';
+                if (authoredData) sprites.drawSilhouette(ctx, spriteKey, color, dx, dy, flipH);
+                else {
+                    ctx.beginPath();
+                    ctx.rect(dx - 1, dy - 1, dims.w + 2, dims.h + 2);
+                    ctx.clip();
+                    ctx.globalCompositeOperation = 'source-atop';
+                    ctx.fillStyle = color;
+                    ctx.fillRect(dx - 1, dy - 1, dims.w + 2, dims.h + 2);
+                }
                 ctx.restore();
             }
             return;
@@ -3124,37 +3494,47 @@ const BOSS_TEMPLATES = {
         w: 36, h: 56, hp: 36, contactDmg: 2, score: 12000,
         grounded: true,
         movement: 'pursue', moveSpeed: 0.6,
-        // R568k: painted boss Bonzi sprite. boss_bonzi_idle for default
-        // stance; boss_bonzi_windup briefly displayed during attack frames
-        // (every 80-90f). Phase 2 increases aura intensity. Procedural aura
-        // glow stays as a backdrop layer behind the sprite.
-        draw: (ctx, x, y, w, h, t, p) => {
-            // Purple aura backdrop — pulses brighter in phase 2 (low HP).
-            const aura = p === 2 ? 0.65 : 0.35;
-            const auraR = (p === 2 ? 6 : 4) + Math.sin(t * 0.15) * 2;
+        color: '#7030c0', detail: '#a050ff',
+        // The real attack state drives the painted pose. Its fixed aura and
+        // stationary warning remain readable with reduced motion enabled.
+        draw: (ctx, x, y, w, h, t, p, boss) => {
+            const reduced = options.get('reducedMotion');
+            // A thin halo leaves the painted room visible; the old two
+            // filled rectangles made transparent art look like a purple card.
+            const aura = p === 2 ? 0.45 : 0.25;
+            const auraR = (p === 2 ? 6 : 4) + (reduced ? 0 : Math.sin(t * 0.15) * 2);
             ctx.save();
             ctx.globalAlpha = aura;
-            ctx.fillStyle = '#a050ff';
-            ctx.fillRect(x - auraR, y - auraR, w + auraR * 2, h + auraR * 2);
-            ctx.globalAlpha = aura * 0.6;
-            ctx.fillStyle = '#d090ff';
-            ctx.fillRect(x - auraR + 2, y - auraR + 2, w + auraR * 2 - 4, h + auraR * 2 - 4);
+            ctx.strokeStyle = '#bf78ff';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.ellipse(x + w / 2, y + h / 2, w / 2 + auraR, h / 2 + 2, 0, 0, Math.PI * 2);
+            ctx.stroke();
             ctx.restore();
-            // Sprite select: windup frame during the 12-frame window before
-            // each attack tick, otherwise idle. _atkT cycles modulo the
-            // attack period (90f normal, 50f phase 2).
-            const period = p === 2 ? 50 : 90;
-            const phaseInCycle = (t || 0) % period;
-            const isWindup = phaseInCycle >= (period - 12) && phaseInCycle < period;
-            const key = isWindup && sprites.has('boss_bonzi_windup')
+            const isWindup = !!boss?._bonziAttack;
+            const authoredKey = r723BossPose(boss);
+            const authoredData = authoredKey && sprites.has(authoredKey) ? R723_BOSS_DATA[authoredKey] : null;
+            const key = authoredData ? authoredKey : isWindup && sprites.has('boss_bonzi_windup')
                 ? 'boss_bonzi_windup' : 'boss_bonzi_idle';
             if (sprites.has(key)) {
-                // Draw sprite at boss bounds (sprites are ~64px wide; boss
-                // box is 36px so scale to fit). Centered around the boss AABB.
+                // Preserve the painted proportions and anchor its feet to the
+                // collision body, as the other painted bosses do.
                 const img = sprites.images.get(key);
-                const dw = w + 8;
-                const dh = h + 4;
-                ctx.drawImage(img, x - 4, y - 2, dw, dh);
+                if (authoredData) {
+                    const flipH = boss._artAttackFacing !== authoredData.facing;
+                    const anchorX = flipH ? img.width - authoredData.anchorX : authoredData.anchorX;
+                    sprites.draw(ctx, key, x + w / 2 - anchorX, y + h - authoredData.footY, flipH);
+                } else {
+                    const dh = h + 4;
+                    const dw = dh * img.width / img.height;
+                    ctx.drawImage(img, x + (w - dw) / 2, y + h - dh, dw, dh);
+                }
+                if (boss?.hitFlash > 0) {
+                    ctx.save();
+                    ctx.strokeStyle = '#ffe8ff'; ctx.lineWidth = 1;
+                    ctx.strokeRect(x - 1.5, y - 1.5, w + 3, h + 3);
+                    ctx.restore();
+                }
             } else {
                 // Fallback procedural silhouette
                 ctx.fillStyle = '#7030c0';
@@ -3164,61 +3544,6 @@ const BOSS_TEMPLATES = {
                 ctx.fillStyle = '#ff3030';
                 ctx.fillRect(x + 9, y + 15, 3, 3);
                 ctx.fillRect(x + w - 12, y + 15, 3, 3);
-            }
-        },
-        // Custom attack tick — fires every 80f. Cycles between banana volley,
-        // popup spread, and dial-up scream. Phase 2 doubles fire rate.
-        attack: (e, game) => {
-            e._atkT = (e._atkT || 0) + 1;
-            const phase = e.hp < e.maxHp * 0.4 ? 2 : 1;
-            const period = phase === 2 ? 50 : 90;
-            if (e._atkT % period !== 0) return;
-            const player = game.player;
-            if (!player) return;
-            const dx = (player.x + player.w / 2) - (e.x + e.w / 2);
-            const dy = (player.y + player.h / 2) - (e.y + e.h / 2);
-            const d = Math.hypot(dx, dy) || 1;
-            const ndx = dx / d, ndy = dy / d;
-            const slot = Math.floor(e._atkT / period) % 3;
-            if (slot === 0) {
-                // Banana volley — 3 lobbed purple bullets in a fan
-                for (let i = -1; i <= 1; i++) {
-                    const ang = i * 0.20;
-                    const cos = Math.cos(ang), sin = Math.sin(ang);
-                    globalEnemyBullets.push({
-                        x: e.x + e.w / 2, y: e.y + e.h / 2,
-                        vx: (ndx * cos - ndy * sin) * 2.4,
-                        vy: (ndx * sin + ndy * cos) * 2.4 - 0.6,
-                        life: 90,
-                        color: '#b860ff',
-                        damage: e.tpl?.bulletDmg || 1,
-                        radius: 3,
-                    });
-                }
-            } else if (slot === 1) {
-                // Popup spread — 5 horizontal bullets ahead of him
-                for (let i = -2; i <= 2; i++) {
-                    globalEnemyBullets.push({
-                        x: e.x + e.w / 2, y: e.y + 12,
-                        vx: ndx * 3 + i * 0.4,
-                        vy: ndy * 3,
-                        life: 70,
-                        color: '#e0e0ff',
-                        damage: e.tpl?.bulletDmg || 1,
-                        radius: 3,
-                    });
-                }
-            } else {
-                // Dial-up scream pulse — single fast magenta projectile
-                globalEnemyBullets.push({
-                    x: e.x + e.w / 2, y: e.y + e.h / 2,
-                    vx: ndx * 4.2,
-                    vy: ndy * 4.2,
-                    life: 80,
-                    color: '#ff60ff',
-                    damage: (e.tpl?.bulletDmg || 1) + 1,
-                    radius: 4,
-                });
             }
         },
     },
@@ -3231,15 +3556,35 @@ export const globalEnemyBullets = [];
 // for ~2s after the kill explosion instead of vanishing instantly.
 const bossCorpses = [];
 
+// Practice uses a separate manager, but these arrays are shared by every
+// manager. Preserve their identities so existing campaign references survive.
+export function captureEnemyTransientState() {
+    return { bullets: globalEnemyBullets.slice(), corpses: bossCorpses.slice(), lostBubblesFired: _lostBubblesFired };
+}
+export function resetEnemyTransientState() {
+    globalEnemyBullets.length = 0;
+    bossCorpses.length = 0;
+    _lostBubblesFired = 0;
+    particles.clearProjectileImpacts();
+}
+export function restoreEnemyTransientState(state) {
+    resetEnemyTransientState();
+    if (!state) return;
+    globalEnemyBullets.push(...state.bullets);
+    bossCorpses.push(...state.corpses);
+    _lostBubblesFired = state.lostBubblesFired;
+}
+
 export class EnemyManager {
     constructor() {
         this.enemies = [];
+        this.defeats = new EnemyDefeatSprites();
         this.bullets = globalEnemyBullets;
         this.stageScale = 1;        // hp + score multiplier
         this.stageContactBonus = 0; // flat add to contact damage
         this.stageFireRate = 1;     // <1 = faster enemy fire (per stage)
         // R649: campaign DIFFICULTY enemy-HP multiplier. 1 = Normal baseline.
-        // Set by the game per stage (injected, so enemies.js stays options-free).
+        // Set by the game per stage so Daily can keep its fixed balance.
         // Scales only HP — NOT score — so an Easy run can't be score-farmed and
         // a Hard run isn't double-rewarded. Skipped (left at 1) in Daily mode.
         this.difficultyHpMult = 1;
@@ -3255,9 +3600,8 @@ export class EnemyManager {
     get lostBubbleTotal() { return _lostBubblesFired; }
     clear() {
         this.enemies.length = 0;
-        this.bullets.length = 0;
-        bossCorpses.length = 0;
-        _lostBubblesFired = 0;
+        this.defeats.clear();
+        resetEnemyTransientState();
     }
     // Owl hoot: enemies within radius briefly look up — attack timers freeze
     // for `frames` ticks. Free-shot opportunity for the player.
@@ -3304,6 +3648,7 @@ export class EnemyManager {
     }
     spawn(x, y, type) {
         const e = new Enemy(x, y - TYPES[type].h, type);
+        e._defeatVisuals = this.defeats;
         // Apply stage scaling (R649: + campaign difficulty on HP only).
         // max(1,...) so a soft Easy multiplier can never round a 1-HP grunt to 0.
         e.hp = Math.max(1, Math.ceil(e.hp * this.stageScale * this.difficultyHpMult * this.duoHpMult));
@@ -3437,8 +3782,9 @@ export class EnemyManager {
                 }
             }
         }
+        if (!e.alive) return;
         // Contact damage (skip during dash i-frames already handled by player.iFrames)
-        if (player.iFrames === 0 && e.intersects(player)) {
+        if (player.iFrames === 0 && e.intersects(player) && !player._chainsawGuards?.(e)) {
             player.hurt(e.contactDmg, e.x < player.x ? 1 : -1, e.x + e.w / 2, e.y + e.h / 2);
             // R220: mockHit bark — boss-only, 90f cooldown. If this
             // is a boss and they have a mockHit pool, float a random
@@ -3492,10 +3838,11 @@ export class EnemyManager {
             }
         }
 
+        if (!e.alive) return;
         // Player bullets vs enemy
         for (let bi = player.bullets.length - 1; bi >= 0; bi--) {
             const b = player.bullets[bi];
-            if (b.stuck) continue; // Wall-stuck bullets are inert decoration
+            if (b.stuck || b._decorative) continue; // Visual remnants cannot hit or be reflected.
             if (b.piercing && b.hits.has(e)) continue;
             // R325: shielder front-shield deflection. Front of the
             // enemy = facing direction; a 12x16 shield in front blocks
@@ -3585,6 +3932,8 @@ export class EnemyManager {
     }
 
     update(level, player, partner = null) {
+        this.defeats.update();
+        particles.updateProjectileImpacts();
         // R698: duo co-op — `partner` is the second live player (null outside
         // duo or while a player is down). Enemy AI chases whichever is nearer;
         // every player-facing interaction (melee, contact, bullets, mines)
@@ -3608,6 +3957,9 @@ export class EnemyManager {
         for (let i = this.enemies.length - 1; i >= 0; i--) {
             const e = this.enemies[i];
             if (!e.alive) {
+                // Covers an external environmental kill without retaining a
+                // collision entity; add() ignores an already captured death.
+                this.defeats.add(e, sprites);
                 this.enemies.splice(i, 1);
                 player.score += e.score;
                 continue;
@@ -3671,7 +4023,7 @@ export class EnemyManager {
                 if (shell._intercepted) break;
                 for (let bi = pl.bullets.length - 1; bi >= 0; bi--) {
                     const b = pl.bullets[bi];
-                    if (b.stuck) continue;
+                    if (b.stuck || b._decorative) continue;
                     if (b.x > sx - pad && b.x < sx + pad && b.y > sy - pad && b.y < sy + pad) {
                         shell._intercepted = true;
                         shell._detonateMortar(level);      // harmless pop, no splash
@@ -3759,7 +4111,7 @@ export class EnemyManager {
             for (const pl of duoPls) {
                 for (let bi = pl.bullets.length - 1; bi >= 0; bi--) {
                     const b = pl.bullets[bi];
-                    if (b.stuck) continue;
+                    if (b.stuck || b._decorative) continue;
                     const pad = 5;
                     if (b.x > mine.x - pad && b.x < mine.x + pad
                         && b.y > mine.y - pad && b.y < mine.y + pad) {
@@ -3839,7 +4191,7 @@ export class EnemyManager {
                                 { x: e.x + e.w / 2, y: e.y + e.h / 2, damage: b.dmg, _punt: true },
                                 e, true);
                         }
-                        particles.hitSpark(b.x, b.y, '#ffffff');
+                        if (!b._paintedImpact?.('enemy')) particles.hitSpark(b.x, b.y, '#ffffff');
                         this.bullets.splice(i, 1);
                         consumed = true;
                         break;
@@ -3871,7 +4223,7 @@ export class EnemyManager {
                 // is consumed.
                 if (pl.state === STATE.COVER) {
                     pl.coverHp = (pl.coverHp || 0) - 1;
-                    particles.hitSpark(b.x, b.y, '#a08070');
+                    if (!b._paintedImpact?.('cover')) particles.hitSpark(b.x, b.y, '#a08070');
                     this.bullets.splice(i, 1);
                     outcome = 'consumed';
                     break;
@@ -3881,12 +4233,15 @@ export class EnemyManager {
                 // ownership flipped so it now damages enemies. Reward for
                 // perfectly-timed dash-attacks into a barrage. Skill expression.
                 if (pl.state === STATE.DASH_ATTACK) {
+                    b._paintedImpact?.('parry', false);
                     // Reflect: keep magnitude, flip toward where the bullet came from
                     b.vx = -b.vx * 1.2;
                     b.vy = -b.vy * 1.2;
                     b.color = '#ffffff';
                     b._parried = true;       // Marks for player-bullet collision check
                     b.dmg = (b.dmg || 1) * 1.5;
+                    // Keep the distinct white reflection confirmation; family
+                    // impact art alone also appears on destructive contacts.
                     particles.hitSpark(b.x, b.y, '#ffffff');
                     // Brief slow-mo beat to sell the moment.
                     if (pl.requestHitPause) pl.requestHitPause = Math.max(pl.requestHitPause, 3);
@@ -3898,7 +4253,9 @@ export class EnemyManager {
                     // inside hurt() fires too, but the small spark sells where
                     // the projectile actually struck (often offset from sprite
                     // center where blood originates).
-                    particles.hitSpark(b.x, b.y, b.color || '#ff8050');
+                    if (!b._paintedImpact?.(pl.shieldActive && pl.shieldCharge > 0 ? 'shield' : 'player')) {
+                        particles.hitSpark(b.x, b.y, b.color || '#ff8050');
+                    }
                     pl.hurt(b.dmg, b.vx > 0 ? -1 : 1, b.x, b.y);
                     this.bullets.splice(i, 1);
                     outcome = 'consumed';
@@ -3964,7 +4321,8 @@ export class EnemyManager {
             sprites.draw(ctx, c.key, dx, dy, false);
             ctx.restore();
         }
-        for (const e of this.enemies) e.draw(ctx, camera);
+        this.defeats.draw(ctx, camera, sprites, options.get('reducedMotion'));
+        for (const e of this.enemies) if (e.alive) e.draw(ctx, camera);
         for (const b of this.bullets) b.draw(ctx, camera);
     }
 

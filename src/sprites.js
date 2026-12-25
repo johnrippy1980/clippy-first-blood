@@ -5,6 +5,16 @@
 // We prefer (1) when art is available, fall back to (2) so the game is
 // always playable even if assets are missing.
 
+import { R720_PLAYER_MANIFEST, playerFrameData } from './r720-player-art.js';
+import { R725_PLAYER_MANIFEST } from './r725-player-art.js';
+import { R720_ENEMY_MANIFEST } from './r720-enemy-art.js';
+import { R723_BOSS_MANIFEST } from './r723-boss-art.js';
+import { R724_DOOM_PROJECTILE_MANIFEST } from './r724-doom-projectiles.js';
+import { R724_PROJECTILE_MANIFEST } from './r724-projectile-data.js';
+import { R725_HAZARD_MANIFEST } from './r725-hazard-art.js';
+import { R725_DOOM_DEFEAT_MANIFEST } from './r725-doom-defeat-data.js';
+import { R722_ENEMY_DEFEAT_MANIFEST } from './r722-enemy-defeat.js';
+
 class SpriteSet {
     constructor() {
         this.images = new Map();     // frameName -> HTMLImageElement
@@ -423,6 +433,8 @@ export const BG_MANIFEST = {
 // v2_*.png frames come from the new title-art-quality batch generated via
 // gpt-image-2; pack_*.png are the prior pre-existing pack as fallback.
 export const CLIPPY_MANIFEST = {
+    ...R720_PLAYER_MANIFEST,
+    ...R725_PLAYER_MANIFEST,
     // R179: v5 Clippy bodies — the canonical character. Each frame has the
     // iconic chrome-wire paperclip silhouette with the inner curl reading
     // as body, two large white googly eyes with angry black eyebrows, a
@@ -554,6 +566,10 @@ export const CLIPPY_MANIFEST = {
     'v6_homing':       'friend/weapon_homing.png',
     'v6_thunder':      'friend/weapon_thunder.png',
     'v6_chainsaw':     'friend/weapon_chainsaw.png',
+    'chainsaw_attack_1': 'friend/chainsaw_attack_1.png',
+    'chainsaw_attack_2': 'friend/chainsaw_attack_2.png',
+    'chainsaw_attack_3': 'friend/chainsaw_attack_3.png',
+    'chainsaw_attack_4': 'friend/chainsaw_attack_4.png',
     // R204: painted mid-air Clippy holding the rifle. v5_jump.png was
     // armless; the new v6_jump.png keeps the rifle visible mid-air so
     // jump-shooting matches the run/idle/aim states. Used for rising,
@@ -883,8 +899,8 @@ export const ENEMY_MANIFEST = {
     'doom_wall_15': 'doom_wall_15.png', // brushed-steel elevator doors (FLOOR 11)
     // Enemy + boss billboards
     'doom_clone': 'doom_clone.png',
-    'doom_boss_spindler_uzis': 'doom_boss_spindler_uzis.png',
-    'doom_boss_spindler_wheelchair': 'doom_boss_spindler_wheelchair.png',
+    'doom_boss_spindler_uzis': 'r723/doom-spindler/uzis_idle.png',
+    'doom_boss_spindler_wheelchair': 'r723/doom-spindler/wheelchair_idle.png',
     // First-person weapon HUD frames
     'doom_weapon_mg': 'doom_weapon_mg.png',
     'doom_weapon_shotgun': 'doom_weapon_shotgun.png',
@@ -1053,6 +1069,13 @@ export const ENEMY_MANIFEST = {
     'turret_crt_walk_2': 'turret_crt_walk_2.png',     // 32x48 monster walk cycle frame 2
     'turret_crt_walk_3': 'turret_crt_walk_3.png',     // 32x48 monster walk cycle frame 3
     'turret_crt_walk_4': 'turret_crt_walk_4.png',     // 32x48 monster walk cycle frame 4
+    ...R720_ENEMY_MANIFEST,
+    ...R723_BOSS_MANIFEST,
+    ...R724_DOOM_PROJECTILE_MANIFEST,
+    ...R724_PROJECTILE_MANIFEST,
+    ...R725_HAZARD_MANIFEST,
+    ...R725_DOOM_DEFEAT_MANIFEST,
+    ...R722_ENEMY_DEFEAT_MANIFEST,
 };
 
 // ============================================================
@@ -1377,7 +1400,42 @@ export function getSpriteDims(frameName) {
 // firing/crawl frames don't shove the body off the hitbox. 0 for procedural
 // frames (geometric center is fine for those).
 export function getFrameAnchorX(frameName) {
+    const painted = playerFrameData.get(frameName);
+    if (painted && sprites.has(frameName)) return painted.anchorX - sprites.width(frameName) / 2;
+    // The generated saw poses share a measured torso anchor. The raised
+    // blade must not drag the body sideways as the animation changes frame.
+    if (frameName.startsWith('chainsaw_attack_') && sprites.has(frameName)) return 26 - 40;
     return sprites.anchorX.get(frameName) || 0;
+}
+
+// R718: barrel lips measured in the current right-facing PNGs, before any
+// baked flash. These are sprite coordinates, so mirroring, feet anchoring,
+// recoil and landing squash must use the same transform as the body draw.
+const FRAME_MUZZLES = {
+    idle: [39, 14.5], idle_alt: [39, 14.5],
+    run_1: [39, 14.5], run_2: [39, 14.5], run_3: [40, 15.5],
+    run_4: [39, 14.5], run_5: [39, 14.5],
+    jump: [35, 15.5], jump_peak: [31, 14.5], fall: [35, 15.5],
+    shoot: [37, 14.5], aim: [37, 14.5], shoot_alt: [38, 14.5],
+    run_shoot_1: [37, 14.5], run_shoot_2: [37, 14.5],
+    run_shoot_3: [38, 14.5], run_shoot_4: [37, 14.5],
+    jump_aim: [37, 14.5],
+    aim_up: [24.5, 1], aim_diag: [39.5, 2.5], aim_diag_down: [35, 27],
+    crouch: [22.5, 8.5], crouch_shoot: [27.5, 20],
+    crouch_shoot_2: [27.5, 20], crouch_shoot_3: [27.5, 20],
+    prone_shoot: [55, 16], prone_heavy: [55, 16], prone_shoot_2: [56, 16],
+    prone: [56, 16.5], prone_2: [56, 16.5],
+    backdash: [25, 9.5], slide_brace: [25, 9.5],
+    v6_shotgun: [37, 13.5], v6_spread: [44, 13.5], v6_laser: [39, 14.5],
+    v6_flame: [49, 14], v6_homing: [43, 12.5], v6_thunder: [47, 14.5],
+    bonzi_aim_up: [15.5, 0], bonzi_aim_diag: [36.5, 3],
+    bonzi_crouch_shoot: [28, 9.5],
+    bonzi_run_shoot_1: [50, 15.5], bonzi_run_shoot_2: [44, 11.5],
+    bonzi_run_shoot_3: [52, 15.5],
+};
+
+export function getFrameMuzzle(frameName) {
+    return sprites.has(frameName) ? playerFrameData.get(frameName)?.muzzle || FRAME_MUZZLES[frameName] : null;
 }
 
 // Enemy procedural sprites — designed to feel hostile, not cute.

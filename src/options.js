@@ -25,7 +25,7 @@ const DEFAULTS = {
     // Accessibility: when on, suppress screen shake, slow-motion/freeze-frames,
     // and the high-combo vignette pulse. Off by default (byte-identical to the
     // shipped game-feel). For motion-sensitivity / reduced-motion preference.
-    reducedMotion: false,
+    reducedMotion: typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
     // R649: campaign difficulty. 'normal' is the tuned baseline (1.0× damage
     // taken / 1.0× enemy HP). 'easy' halves incoming damage + softens enemy
     // HP for newcomers; 'hard' raises both for veterans. Non-'normal' runs are

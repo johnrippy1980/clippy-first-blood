@@ -1,5 +1,8 @@
 // Particle system. Ring buffer; particles age out automatically.
 import { sprites } from './sprites.js';
+import { options } from './options.js';
+import { bossProjectileImpactLife, drawBossProjectileImpact } from './r724-projectile-art.js';
+import { hazardImpactLife, drawHazardImpact } from './r725-hazard-art.js';
 
 // Per-weapon muzzle-flash geometry. `count`/`size`/`life` shape the forward
 // spark cone; `spread` is its angular width; `speed`/`speedVar` its velocity;
@@ -15,6 +18,7 @@ const MUZZLE_FLASH_PROFILES = {
     HOMING:   { core: 4, coreSize: 4, count: 10, spread: 0.7,  speed: 1.1, speedVar: 1.0, life: 8, size: 2, smoke: 6 },
     THUNDER:  { core: 5, coreSize: 3, count: 9,  spread: 0.9,  speed: 1.8, speedVar: 1.6, life: 5, size: 1, smoke: 1 },
     SHOTGUN:  { core: 4, coreSize: 4, count: 12, spread: 1.0,  speed: 1.7, speedVar: 1.5, life: 6, size: 2, smoke: 5 },
+    BANANA:   { core: 0, coreSize: 1, count: 4,  spread: 0.8,  speed: 0.8, speedVar: 0.6, life: 7, size: 2, smoke: 0 },
 };
 
 class Particle {
@@ -214,6 +218,25 @@ class MuzzleFlash {
     }
 }
 
+// Renderer-only contact art: it owns no collision or damage state. Age follows
+// EnemyManager's simulation clock, not the menu/global particle clock.
+class BossProjectileImpact {
+    constructor() { this.alive = false; }
+    init(x, y, family, life, contact) {
+        this.x = x; this.y = y; this.family = family; this.contact = contact;
+        this.age = 0; this.life = life; this.alive = true;
+    }
+    update() {
+        this.age++;
+        if (--this.life <= 0) this.alive = false;
+    }
+    draw(ctx, camera) {
+        if (!drawHazardImpact(ctx, camera, this, sprites, options.get('reducedMotion'))) {
+            drawBossProjectileImpact(ctx, camera, this, sprites, options.get('reducedMotion'));
+        }
+    }
+}
+
 class ParticleSystem {
     constructor() {
         this.pool = Array.from({ length: 512 }, () => new Particle());
@@ -227,6 +250,31 @@ class ParticleSystem {
         // R646: muzzle-flash sprite pool (rapid-fire, so give it headroom).
         this.muzzles = Array.from({ length: 16 }, () => new MuzzleFlash());
         this.nextMuzzle = 0;
+        this.projectileImpacts = Array.from({ length: 24 }, () => new BossProjectileImpact());
+        this.nextProjectileImpact = 0;
+    }
+    projectileImpact(x, y, family, contact = 'terrain') {
+        const life = bossProjectileImpactLife(family, sprites) || hazardImpactLife(family, sprites);
+        if (!life) return false;
+        let impact = null;
+        for (let i = 0; i < this.projectileImpacts.length; i++) {
+            const candidate = this.projectileImpacts[this.nextProjectileImpact];
+            this.nextProjectileImpact = (this.nextProjectileImpact + 1) % this.projectileImpacts.length;
+            if (!candidate.alive) { impact = candidate; break; }
+        }
+        if (!impact) {
+            impact = this.projectileImpacts[this.nextProjectileImpact];
+            this.nextProjectileImpact = (this.nextProjectileImpact + 1) % this.projectileImpacts.length;
+        }
+        impact.init(x, y, family, life, contact);
+        return true;
+    }
+    updateProjectileImpacts() {
+        for (const impact of this.projectileImpacts) if (impact.alive) impact.update();
+    }
+    clearProjectileImpacts() {
+        for (const impact of this.projectileImpacts) impact.alive = false;
+        this.nextProjectileImpact = 0;
     }
     // R678: every pool's exhaustion path used to `return pool[0]` — so when
     // a pool filled up (boss fights, big explosion chains), EVERY overflow
@@ -386,16 +434,29 @@ class ParticleSystem {
     // Per-weapon hit burst variant — selects a tailored particle pattern so
     // each weapon's impact reads visually distinct, on top of the existing
     // damage / knockback / DOT differences.
-    weaponHitBurst(x, y, weapon, color) {
+    weaponHitBurst(x, y, weapon, color, vx = 1, vy = 0) {
+        const impactAngle = Math.atan2(vy, vx);
         switch (weapon) {
             case 'MG':
                 // Tight 4-spark fan in the direction of fire — punchy, minimal
                 for (let i = 0; i < 4; i++) {
-                    const a = (Math.random() - 0.5) * Math.PI * 0.8;
+                    const a = impactAngle + (Math.random() - 0.5) * Math.PI * 0.8;
                     const sp = 1.4 + Math.random() * 0.9;
                     this.spawn(x, y, Math.cos(a) * sp, Math.sin(a) * sp, 5 + Math.random() * 3, color, 2, 0);
                 }
                 this.spawn(x, y, 0, 0, 3, '#fff', 3, 0);
+                break;
+            case 'SHOTGUN':
+                // Short, broad flecks carry the pellet's momentum. Fewer
+                // particles than the generic burst keep six simultaneous
+                // contacts readable rather than blanketing the target.
+                for (let i = 0; i < 6; i++) {
+                    const a = impactAngle + (i / 5 - 0.5) * Math.PI * 0.85;
+                    const sp = 1.6 + Math.random();
+                    this.spawn(x, y, Math.cos(a) * sp, Math.sin(a) * sp,
+                        4 + Math.random() * 3, color, i % 2 + 1, 0.03);
+                }
+                this.spawn(x, y, 0, 0, 2, '#fff', 2, 0);
                 break;
             case 'SPREAD':
                 // Wide shotgun burst — 10 sparks in a full radial fan
@@ -477,7 +538,7 @@ class ParticleSystem {
         }
     }
 
-    shellEject(x, y, dx, floorY = null) {
+    shellEject(x, y, dx, floorY = null, shotgun = false) {
         // Brass casing ejecting sideways + falling. floorY (optional) makes
         // the shell bounce once when it hits, then settle in place — sells
         // the casing as a real object instead of fading into space.
@@ -486,7 +547,7 @@ class ParticleSystem {
             x, y,
             -dx * 0.8 + (Math.random() - 0.5) * 0.3,
             -1.4 - Math.random() * 0.4,
-            34, '#ffd040', 1, 0.18
+            34, shotgun ? '#e75a42' : '#ffd040', shotgun ? 2 : 1, 0.18
         );
         if (floorY != null) p.floor = floorY;
     }
@@ -567,6 +628,7 @@ class ParticleSystem {
     draw(ctx, camera) {
         // Bursts under particles so debris/sparks read on top of the fireball.
         for (const b of this.bursts) if (b.alive) b.draw(ctx, camera);
+        for (const impact of this.projectileImpacts) if (impact.alive) impact.draw(ctx, camera);
         for (const p of this.pool) if (p.alive) p.draw(ctx, camera);
         for (const r of this.rings) if (r.alive) r.draw(ctx, camera);
         // Muzzle flashes on top — they're a foreground accent at the barrel.

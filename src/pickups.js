@@ -1,4 +1,4 @@
-import { GAME, WEAPON } from './constants.js';
+import { GAME, STATE, WEAPON } from './constants.js';
 import { audio } from './audio.js';
 import { particles } from './particles.js';
 import { sprites } from './sprites.js';
@@ -15,12 +15,13 @@ class Crate {
     }
     // R698: `players` is an array — duo co-op checks both players' bullets.
     update(level, players) {
+        if (!this.alive) return null;
         if (this.hitFlash > 0) this.hitFlash--;
         // Check player bullets
         for (const player of players) {
             for (let i = player.bullets.length - 1; i >= 0; i--) {
                 const b = player.bullets[i];
-                if (b.stuck) continue; // Wall-stuck bullets are inert decoration
+                if (b.stuck || b._decorative) continue; // Visual remnants cannot hit again.
                 if (b.x > this.x && b.x < this.x + this.w && b.y > this.y && b.y < this.y + this.h) {
                     this.hp -= b.damage;
                     this.hitFlash = 4;
@@ -129,7 +130,7 @@ class BreakableWall {
         for (const player of players) {
             for (let i = player.bullets.length - 1; i >= 0; i--) {
                 const b = player.bullets[i];
-                if (b.stuck) continue;
+                if (b.stuck || b._decorative) continue;
                 if (b.x > this.x && b.x < this.x + this.w
                     && b.y > this.y && b.y < this.y + this.h) {
                     this.hp -= b.damage;
@@ -230,6 +231,7 @@ class Pickup {
     }
     update(level, player, partner = null) {
         this.bob += 0.1;
+        const previousBottom = this.y + this.h;
         if (this.vy < 1.5) this.vy += 0.06;
         this.y += this.vy * 0.5;
         // Stop on ground — and snap so the pickup rests ON TOP of the floor
@@ -237,7 +239,11 @@ class Pickup {
         // vy=0 while the body still overlapped the floor by up to a tile,
         // leaving weapon pickups half-buried + unreachable. Now we snap the
         // bottom to the tile's top edge whenever we collide.
-        if (level.isSolid(this.x + this.w / 2, this.y + this.h + 1)) {
+        // Hand-placed rewards must stay on their catwalks. Use the same
+        // downward crossing rule as players: tossed drops pass through a
+        // one-way platform from below, then land only when falling onto it.
+        if (level.isSolid(this.x + this.w / 2, this.y + this.h + 1,
+            this.vy >= 0, previousBottom)) {
             this.vy = 0;
             // Snap bottom to the top of whichever tile we landed on
             const T = GAME.TILE;
@@ -250,13 +256,22 @@ class Pickup {
         // range pull (64px) only kicks in at low HP as an emergency assist.
         // R698: duo — the magnet targets whichever live player is nearer
         // (emergency pull keys off THAT player's hp).
-        let target = player;
-        if (partner) {
-            const pd = Math.hypot((player.x + player.w / 2) - (this.x + this.w / 2),
-                                  (player.y + player.h / 2) - (this.y + this.h / 2));
-            const qd = Math.hypot((partner.x + partner.w / 2) - (this.x + this.w / 2),
-                                  (partner.y + partner.h / 2) - (this.y + this.h / 2));
-            if (qd < pd) target = partner;
+        // A downed player cannot consume drops during their death animation.
+        // Leave health on the ground at full HP; in co-op it should magnetize
+        // toward the teammate who can actually use it.
+        const collectors = (partner ? [player, partner] : [player]).filter(pl =>
+            pl && pl.hp > 0 && pl.state !== STATE.DIE &&
+            (this.type !== 'LIFE' || pl.hp < pl.maxHp));
+        let target = null;
+        let nearest = Infinity;
+        for (const pl of collectors) {
+            const distance = Math.hypot((pl.x + pl.w / 2) - (this.x + this.w / 2),
+                                        (pl.y + pl.h / 2) - (this.y + this.h / 2));
+            if (distance < nearest) { target = pl; nearest = distance; }
+        }
+        if (!target) {
+            this._attracting = false;
+            return;
         }
         const dx = (target.x + target.w / 2) - (this.x + this.w / 2);
         const dy = (target.y + target.h / 2) - (this.y + this.h / 2);
@@ -277,12 +292,17 @@ class Pickup {
                 // into a wall just because the player is on the other side.
                 const nx = this.x + (dx / d) * pull;
                 const ny = this.y + (dy / d) * pull;
-                const cx = nx + this.w / 2;
-                const cy = ny + this.h / 2;
-                if (!level.isSolid(cx, cy)) {
-                    this.x = nx;
-                    this.y = ny;
-                }
+                // Check the pickup's whole footprint: checking only its center
+                // let the leading half get buried in thin walls and platforms.
+                const edge = 0.01;
+                const clearAt = (x, y) => !level.isSolid(x + edge, y + edge) &&
+                    !level.isSolid(x + this.w - edge, y + edge) &&
+                    !level.isSolid(x + edge, y + this.h - edge) &&
+                    !level.isSolid(x + this.w - edge, y + this.h - edge);
+                // Resolve axes separately so a floor blocks downward motion,
+                // not the sideways pull toward a crouched player's center.
+                if (clearAt(nx, this.y)) this.x = nx;
+                if (clearAt(this.x, ny)) this.y = ny;
                 // Tug trail — drop a colored mote behind the pickup (opposite
                 // the pull direction) every ~3 frames so the magnet reads
                 // visually, not just via the attract chime.
@@ -308,7 +328,7 @@ class Pickup {
             }
         }
         // Pickup collision — R698: either live player collects.
-        for (const pl of (partner ? [player, partner] : [player])) {
+        for (const pl of collectors) {
             if (this.x < pl.x + pl.w && this.x + this.w > pl.x &&
                 this.y < pl.y + pl.h && this.y + this.h > pl.y) {
                 pl.pickup(this.type);
@@ -320,6 +340,9 @@ class Pickup {
     draw(ctx, camera) {
         const dx = Math.round(this.x - camera.viewX);
         const dy = Math.round(this.y - camera.viewY + Math.sin(this.bob) * 1.5);
+        // Most stage drops are far outside the camera. Avoid allocating a
+        // radial gradient for every off-screen item on every rendered frame.
+        if (dx + this.w < -12 || dx > GAME.W + 12 || dy + this.h < -12 || dy > GAME.H + 12) return;
         const color = this._color();
         // Pulsing radial halo — phase ties to bob so the float and the
         // glow feel like one beat. Drawn first so the crate sits on top.
@@ -344,7 +367,7 @@ class Pickup {
             'GRENADE':    'pickup_grenade',
             '1UP':        'pickup_1up',
             'CHAINSAW':   'pickup_chainsaw',
-            'CLIPPY_TAG': 'pickup_1up',  // same chrome paperclip — visually unified
+            // Tags use their chrome silhouette below, distinct from a 1UP.
             'EXITKEY':    'pickup_key',  // R655: painted golden exit key
             // R319: weapon pickup icons
             'MG':         'pickup_mg',
@@ -542,6 +565,7 @@ const GLYPHS = {
     'X': [0b101,0b101,0b010,0b101,0b101],
     '+': [0b000,0b010,0b111,0b010,0b000],
     '1': [0b010,0b110,0b010,0b010,0b111],
+    'K': [0b101,0b101,0b110,0b101,0b101],
     '?': [0b110,0b001,0b010,0b000,0b010],
 };
 
@@ -556,7 +580,13 @@ export class PickupManager {
     // powerup pickups no-op so the player runs the whole campaign on the
     // starting machine gun. Crates/walls still spawn as geometry — they just
     // break into nothing.
-    spawn(x, y, type) { if (this.suppressDrops) return; this.pickups.push(new Pickup(x, y, type)); }
+    spawn(x, y, type) {
+        // Challenge rules remove supplies, never progression-critical keys.
+        if (this.suppressDrops && type !== 'EXITKEY') return null;
+        const pickup = new Pickup(x, y, type);
+        this.pickups.push(pickup);
+        return pickup;
+    }
     spawnCrate(x, y, drop) { this.crates.push(new Crate(x, y, drop)); }
     spawnWall(x, y, w, h, drop, theme) { this.walls.push(new BreakableWall(x, y, w, h, drop, theme)); }
     // R219: returns true if (px, py) sits inside any live breakable
@@ -570,18 +600,14 @@ export class PickupManager {
         return false;
     }
     loadFromLevel(data, level) {
-        // suppressDrops (Daily noPickups) skips stage weapon placements wholesale
-        // — the ground-snap below assumes spawn() actually pushed a pickup, which
-        // it doesn't when suppressed, so guard the loop rather than each push.
-        if (data?.pickupSpawns && !this.suppressDrops) for (const p of data.pickupSpawns) {
-            this.spawn(p.x, p.y, p.type);
+        if (data?.pickupSpawns) for (const p of data.pickupSpawns) {
+            const pk = this.spawn(p.x, p.y, p.type);
             // Ground-snap: hand-placed pickup coords across stages used a
             // mix of "-8" and "-12" offsets, leaving some half-buried. Walk
             // the freshly-spawned pickup up tile-by-tile until its bottom
             // edge clears the floor, so a hand-placement bug at the level
             // layer can't trap a weapon below collision.
-            if (level) {
-                const pk = this.pickups[this.pickups.length - 1];
+            if (level && pk) {
                 let guard = 0;
                 while (pk && level.isSolid(pk.x + pk.w / 2, pk.y + pk.h - 1) && guard < 4) {
                     pk.y -= GAME.TILE;

@@ -6,6 +6,23 @@ import { options } from './options.js';
 
 const PRESS_BUFFER_MS = 100;
 
+// The cabinet shell contains real controls. Typing or navigating them must
+// not also move/shoot in the game behind the focused control.
+function isShellControl(target) {
+    return !!target?.closest?.('button,input,select,textarea,dialog,[contenteditable="true"]');
+}
+
+function keyIdentity(event) {
+    return event.code || event.key.toLowerCase();
+}
+
+function capturesGameTab(event) {
+    // Shift+Tab is always an escape back to the cabinet toolbar. Menu Tab
+    // follows browser focus; weapon cycling only owns Tab during gameplay.
+    return !event.shiftKey && event.target?.id === 'screen'
+        && document.body?.dataset.playing !== 'false';
+}
+
 const DEFAULT_KEYMAP = {
     'ArrowLeft': 'left',   'a': 'left',  'A': 'left',
     'ArrowRight': 'right', 'd': 'right', 'D': 'right',
@@ -217,13 +234,23 @@ class Input {
         this.released = new Set();    // released this tick
         this.pressTimes = new Map();  // action -> ms timestamp of last press
         this.gamepadIndex = null;
+        // Prompts follow the device actually used. Merely connecting a pad,
+        // or leaving a stick held, must not overwrite a later keyboard tap.
+        this.activeDevice = 'keyboard';
+        this._lastNonPadDevice = 'keyboard';
+        this.gamepadStyle = 'xbox';
+        this._promptPadSnapshot = null;
         this.touchPad = null;
         // 360-degree aim. Mouse position relative to player, OR right-stick.
         // Stored as unit vector (ax, ay) and computed angle (radians).
         this.aimVec = { x: 1, y: 0 };
+        // A cursor needs live stick deflection, unlike a platformer's aim
+        // direction, which intentionally stays latched when the stick rests.
+        this.aimStick = { x: 0, y: 0 };
         this.aimAngle = 0;
         this.aimActive = false;       // true when mouse moved or stick non-zero
         this.mouseX = 0; this.mouseY = 0;
+        this._pointerAimRevision = 0;
         // R698: mouse-backed source flag. player.js gates the screen-space
         // crosshair on this — the duo P2 source has no cursor to draw at.
         this.hasMouse = true;
@@ -238,12 +265,15 @@ class Input {
         // and gamepad each track their own held set; an action only truly
         // releases when neither source still holds it.
         this._kbHeld = new Set();
+        this._keysDown = new Map(); // physical key -> action (aliases can overlap)
         this._padHeld = new Set();
         // R686: pointer (mouse + touch overlay) is the third input source.
         // Without its own held set, a keyboard/pad release for the same
         // action dropped an active mouse/touch hold (e.g. keyup on the fire
         // key silently released a held left-button autofire).
         this._ptrHeld = new Set();
+        this._ptrSources = new Map(); // pointer/button identity -> action
+        this._touchPointers = new Map();
 
         // R691: one-shot key capture for the CONTROLS rebind menu. When
         // armed, the next keydown goes to the callback INSTEAD of the
@@ -255,6 +285,9 @@ class Input {
         this._padCapturePrev = null;
 
         window.addEventListener('keydown', e => {
+            if (!e.repeat) this._useDevice('keyboard');
+            if (isShellControl(e.target)) return;
+            if (e.key === 'Tab' && e.shiftKey) return;
             if (this._captureCb) {
                 e.preventDefault();
                 const cb = this._captureCb;
@@ -262,28 +295,36 @@ class Input {
                 cb(e.key);
                 return;
             }
+            if (e.key === 'Tab' && !capturesGameTab(e)) return;
             const a = keymap[e.key];
             if (!a) return;
+            this._keysDown.set(keyIdentity(e), a);
             this._kbHeld.add(a);
             this._down(a);
         });
         window.addEventListener('keyup', e => {
-            const a = keymap[e.key];
+            const id = keyIdentity(e);
+            const a = this._keysDown.get(id);
             if (!a) return;
+            this._keysDown.delete(id);
+            if ([...this._keysDown.values()].includes(a)) return;
             this._kbHeld.delete(a);
             if (!this._padHeld.has(a) && !this._ptrHeld.has(a)) this._up(a);
         });
-        window.addEventListener('gamepadconnected', e => { this.gamepadIndex = e.gamepad.index; });
-        window.addEventListener('gamepaddisconnected', () => {
-            this.gamepadIndex = null;
-            // R659: polling stops on disconnect, so anything the pad was
-            // holding would stay stuck in `held` forever. Release it all
-            // (unless the keyboard also holds it).
-            for (const a of this._padHeld) {
-                if (!this._kbHeld.has(a) && !this._ptrHeld.has(a)) this._up(a);
-            }
-            this._padHeld.clear();
+        window.addEventListener('gamepadconnected', e => {
+            if (this.gamepadIndex == null) this.gamepadIndex = e.gamepad.index;
         });
+        window.addEventListener('gamepaddisconnected', e => {
+            if (e.gamepad.index !== this.gamepadIndex) return;
+            this._disconnectGamepad();
+        });
+
+        // Native cabinet buttons are inputs too; observing them does not
+        // dispatch game actions or change their normal browser behavior.
+        document.addEventListener('pointerdown', e => {
+            if (e.pointerType === 'touch' || e.pointerType === 'pen') this._useDevice('touch');
+            else if (e.pointerType === 'mouse') this._useDevice('keyboard');
+        }, { passive: true });
 
         // R198: browsers don't fire keyup for held keys when the window
         // loses focus, so a key held during a tab-switch / minimize stays
@@ -299,7 +340,9 @@ class Input {
 
         // Prevent scrolling with arrow keys / space + Tab focus-switch.
         window.addEventListener('keydown', e => {
-            if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' ','Tab'].includes(e.key)) {
+            if (isShellControl(e.target)) return;
+            if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)
+                || (e.key === 'Tab' && capturesGameTab(e))) {
                 e.preventDefault();
             }
         });
@@ -311,7 +354,16 @@ class Input {
     _setupMouse() {
         const canvas = (typeof document !== 'undefined') ? document.getElementById('screen') : null;
         if (!canvas || typeof canvas.addEventListener !== 'function') return;
+        const position = e => {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: (e.clientX - rect.left) / rect.width * canvas.width,
+                y: (e.clientY - rect.top) / rect.height * canvas.height,
+            };
+        };
         canvas.addEventListener('mousemove', e => {
+            if (e.sourceCapabilities?.firesTouchEvents) return;
+            if (Math.hypot(e.movementX || 0, e.movementY || 0) >= 2) this._useDevice('keyboard');
             // R468: while pointer is locked (Doom mode), clientX/Y is
             // pinned to lock-time coords or canvas center depending on
             // browser. Don't update absolute mouseX/Y or aimActive — those
@@ -322,12 +374,12 @@ class Input {
                 this.mouseDy += e.movementY || 0;
                 return;
             }
-            const rect = canvas.getBoundingClientRect();
-            // Scale mouse to canvas-internal coords (256x224 internal)
-            const sx = (e.clientX - rect.left) / rect.width * 256;
-            const sy = (e.clientY - rect.top) / rect.height * 224;
-            this.mouseX = sx;
-            this.mouseY = sy;
+            const { x, y } = position(e);
+            if (this.menuPointerHandler?.({ x, y, activate: false })) return;
+            this.mouseX = x;
+            this.mouseY = y;
+            this._pointerAimRevision++;
+            this.hasMouse = true;
             this.aimActive = true;
         });
         // R423b: pointer-lock tracking. Doom engine calls requestLock() on
@@ -347,24 +399,48 @@ class Input {
                 this.mouseDy = 0;
             }
         });
+        const mouseActions = { 0: 'shoot', 1: 'aimlock', 2: 'special' };
         canvas.addEventListener('mousedown', e => {
-            if (e.button === 0) this._ptrDown('shoot');
+            if (e.sourceCapabilities?.firesTouchEvents) return;
+            this._useDevice('keyboard');
+            canvas.focus({ preventScroll: true });
+            const { x, y } = position(e);
+            e.preventDefault();
+            if (this.menuPointerHandler?.({ x, y, activate: e.button === 0 })) return;
+            if (!this.pointerLocked) {
+                this.mouseX = x;
+                this.mouseY = y;
+                this._pointerAimRevision++;
+                this.hasMouse = true;
+                this.aimActive = true;
+            }
+            this._ptrDown(mouseActions[e.button], `mouse:${e.button}`);
         });
-        canvas.addEventListener('mouseup', e => {
-            if (e.button === 0) this._ptrUp('shoot');
-            if (e.button === 2) this._ptrUp('special');
+        // A mouseup outside the canvas must still end autofire/aim lock.
+        window.addEventListener('mouseup', e => {
+            this._ptrUp(mouseActions[e.button], `mouse:${e.button}`);
         });
-        canvas.addEventListener('mousedown', e => {
-            // Right-click triggers special (back-dash)
-            if (e.button === 2) { this._ptrDown('special'); }
+        canvas.addEventListener('pointerdown', e => {
+            if (e.pointerType === 'mouse') return;
+            this._useDevice('touch');
+            e.preventDefault(); // suppress the duplicate compatibility mousedown
+            canvas.focus({ preventScroll: true });
+            const { x, y } = position(e);
+            if (this.menuPointerHandler?.({ x, y, activate: true })) return;
+            this.mouseX = x;
+            this.mouseY = y;
+            this._pointerAimRevision++;
+            this.hasMouse = true;
+            this.aimActive = true;
+            this._ptrDown('shoot', `canvas:${e.pointerId}`);
         });
+        const endCanvasPointer = e => this._ptrUp('shoot', `canvas:${e.pointerId}`);
+        window.addEventListener('pointerup', endCanvasPointer);
+        window.addEventListener('pointercancel', endCanvasPointer);
         // Suppress right-click menu so back-dash works
         canvas.addEventListener('contextmenu', e => {
             e.preventDefault();
         });
-        // Middle-click = aim-lock toggle (alternate to Shift)
-        canvas.addEventListener('mousedown', e => { if (e.button === 1) this._ptrDown('aimlock'); });
-        canvas.addEventListener('mouseup',   e => { if (e.button === 1) this._ptrUp('aimlock'); });
         // Hide cursor over canvas — we draw our own reticule
         canvas.style.cursor = 'none';
     }
@@ -382,6 +458,15 @@ class Input {
     // R453: gamepad right-stick X for Doom-mode yaw. Returns -1..1 (deadzone'd).
     getGamepadTurn() {
         return this.gamepadTurnX || 0;
+    }
+
+    getAimStick() { return this.aimStick; }
+
+    // Coordinates are already in the canvas's internal pixel space. The
+    // revision lets a movable reticle consume fresh pointer input once,
+    // without snapping keyboard/touch movement back to an old mouse point.
+    getPointerAim() {
+        return this.aimActive ? { x: this.mouseX, y: this.mouseY, revision: this._pointerAimRevision } : null;
     }
 
     // R666: fire-and-forget dual-rumble pulse. Silently no-ops without a
@@ -414,6 +499,9 @@ class Input {
     // Compute aim relative to a player position. Returns { x, y, angle }.
     aimFor(playerScreenX, playerScreenY) {
         if (this.aimActive) {
+            if (!this.hasMouse) {
+                return { x: this.aimVec.x, y: this.aimVec.y, angle: this.aimAngle };
+            }
             const dx = this.mouseX - playerScreenX;
             const dy = this.mouseY - playerScreenY;
             const d = Math.hypot(dx, dy) || 1;
@@ -430,14 +518,18 @@ class Input {
     // R686: pointer-source wrappers. Mouse buttons and touch-overlay buttons
     // register in _ptrHeld so the keyboard/pad release paths know the action
     // is still physically held by a pointer.
-    _ptrDown(action) {
+    _ptrDown(action, source = action) {
         if (!action) return;
+        this._ptrSources.set(source, action);
         this._ptrHeld.add(action);
         this._down(action);
     }
 
-    _ptrUp(action) {
+    _ptrUp(action, source = action) {
         if (!action) return;
+        if (this._ptrSources.get(source) !== action) return;
+        this._ptrSources.delete(source);
+        if ([...this._ptrSources.values()].includes(action)) return;
         this._ptrHeld.delete(action);
         if (!this._kbHeld.has(action) && !this._padHeld.has(action)) this._up(action);
     }
@@ -474,8 +566,17 @@ class Input {
         this.released.clear();
         this.pressTimes.clear();
         this._kbHeld.clear();
+        this._keysDown.clear();
         this._padHeld.clear();
         this._ptrHeld.clear();
+        this._ptrSources.clear();
+        this._touchPointers.clear();
+        document.querySelectorAll('#touch-overlay .held').forEach(el => el.classList.remove('held'));
+        this.mouseDx = 0;
+        this.mouseDy = 0;
+        this.gamepadTurnX = 0;
+        this.aimStick.x = this.aimStick.y = 0;
+        this.aimActive = false;
     }
 
     // R691: arm/disarm the one-shot rebind capture (see keydown handler).
@@ -516,13 +617,69 @@ class Input {
         input2.endFrame();
     }
 
+    _releasePad() {
+        for (const action of this._padHeld) {
+            if (!this._kbHeld.has(action) && !this._ptrHeld.has(action)) this._up(action);
+        }
+        this._padHeld.clear();
+        this.gamepadTurnX = 0;
+        this.aimStick.x = this.aimStick.y = 0;
+        if (!this.hasMouse) this.aimActive = false;
+    }
+
+    _useDevice(device) {
+        this.activeDevice = device;
+        if (device !== 'gamepad') this._lastNonPadDevice = device;
+    }
+
+    _observeGamepad(gp) {
+        this.gamepadStyle = /dualshock|dualsense|playstation|054c/i.test(gp.id || '') ? 'playstation' : 'xbox';
+        const previous = this._promptPadSnapshot;
+        const buttons = gp.buttons.map(button => !!button?.pressed);
+        const samePad = previous?.index === gp.index;
+        const axes = Array.from({ length: 4 }, (_, i) => {
+            const value = gp.axes[i] || 0;
+            // A wider prompt dead zone rejects resting-stick drift without
+            // altering the game's movement or aiming dead zones.
+            const threshold = samePad && previous.axes[i] ? 0.35 : 0.55;
+            return Math.abs(value) >= threshold ? value : 0;
+        });
+        const newButton = buttons.some((down, i) => down && (!samePad || !previous.buttons[i]));
+        const movedStick = axes.some((value, i) => value !== 0 &&
+            (!samePad || !previous.axes[i] || Math.abs(value - previous.axes[i]) >= 0.35));
+        if (newButton || movedStick) this._useDevice('gamepad');
+        this._promptPadSnapshot = { index: gp.index, buttons, axes };
+    }
+
+    _disconnectGamepad() {
+        this._releasePad();
+        input2._releasePad();
+        this.gamepadIndex = null;
+        this._padCapturePrev = null;
+        this._promptPadSnapshot = null;
+        if (this.activeDevice === 'gamepad') this._useDevice(this._lastNonPadDevice);
+    }
+
+    _getGamepad() {
+        const pads = navigator.getGamepads?.() || [];
+        let gp = this.gamepadIndex == null ? null : pads[this.gamepadIndex];
+        if (!gp || gp.connected === false) {
+            if (this.gamepadIndex != null) this._disconnectGamepad();
+            // Also discover pads connected before the page loaded; browsers
+            // need not replay gamepadconnected for an already active pad.
+            gp = Array.from(pads).find(pad => pad && pad.connected !== false);
+            this.gamepadIndex = gp?.index ?? null;
+        }
+        if (gp) this._observeGamepad(gp);
+        return gp;
+    }
+
     _pollGamepad() {
         // R697: while duo is live the pad belongs to P2 (input2 polls it);
         // P1 is keyboard/mouse only. Pad rebind capture is parked too — the
         // CONTROLS menu is reachable with duo off.
         if (_duoActive) return;
-        if (this.gamepadIndex == null) return;
-        const gp = navigator.getGamepads?.()[this.gamepadIndex];
+        const gp = this._getGamepad();
         if (!gp) return;
 
         // R693: one-shot button capture for the CONTROLS rebind menu.
@@ -575,11 +732,15 @@ class Input {
         // the aimVec which targets a world point). gamepadTurnX is consumed
         // by the Doom engine via getGamepadTurn() per frame.
         this.gamepadTurnX = Math.abs(rx) > dz ? rx : 0;
-        if (Math.hypot(rx, ry) > dz) {
+        const stickActive = Math.hypot(rx, ry) > dz;
+        this.aimStick.x = stickActive ? rx : 0;
+        this.aimStick.y = stickActive ? ry : 0;
+        if (stickActive) {
             const d = Math.hypot(rx, ry);
             this.aimVec.x = rx / d;
             this.aimVec.y = ry / d;
             this.aimAngle = Math.atan2(ry, rx);
+            this.hasMouse = false;
             this.aimActive = true;
         }
     }
@@ -601,42 +762,63 @@ class Input {
 
     _setupTouch() {
         if (typeof document === 'undefined') return;
-        // Only build touch UI on devices that report touch capability. Desktop
-        // browsers can still register touch events via dev tools — fine, the
-        // overlay just won't show because the CSS rule gates it on (hover:none)
-        // OR a manual `data-touch="on"` toggle.
-        const hasTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
         const overlay = document.getElementById('touch-overlay');
         if (!overlay) return;
-        if (!hasTouch) return;
-        overlay.setAttribute('data-active', 'true');
+        const hasTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+        if (hasTouch) overlay.setAttribute('data-active', 'true');
 
-        // Each button has an action; press/release dispatches to the input
-        // state machine the same way keyboard does. Touch IDs are tracked so
-        // overlapping fingers don't fight each other.
-        const bind = (id, action) => {
-            const el = overlay.querySelector(`[data-act="${id}"]`);
-            if (!el) return;
-            const start = e => { e.preventDefault(); this._ptrDown(action); el.classList.add('held'); };
-            const end   = e => { e.preventDefault(); this._ptrUp(action); el.classList.remove('held'); };
-            el.addEventListener('touchstart', start, { passive: false });
-            el.addEventListener('touchend', end, { passive: false });
-            el.addEventListener('touchcancel', end, { passive: false });
-            // pointerdown/up too, so the same overlay works on hybrid pen/touch.
-            el.addEventListener('pointerdown', start);
-            el.addEventListener('pointerup', end);
-            el.addEventListener('pointerleave', end);
+        // One Pointer Events stream handles touch, pen, and mouse. Every
+        // finger owns its own source, so lifting one finger cannot release
+        // another finger (or a mouse button) holding the same action.
+        const directions = new Set(['left', 'right', 'up', 'down']);
+        const actions = new Set([...directions, 'jump', 'shoot', 'special',
+            'grenade', 'shield', 'cycle', 'pause', 'start', 'tag']);
+        const refresh = () => {
+            for (const el of overlay.querySelectorAll('[data-act]')) {
+                el.classList.toggle('held', this._ptrHeld.has(el.dataset.act));
+            }
         };
-        bind('left', 'left');
-        bind('right', 'right');
-        bind('up', 'up');
-        bind('down', 'down');
-        bind('jump', 'jump');
-        bind('shoot', 'shoot');
-        bind('special', 'special');
-        bind('grenade', 'grenade');
-        bind('shield', 'shield');
-        bind('pause', 'pause');
+        const buttonAt = target => {
+            const el = target?.closest?.('[data-act]');
+            return el && overlay.contains(el) && actions.has(el.dataset.act)
+                && !el.hidden && el.getAttribute('aria-disabled') !== 'true' ? el : null;
+        };
+        overlay.addEventListener('pointerdown', e => {
+            const el = buttonAt(e.target);
+            if (!el || (e.pointerType === 'mouse' && e.button !== 0)) return;
+            this._useDevice(e.pointerType === 'mouse' ? 'keyboard' : 'touch');
+            e.preventDefault();
+            const action = el.dataset.act;
+            this._touchPointers.set(e.pointerId, { action, directional: directions.has(action) });
+            this._ptrDown(action, `touch:${e.pointerId}`);
+            // Keep receiving the release if a thumb drifts outside its button.
+            try { el.setPointerCapture(e.pointerId); } catch (_) {}
+            refresh();
+        });
+        overlay.addEventListener('pointermove', e => {
+            const pointer = this._touchPointers.get(e.pointerId);
+            if (!pointer || !pointer.directional) return;
+            e.preventDefault();
+            // Sliding a thumb across the d-pad changes direction without
+            // lifting it. Action buttons remain held while a thumb drifts.
+            const target = buttonAt(document.elementFromPoint(e.clientX, e.clientY));
+            const action = target && directions.has(target.dataset.act) ? target.dataset.act : null;
+            if (action === pointer.action) return;
+            this._ptrUp(pointer.action, `touch:${e.pointerId}`);
+            pointer.action = action;
+            this._ptrDown(action, `touch:${e.pointerId}`);
+            refresh();
+        });
+        const end = e => {
+            const pointer = this._touchPointers.get(e.pointerId);
+            if (!pointer) return;
+            this._ptrUp(pointer.action, `touch:${e.pointerId}`);
+            this._touchPointers.delete(e.pointerId);
+            refresh();
+        };
+        window.addEventListener('pointerup', end);
+        window.addEventListener('pointercancel', end);
+        overlay.addEventListener('lostpointercapture', end);
     }
 }
 
@@ -655,9 +837,11 @@ class SecondInput {
         this.released = new Set();
         this.pressTimes = new Map();
         this._kbHeld = new Set();
+        this._keysDown = new Map();
         this._padHeld = new Set();
         this._padStartWas = false;
         this.aimVec = { x: 1, y: 0 };
+        this.aimStick = { x: 0, y: 0 };
         this.aimAngle = 0;
         this.aimActive = false;
         // player.js reads these for the mouse reticule; P2 has no mouse.
@@ -666,16 +850,20 @@ class SecondInput {
         this.hasMouse = false;
 
         window.addEventListener('keydown', e => {
-            if (!_duoActive) return;
+            if (!_duoActive || isShellControl(e.target)) return;
             const a = P2_KEYMAP[e.key];
             if (!a) return;
+            this._keysDown.set(keyIdentity(e), a);
             this._kbHeld.add(a);
             this._down(a);
         });
         window.addEventListener('keyup', e => {
             if (!_duoActive) return;
-            const a = P2_KEYMAP[e.key];
+            const id = keyIdentity(e);
+            const a = this._keysDown.get(id);
             if (!a) return;
+            this._keysDown.delete(id);
+            if ([...this._keysDown.values()].includes(a)) return;
             this._kbHeld.delete(a);
             if (!this._padHeld.has(a)) this._up(a);
         });
@@ -702,6 +890,8 @@ class SecondInput {
     isPressed(a) { return this.pressed.has(a); }
     isHeld(a) { return this.held.has(a); }
     isReleased(a) { return this.released.has(a); }
+
+    getAimStick() { return this.aimStick; }
 
     isBuffered(a) {
         const t = this.pressTimes.get(a);
@@ -748,8 +938,10 @@ class SecondInput {
         this.released.clear();
         this.pressTimes.clear();
         this._kbHeld.clear();
+        this._keysDown.clear();
         this._padHeld.clear();
         this._padStartWas = false;
+        this.aimStick.x = this.aimStick.y = 0;
         this.aimActive = false;
     }
 
@@ -763,10 +955,20 @@ class SecondInput {
         this.released.clear();
     }
 
+    _releasePad() {
+        for (const action of this._padHeld) {
+            if (!this._kbHeld.has(action)) this._up(action);
+        }
+        this._padHeld.clear();
+        input._set('start', false);
+        input._set('pause', false);
+        this._padStartWas = false;
+        this.aimStick.x = this.aimStick.y = 0;
+        this.aimActive = false;
+    }
+
     _pollGamepad() {
-        const idx = input.gamepadIndex;
-        if (idx == null) return;
-        const gp = navigator.getGamepads?.()[idx];
+        const gp = input._getGamepad();
         if (!gp) return;
         const dz = 0.35;
         const ax = gp.axes[0] || 0;
@@ -778,16 +980,8 @@ class SecondInput {
         // START on P2's pad still pauses the shared game — forward the edge
         // into the MAIN input so pause/menu logic (which reads P1) sees it.
         const startDown = !!gp.buttons[9]?.pressed;
-        if (startDown && !this._padStartWas) {
-            input._down('start');
-            input._down('pause');
-        } else if (!startDown && this._padStartWas) {
-            for (const a of ['start', 'pause']) {
-                if (!input._kbHeld.has(a) && !input._padHeld.has(a) && !input._ptrHeld.has(a)) {
-                    input._up(a);
-                }
-            }
-        }
+        input._set('start', startDown);
+        input._set('pause', startDown);
         this._padStartWas = startDown;
         const actDown = {};
         for (const [b, a] of Object.entries(padmap)) {
@@ -797,7 +991,10 @@ class SecondInput {
         // Right stick for 360 aim.
         const rx = gp.axes[2] || 0;
         const ry = gp.axes[3] || 0;
-        if (Math.hypot(rx, ry) > dz) {
+        const stickActive = Math.hypot(rx, ry) > dz;
+        this.aimStick.x = stickActive ? rx : 0;
+        this.aimStick.y = stickActive ? ry : 0;
+        if (stickActive) {
             const d = Math.hypot(rx, ry);
             this.aimVec.x = rx / d;
             this.aimVec.y = ry / d;

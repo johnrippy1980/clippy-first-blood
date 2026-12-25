@@ -8,6 +8,7 @@ import { achievements } from './achievements.js';
 import { leaderboard } from './leaderboard.js';
 import { ghost } from './ghost.js';
 import { options } from './options.js';
+import { initShell, PAUSABLE_SCENES } from './shell.js';
 
 // R364: honor persisted display preferences on boot.
 //   scanlines — default ON; flip the overlay off if user disabled it
@@ -20,6 +21,7 @@ if (typeof document !== 'undefined') {
 
 const canvas = document.getElementById('screen');
 const game = new Game(canvas);
+const syncShell = initShell(game, canvas);
 // Expose for headless smoke tests + dev console. Achievements is exposed
 // so screenshot scripts can simulate post-game state (unlock clear_game)
 // without mutating localStorage on the dev machine.
@@ -38,6 +40,8 @@ let lastTime = performance.now();
 let accumulator = 0;
 let _crashed = false;
 let _renderedOnce = false; // R676: first-paint guard for the zero-tick skip
+let nextShellSync = 0; // Wall-clock deadline, independent of batched simulation ticks.
+let lastShellScene = game.scene;
 
 // R364: Steam-ship error boundary. If anything in tick/render throws
 // uncaught, freeze the loop + paint a friendly "CRASH" overlay so the
@@ -95,6 +99,17 @@ function loop(now) {
             game.render();
             _renderedOnce = true;
         }
+        // A slow frame can advance across a timer multiple without ever
+        // rendering it. Checking divisibility left the cabinet stale until
+        // a lucky frame; an elapsed deadline always catches up on the next
+        // frame, including frames with no simulation tick on fast displays.
+        // Scene changes also resize the touch cabinet. Apply that layout
+        // with the new canvas frame so a pause target cannot move after paint.
+        if (game.scene !== lastShellScene || now >= nextShellSync) {
+            syncShell?.();
+            lastShellScene = game.scene;
+            nextShellSync = now + 100;
+        }
     } catch (err) {
         _crashed = true;
         console.error('Game loop crashed:', err);
@@ -133,7 +148,7 @@ window.addEventListener('unhandledrejection', (ev) => {
 // mid-FPS-corridor or mid-beat-em-up and the game would silently keep
 // ticking enemies/timers/boss attacks in the background. Came back to
 // a dead Clippy.
-const AUTO_PAUSE_SCENES = new Set(['play', 'fpsPlay', 'beatPlay', 'bossIntro']);
+const AUTO_PAUSE_SCENES = PAUSABLE_SCENES;
 
 function autoPauseFromCurrentScene() {
     if (!AUTO_PAUSE_SCENES.has(game.scene)) return;
@@ -149,6 +164,9 @@ function autoPauseFromCurrentScene() {
 }
 
 document.addEventListener('visibilitychange', () => {
+    // Returning after throttling must not fast-forward a handful of combat ticks.
+    lastTime = performance.now();
+    accumulator = 0;
     if (document.hidden) {
         autoPauseFromCurrentScene();
         if (audio._fileEl) try { audio._fileEl.pause(); } catch (_) {}

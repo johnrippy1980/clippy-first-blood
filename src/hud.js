@@ -18,9 +18,10 @@ export function drawHUD(ctx, state) {
         g.addColorStop(1, 'rgba(255,40,40,1)');
         drawHUD._vignetteGrad = g;
     }
-    // Damage vignette — modulate alpha via globalAlpha against the cached gradient
-    if (player.iFrames > 0) {
-        const t = player.iFrames / 30;
+    // Only actual damage flashes red. Respawn, dodge and shield invulnerability
+    // also grant iFrames and must not falsely signal that the player was hit.
+    if (player.hurtTimer > 0) {
+        const t = player.hurtTimer / 36;
         const alpha = Math.min(0.55, t * 0.55);
         ctx.globalAlpha = alpha;
         ctx.fillStyle = drawHUD._vignetteGrad;
@@ -68,16 +69,17 @@ export function drawHUD(ctx, state) {
         }
     }
 
-    // Top bar background — extended slightly down to cover the timer
+    // Two fixed rows: health / weapon / boost / score above, resources /
+    // combo / clock below. Keep the lower-left free for the mode badge.
     ctx.fillStyle = 'rgba(8, 4, 14, 0.85)';
     ctx.fillRect(0, 0, GAME.W, 16);
-    // Extended timer backplate on the right (no full strip, just a corner box)
+    // Resource backplate avoids text floating over busy stage artwork.
     ctx.fillStyle = 'rgba(8, 4, 14, 0.75)';
-    ctx.fillRect(GAME.W - 64, 16, 64, 12);
+    ctx.fillRect(92, 16, GAME.W - 92, 13);
     ctx.fillStyle = '#3a2a4a';
     ctx.fillRect(0, 15, GAME.W, 1);
-    ctx.fillRect(GAME.W - 64, 27, 64, 1);
-    ctx.fillRect(GAME.W - 65, 16, 1, 12);
+    ctx.fillRect(92, 28, GAME.W - 92, 1);
+    ctx.fillRect(91, 16, 1, 13);
 
     // Lives icon — tiny Clippy paperclip silhouette. Flashes red when on
     // the final life (lives===0 = last respawn ahead).
@@ -126,12 +128,12 @@ export function drawHUD(ctx, state) {
     // in the gutter at x=22..26.
     const barX = 30, barY = 5, barW = 58, barH = 7;
     ctx.fillStyle = '#1a1428'; ctx.fillRect(barX, barY, barW, barH);
-    const pct = Math.max(0, player.hp / player.maxHp);
+    const pct = Math.max(0, Math.min(1, player.hp / Math.max(1, player.maxHp)));
     const fillW = Math.floor(barW * pct);
     let fillColor = pct > 0.6 ? '#50ff70' : pct > 0.3 ? '#ffe070' : '#ff5050';
     // Low-HP pulse — alternate between red and bright white when ≤ 1
     if (player.hp <= 1) {
-        const pulse = Math.sin((player._hudTick = (player._hudTick || 0) + 1) * 0.25) > 0;
+        const pulse = Math.sin(performance.now() * 0.015) > 0;
         fillColor = pulse ? '#ff5050' : '#fff';
     }
     ctx.fillStyle = fillColor;
@@ -185,11 +187,11 @@ export function drawHUD(ctx, state) {
         if (inCD) {
             // Cooldown: bar fills from left → right as cooldown ticks down
             const cdMax = 300;
-            const recovered = 1 - (player.shieldCooldown / cdMax);
+            const recovered = Math.max(0, Math.min(1, 1 - (player.shieldCooldown / cdMax)));
             ctx.fillStyle = '#405068';
             ctx.fillRect(sx, sy, Math.floor(sw * recovered), sh);
         } else {
-            const sPct = Math.min(1, player.shieldCharge / 3);
+            const sPct = Math.max(0, Math.min(1, (player.shieldCharge || 0) / 3));
             const sFill = Math.floor(sw * sPct);
             const sColor = isActive ? '#a0ffff' : '#60c0ff';
             ctx.fillStyle = sColor;
@@ -204,14 +206,14 @@ export function drawHUD(ctx, state) {
     }
 
     // Weapon: small color-coded glyph + abbreviated name
-    const w = WEAPON[player.weapon];
+    const w = WEAPON[player.weapon] || WEAPON.MG;
     // R254: HOMING internal id remains for save compat, but the user-facing
     // label is ROCKET to match its R248 redesign (orange-red RPG with
     // explosive impact, not a magical pink homing bolt).
     const WEAPON_LABELS = {
         MG: 'MACHINE', SPREAD: 'SPREAD', LASER: 'LASER',
         FLAME: 'FLAME',   HOMING: 'ROCKET', THUNDER: 'THUNDER',
-        SHOTGUN: 'SHOTGUN', CHAINSAW: 'CHAINSAW',
+        SHOTGUN: 'SHOTGUN', CHAINSAW: 'CHAINSAW', BANANA: 'BANANA',
     };
     // Weapon icon glyph: 7x7 colored bullet shape based on weapon.
     // On pickup, flash a bright ring behind the glyph for ~30 frames.
@@ -300,7 +302,7 @@ export function drawHUD(ctx, state) {
         const hw = 20, hh = 2;
         ctx.fillStyle = '#1a0810';
         ctx.fillRect(hx, hy, hw, hh);
-        const fillW = Math.max(0, Math.floor(hw * heat / 100));
+        const fillW = Math.max(0, Math.min(hw, Math.floor(hw * heat / 100)));
         let hColor;
         if (venting) {
             const flash = (performance.now() % 200) < 100;
@@ -312,12 +314,12 @@ export function drawHUD(ctx, state) {
         ctx.fillRect(hx, hy, fillW, hh);
     }
 
-    // Grenade inventory slot — top-right, beside the lives icon. Always
+    // Grenade inventory slot — resource row, below the weapon. Always
     // visible so the player learns where to look for it; dimmed when
     // count is 0 (Milos playtest feedback: needs to be a persistent slot
     // so it reads as "this is where grenades live", not appear/vanish).
     {
-        const gx = GAME.W - 36, gy = 5;
+        const gx = 96, gy = 19;
         const grenCount = player.grenades || 0;
         const hasGren = grenCount > 0;
         // Pickup flash — green halo behind the pellet, decays over 30f
@@ -343,12 +345,12 @@ export function drawHUD(ctx, state) {
                  hasGren ? '#80ff40' : '#404848', 1);
     }
 
-    // R223: CLIPPY TAG counter — below the grenade slot. Persists
+    // R223: CLIPPY TAG counter — next to the grenade slot. Persists
     // across stages so the run-total stays visible. 24 max (3 × 8
     // main stages) drives the FULL SET achievement. Drawn even when
     // 0 so the player learns the slot exists; dim when empty.
     {
-        const tx = GAME.W - 36, ty = 14;
+        const tx = 132, ty = 19;
         const count = player.tagsFound || 0;
         const has = count > 0;
         // Tiny paperclip glyph (5×7)
@@ -363,6 +365,17 @@ export function drawHUD(ctx, state) {
         }
         drawText(ctx, 'x' + count, tx + 6, ty,
                  has ? '#e0e0e8' : '#404848', 1);
+    }
+
+    // A collected exit key remains visible after its world-space fanfare.
+    if (player.hasExitKey) {
+        ctx.fillStyle = '#ffd040';
+        ctx.fillRect(200, 19, 4, 4);
+        ctx.fillRect(203, 21, 5, 1);
+        ctx.fillRect(206, 22, 1, 2);
+        ctx.fillRect(208, 21, 1, 2);
+        ctx.fillStyle = '#0a0612';
+        ctx.fillRect(201, 20, 2, 2);
     }
 
     // Weapon inventory dots — small color-keyed pips to the right of the
@@ -391,12 +404,15 @@ export function drawHUD(ctx, state) {
     // Telegraphs the "how long do I have to land the next hit" window so
     // players can keep streaks alive intentionally.
     if (player.combo >= 3) {
-        const x = 150;
+        const x = 168;
         // Tier color matches combo milestones
         const cColor = player.combo >= 20 ? '#ff60ff'
                      : player.combo >= 10 ? '#ff8050'
                      : player.combo >= 5  ? '#ffe070' : '#fff';
-        drawText(ctx, player.combo + 'x', x, 5, cColor, 1);
+        // Cap the display width; long endless streaks must not eat the key
+        // or clock slots. The real combo and score multiplier stay intact.
+        const comboLabel = player.combo > 99 ? '99+' : player.combo + 'x';
+        drawText(ctx, comboLabel, x, 18, cColor, 1);
         // Decay bar — comboTimer maxes at 90 frames (1.5s) per hit. Bar
         // shrinks left-to-right as the timer drains; flashes red under 20%.
         const cMax = 90;
@@ -404,10 +420,10 @@ export function drawHUD(ctx, state) {
         const barW = 18;
         const fillW = Math.max(0, Math.floor(barW * cT));
         ctx.fillStyle = '#1a0810';
-        ctx.fillRect(x, 12, barW, 2);
+        ctx.fillRect(x, 26, barW, 1);
         const lowFlash = cT < 0.2 && (performance.now() % 200 < 100);
         ctx.fillStyle = lowFlash ? '#ff5050' : cColor;
-        ctx.fillRect(x, 12, fillW, 2);
+        ctx.fillRect(x, 26, fillW, 1);
     }
 
     // R606: Overcharge meter. While filling, a gold bar charges left-to-right;
@@ -437,11 +453,15 @@ export function drawHUD(ctx, state) {
     // Score — flashes briefly when score increases. Static counters feel
     // dead; the flash makes kills feel rewarding even when the popup is
     // off-screen or buried in particle noise.
-    if (drawHUD._lastScore == null) drawHUD._lastScore = score;
+    if (drawHUD._lastScore == null || drawHUD._scorePlayer !== player || score < drawHUD._lastScore) {
+        drawHUD._lastScore = score;
+        drawHUD._scoreFlash = 0;
+    }
     if (score > drawHUD._lastScore) {
         drawHUD._scoreFlash = 12;
-        drawHUD._lastScore = score;
     }
+    drawHUD._lastScore = score;
+    drawHUD._scorePlayer = player;
     const scoreFlash = drawHUD._scoreFlash || 0;
     if (scoreFlash > 0) drawHUD._scoreFlash = scoreFlash - 1;
     const scoreColor = scoreFlash > 6 ? '#fff' : '#ffe070';
@@ -466,7 +486,9 @@ export function drawHUD(ctx, state) {
     if (faceKey) {
         const faceImg = sprites.images?.get(faceKey);
         if (faceImg?.complete && faceImg.naturalWidth > 0) {
-            const fx = GAME.W - 28 - 4, fy = 24;
+            // Timer and special-mode pace readouts own the top-right.
+            const fx = GAME.W - 28 - 4;
+            const fy = endless ? (duoHud ? 82 : 58) : (duoHud || bossRush || timeTrial ? 48 : 30);
             ctx.save();
             ctx.imageSmoothingEnabled = false;
             // Damage shake when iframes high
@@ -478,7 +500,7 @@ export function drawHUD(ctx, state) {
 
     // Controller icon (small) when gamepad connected
     if (input.gamepadIndex != null) {
-        const ix = GAME.W - 42, iy = 18;
+        const ix = 212, iy = 20;
         ctx.fillStyle = '#50ff70';
         ctx.fillRect(ix, iy, 8, 4);
         ctx.fillRect(ix - 2, iy + 1, 2, 2);

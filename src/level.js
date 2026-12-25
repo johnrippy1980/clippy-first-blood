@@ -1026,8 +1026,12 @@ function makeStage6() {
     platT(g, 4, 48, 6);
     spikeRow(g, h - 3, 52, 5);                   // wider pit
     platT(g, 4, 58, 6);
-    ladderT(g, 5, 56, 8);
     for (let i = 0; i < 4; i++) setT(g, 4, 54 + i, B);   // crumble between
+    // The mandatory key route needs an open ladder top and a safe foot.
+    // The old bridge capped the ladder with a solid crumble tile, while
+    // its lowest rung stopped above spikes. Keep the key on the catwalk.
+    ladderT(g, 3, 56, 11);
+    setT(g, 4, 57, P);   // headroom beside the ladder's narrow opening
 
     // Section G (x 66–84): REACTOR HAZARD — narrow corridor with vertical
     // spike pillars (drop tiles from ceiling) and a low-route safe lane.

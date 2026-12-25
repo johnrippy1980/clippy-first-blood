@@ -14,6 +14,8 @@ import { sprites } from './sprites.js';
 import { drawText, drawTextOutlined } from './pixelfont.js';
 import { achievements } from './achievements.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
+import { doomProjectileAlive, drawDoomProjectile } from './r724-doom-projectiles.js';
+import { DoomDefeats, DoomHitMasks, drawDoomDefeat } from './r725-doom-defeats.js';
 
 const W = GAME.W;
 const H = GAME.H;
@@ -27,6 +29,10 @@ const FOV = Math.PI / 3;            // 60° — matches Doom 1
 const MOVE_SPEED = 0.06;            // tiles per frame
 const STRAFE_SPEED = 0.05;
 const TURN_SPEED = 0.045;           // radians per frame
+// R723: art follows the shot, not its warning. This visual clock never
+// gates combat: six firing frames followed by six resting-body frames.
+const BOSS_FIRE_ART_FRAMES = 6;
+const BOSS_RECOVERY_ART_FRAMES = 6;
 
 // Wall palette per tile id — flat colors for phase 1 so we can verify the
 // raycaster math before sinking painted textures into it. ids 1+ are solid.
@@ -156,9 +162,19 @@ export class DoomEngine {
         this.keys = new Set();
         this.entities = [];
         this.bullets = [];
+        this.defeats = new DoomDefeats();
+        this.hitMasks = new DoomHitMasks(sprites.images);
         // Spawn entities from stage data (clones, keys, pickups, boss).
         const spawns = stageData.doomEntities || [];
-        for (const s of spawns) this.entities.push(Object.assign({ alive: true }, s));
+        for (const s of spawns) {
+            const entity = Object.assign({ alive: true }, s);
+            if (entity.kind === 'boss') {
+                entity._attackArtT = 0;
+                entity._charging = false;
+                entity._chargeT = 0;
+            }
+            this.entities.push(entity);
+        }
         this.bossKind = stageData.doomBoss || null;
         this._levelCleared = false;
         this._exitT = 0;
@@ -166,6 +182,12 @@ export class DoomEngine {
         // action is reused as "USE" since Doom-2 binds Use to space; here
         // space = jump in the global keymap.
         this._useEdge = false;
+        // A fresh engine must be ready to accept its first weapon swap.
+        // The strict zero guard in _pollWeaponSwitch rejects undefined.
+        this._weaponSwapT = 0;
+        this._weaponSwapTarget = null;
+        this._pendingSwitch = null;
+
 
         // R423b: click-to-lock-mouse. Listener installed once; the engine
         // owns the canvas listener so other scenes aren't affected (the
@@ -206,6 +228,7 @@ export class DoomEngine {
             if (this._slowMoSkip) return;
         }
         this.t++;
+        this.hitMasks.prepare(sprites.images);
         // R530: tick deferred floaters (replaces setTimeout from R437)
         if (this._deferredFloats && this._deferredFloats.length) {
             for (let i = this._deferredFloats.length - 1; i >= 0; i--) {
@@ -297,19 +320,23 @@ export class DoomEngine {
         // R453: gamepad right-stick X for yaw
         const padTurn = input.getGamepadTurn?.() || 0;
         if (Math.abs(padTurn) > 0.1) p.angle += padTurn * 0.04 * rageMul;
+        // The touch d-pad has no separate look stick. Left/right turns the
+        // view there; keyboard and controller movement retain their strafe.
+        const touchTurn = input.activeDevice === 'touch';
+        if (touchTurn && Math.abs(ax.x) > 0.1) p.angle += ax.x * 0.04 * rageMul;
         // Forward/back (along view vector)
         if (Math.abs(ax.y) > 0.1) {
             const sp = MOVE_SPEED * rageMul * (ax.y < 0 ? 1 : -0.7);
             this._moveBy(Math.cos(p.angle) * sp, Math.sin(p.angle) * sp);
         }
         // Strafe (perpendicular to view vector)
-        if (Math.abs(ax.x) > 0.1) {
+        if (!touchTurn && Math.abs(ax.x) > 0.1) {
             const sp = STRAFE_SPEED * rageMul * (ax.x > 0 ? 1 : -1);
             // Right perpendicular = (cos(a+90°), sin(a+90°)) = (-sin a, cos a)
             this._moveBy(-Math.sin(p.angle) * sp, Math.cos(p.angle) * sp);
         }
-        // Weapon switching: 1/2/3/4 keys mapped via raw event listener
-        // (input.js doesn't have these in KEYMAP). Check window event flags.
+        // Shared cycle action supports keyboard remaps, touch and controller;
+        // number keys remain direct weapon-slot shortcuts.
         this._pollWeaponSwitch();
         // Fire on shoot held (cooldown gated)
         const w = this._activeWeapon();
@@ -441,6 +468,7 @@ export class DoomEngine {
 
     _tickEntities() {
         const p = this.player;
+        this.defeats.update(this.t);
         for (const e of this.entities) {
             if (!e.alive) continue;
             if (e.kind === 'floater') {
@@ -472,7 +500,10 @@ export class DoomEngine {
             // Pickup: collide with player within 0.6 tiles
             if (e.kind === 'key' || e.kind === 'ammo' || e.kind === 'health' || e.kind === 'weapon') {
                 const d = Math.hypot(e.x - p.x, e.y - p.y);
-                if (d < 0.6) {
+                // Keep scarce health available until it can heal, matching
+                // platformer pickups. A terminal death must not collect a
+                // nearby pack and revive while Game Over is already queued.
+                if (d < 0.6 && p.hp > 0 && (e.kind !== 'health' || p.hp < p.maxHp)) {
                     this._applyPickup(e);
                     e.alive = false;
                 }
@@ -559,6 +590,7 @@ export class DoomEngine {
     _tickEnemy(e) {
         const p = this.player;
         const isBoss = e.kind === 'boss';
+        if (isBoss && e._attackArtT > 0) e._attackArtT--;
         // R439: boss HP scaled per kind. UZIS = 40, WHEELCHAIR = 70 (tougher).
         // R690: campaign difficulty folds in — same Math.ceil formula as the
         // platformer's spawn path, bosses at the half-strength rate.
@@ -598,6 +630,7 @@ export class DoomEngine {
         const phase2 = isBoss && (e.hp / e.maxHp < 0.5);
         if (phase2 && !e._phase2Announced) {
             e._phase2Announced = true;
+            e._attackArtT = 0;
             this._floatText('!!!', e.x, e.y);
             audio.sfx?.('bossChargeTell');
             // Big visual shake
@@ -622,6 +655,7 @@ export class DoomEngine {
                 // Begin charge-up — set _charging flag + chargeT
                 e._charging = true;
                 e._chargeT = 20;
+                e._attackArtT = 0;
                 audio.sfx?.('bossChargeTell');
             } else if (!isBoss) {
                 // Clones: no charge, fire immediately
@@ -637,6 +671,7 @@ export class DoomEngine {
             if (e._chargeT <= 0) {
                 e._charging = false;
                 this._enemyAttack(e, dx, dy, dist, phase2);
+                e._attackArtT = BOSS_FIRE_ART_FRAMES + BOSS_RECOVERY_ART_FRAMES;
                 e.hitFlash = 0;
                 e.fireCD = phase2 ? 22 : 36;
             }
@@ -953,12 +988,16 @@ export class DoomEngine {
         }
     }
 
-    // R432: enemy death — gore burst + score + death-puddle entity. The
-    // entity becomes a slime-puddle "corpse" that lingers for 240f then
-    // expires (mostly visual flavor; doesn't block movement).
+    // Enemy death preserves the original scoring/loot path. R725 stores the
+    // inert collapse separately, with the existing 240/600 simulation lifetime.
     _killEnemy(e) {
         e.alive = false;
         const isBoss = (e.kind === 'boss');
+        if (isBoss) {
+            e._attackArtT = 0;
+            e._charging = false;
+            e._chargeT = 0;
+        }
         audio.sfx?.('explode');
         audio.sfx?.('hurt');     // double SFX for screamy death
         // R441: kill combo — chained kills within 4s bump multiplier
@@ -992,9 +1031,9 @@ export class DoomEngine {
     }
 
     _continueKill(e, isBoss) {
-        // Slime-puddle corpse entity (kind='puddle') — drawn as flat green
-        // billboard via _drawSprite vector fallback. Sits where the enemy fell.
-        this.entities.push({
+        // Known native families use bounded painted collapse records. Unknown
+        // future families retain the established inert fallback.
+        if (!this.defeats.spawn(e, this.bossKind, this.t)) this.entities.push({
             alive: true,
             kind: 'puddle',
             x: e.x, y: e.y,
@@ -1102,6 +1141,20 @@ export class DoomEngine {
         // the current weapon down off-screen; mid-swap we flip weaponIdx;
         // frames 6-12 slide the new weapon up into view.
         if (this._weaponSwapT > 0) this._weaponSwapT--;
+        if (input.isPressed('cycle') && this._weaponSwapT === 0) {
+            const keys = ['mg', 'shotgun', 'chainsaw', 'bfg'];
+            // Always provide a way back to the infinite-ammo MG. Empty and
+            // uncollected slots are skipped; number keys still select any
+            // owned slot directly, including an empty gun waiting for ammo.
+            for (let step = 1; step < keys.length; step++) {
+                const next = (this.player.weaponIdx + step) % keys.length;
+                const weapon = this.player.weapons[keys[next]];
+                if (weapon.owned && weapon.ammo > 0) {
+                    this._pendingSwitch = next;
+                    break;
+                }
+            }
+        }
         if (this._pendingSwitch != null) {
             const keys = ['mg', 'shotgun', 'chainsaw', 'bfg'];
             const w = this.player.weapons[keys[this._pendingSwitch]];
@@ -1509,7 +1562,9 @@ export class DoomEngine {
             if (e.kind === 'floater') continue;
             drawable.push(e);
         }
+        for (const corpse of this.defeats.records) if (corpse.alive) drawable.push(corpse);
         for (const b of this.bullets) {
+            if (!doomProjectileAlive(b)) continue;
             drawable.push({ x: b.x, y: b.y, kind: 'bullet', _bullet: b });
         }
         // Sort back-to-front for painter's algorithm
@@ -1541,21 +1596,19 @@ export class DoomEngine {
         const halfFov = FOV / 2;
         const camPlane = Math.tan(halfFov);
         const screenX = (W / 2) * (1 + (ty / tx) / camPlane);
+        if (e.kind === 'bullet') {
+            drawDoomProjectile(ctx, { bullet: e._bullet, depth: tx, screenX, time: this.t,
+                zbuffer: this.zbuffer, images: sprites.images, viewWidth: W, viewHeight: VIEW_H,
+                reducedMotion: options.get('reducedMotion') });
+            return;
+        }
         // R567e: was VIEW_H * 4 (sprite could fill 4× the viewport height
         // when player stood within 0.25 tiles of a pickup — Floor 11 spawn
         // ends the intro spin facing a health pack 1 tile away, the green
         // plus filled the entire screen). Clamp to 1.4× viewport so a
         // close sprite is still chunky but stays in-frame.
         const spriteH = Math.min(VIEW_H * 1.4, VIEW_H / tx);
-        // R445: bullet sprites get distinct sizes by type
-        let bulletScale = 1;
-        if (e.kind === 'bullet') {
-            const b = e._bullet;
-            if (b?.isBFG) bulletScale = 1.2;          // BFG = big green ball
-            else if (b?.fromEnemy) bulletScale = 0.4;  // enemy = small red
-            else bulletScale = 0.35;                    // player = small tracer
-        }
-        const spriteW = spriteH * (e.kind === 'bullet' ? bulletScale : 1);
+        const spriteW = spriteH;
         const drawY = (VIEW_H - spriteH) / 2;
         const drawX = screenX - spriteW / 2;
         // Per-column z-buffer occlusion
@@ -1564,42 +1617,7 @@ export class DoomEngine {
         // Distance fade
         const fade = Math.max(0.3, 1 - tx / 10);
         let baseColor, accentColor;
-        if (e.kind === 'bullet') {
-            // R445: painted bullet — colored circle with additive glow halo.
-            // Skip the vector-stripe fallback for bullets; render directly.
-            const b = e._bullet;
-            const core = b?.isBFG ? '#a0ff80' : b?.fromEnemy ? '#ff4040' : '#ffe070';
-            const halo = b?.isBFG ? '#208030' : b?.fromEnemy ? '#a00010' : '#a06010';
-            const cx = screenX | 0;
-            const cy = (drawY + spriteH / 2) | 0;
-            const r = Math.max(1, spriteW / 2) | 0;
-            ctx.save();
-            // Halo (additive, larger)
-            if (this.zbuffer[cx] >= tx) {
-                ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = 0.5 * fade;
-                ctx.fillStyle = halo;
-                ctx.beginPath();
-                ctx.arc(cx, cy, r * 2, 0, Math.PI * 2);
-                ctx.fill();
-                // Core
-                ctx.globalCompositeOperation = 'source-over';
-                ctx.globalAlpha = fade;
-                ctx.fillStyle = core;
-                ctx.beginPath();
-                ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                ctx.fill();
-                // White center pinpoint
-                ctx.fillStyle = '#ffffff';
-                ctx.fillRect(cx, cy, 1, 1);
-            }
-            ctx.restore();
-            return;
-        }
-        if (e.kind === 'bullet') {
-            baseColor = e._bullet?.fromEnemy ? '#ff8060' : '#ffe070';
-            accentColor = '#ffffff';
-        } else if (e.kind === 'clone') {
+        if (e.kind === 'clone') {
             baseColor = e.hitFlash > 0 ? '#ffffff' : '#909098';
             accentColor = e.hitFlash > 0 ? '#ffffff' : '#ff3030';
         } else if (e.kind === 'boss') {
@@ -1649,7 +1667,10 @@ export class DoomEngine {
             if (this.zbuffer[px] >= tx) ctx.fillRect(px, py, 2, 2);
             ctx.restore();
             return;
-        } else if (e.kind === 'puddle') {
+        } else if (e.kind === 'puddle' || e.kind === 'doomDefeat') {
+            if (e.kind === 'doomDefeat' && (!e.alive || this.t - e.bornAt >= e.maxLife)) return;
+            if (e.kind === 'doomDefeat' && drawDoomDefeat(ctx, e, this.t, screenX, tx, spriteH, VIEW_H, W,
+                this.zbuffer, sprites.images, options.get('reducedMotion'))) return;
             // R432: green slime puddle billboard — sinks toward the floor as
             // it ages. Drawn as low-profile streak of green pixels.
             const ageT = e.life / e.maxLife;
@@ -1679,8 +1700,10 @@ export class DoomEngine {
             // boss vibrates instead of bobs (more menacing).
             let bob = 0;
             if (e.kind === 'clone') bob = Math.sin(this.t * 0.18 + (e.x + e.y)) * (spriteH * 0.04);
-            else if (e.kind === 'boss') {
-                if (e._charging) bob = (Math.random() - 0.5) * (spriteH * 0.06);
+            else if (e.kind === 'boss' && !options.get('reducedMotion')) {
+                // Simulation-time vibration stays still while paused and
+                // never consumes the RNG used by the wheelchair's rush.
+                if (e._charging) bob = Math.sin(this.t * 2.4 + e.x * 3 + e.y) * (spriteH * 0.03);
                 else bob = Math.sin(this.t * 0.10 + e.x) * (spriteH * 0.05);
             }
             const adjY = drawY + bob;
@@ -1698,12 +1721,14 @@ export class DoomEngine {
             }
             // Hit-flash overlay
             if (e.hitFlash > 0) {
+                const silhouette = this.hitMasks.get(spriteImg);
                 ctx.save();
                 ctx.globalAlpha = 0.6;
-                ctx.fillStyle = '#ffffff';
-                for (let sx = startX; sx <= endX; sx++) {
+                for (let sx = startX; silhouette && sx <= endX; sx++) {
                     if (this.zbuffer[sx] < tx) continue;
-                    ctx.fillRect(sx, drawY, 1, spriteH);
+                    const u = ((sx - drawX) / spriteW) * iw | 0;
+                    if (u < 0 || u >= iw) continue;
+                    ctx.drawImage(silhouette, u, 0, 1, silhouette.height, sx, adjY, 1, spriteH);
                 }
                 ctx.restore();
             }
@@ -1754,20 +1779,20 @@ export class DoomEngine {
             return sprites.images.get('doom_clone_walk_1') || sprites.images.get('doom_clone');
         }
         if (e.kind === 'boss') {
-            // R464: bosses swap to fire-pose while charging (the new fire
-            // sprite has bigger muzzle flash + ammo belts cascading)
-            const firing = !!e._charging;
+            // R723: muzzle flashes belong to the actual projectile release.
+            // Charge and recovery use the resting body; draw only reads time.
+            const firing = e.alive && !e._charging && e._attackArtT > BOSS_RECOVERY_ART_FRAMES;
             if (this.bossKind === 'SPINDLER_UZIS') {
                 if (firing) {
                     const f = sprites.images.get('doom_boss_spindler_uzis_fire');
-                    if (f?.complete) return f;
+                    if (this._fadeReady(f)) return f;
                 }
                 return sprites.images.get('doom_boss_spindler_uzis');
             }
             if (this.bossKind === 'SPINDLER_WHEELCHAIR') {
                 if (firing) {
                     const f = sprites.images.get('doom_boss_spindler_wheelchair_fire');
-                    if (f?.complete) return f;
+                    if (this._fadeReady(f)) return f;
                 }
                 return sprites.images.get('doom_boss_spindler_wheelchair');
             }

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Clippy: First Blood</title>
     <meta name="description" content="A dark, Contra-style run-and-gun starring Clippy on a revenge tour through Microsoft's history. Free browser game.">
     <meta name="theme-color" content="#0a0612">
@@ -10,10 +10,24 @@
     <link rel="stylesheet" href="src/style.css">
 </head>
 <body>
-    <div id="crt">
-        <canvas id="screen" width="256" height="224"></canvas>
+    <main class="arcade" id="arcade">
+      <header class="cabinet-header">
+        <div class="wordmark"><svg class="clip-mark" aria-hidden="true" viewBox="0 0 24 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17 8v13a6 6 0 0 1-12 0V7a4 4 0 0 1 8 0v13a2 2 0 0 1-4 0V9"/></svg><div><h1>Clippy: First Blood</h1><p>Office Warfare Ltd. <span>Employee of the month. Once.</span></p></div></div>
+        <nav class="toolbar" aria-label="Game controls">
+          <button id="pause-button" type="button" disabled><span aria-hidden="true">Ⅱ</span> <span id="pause-label">Pause</span></button>
+          <button id="sound-button" type="button" aria-pressed="false">Sound on</button>
+          <button id="help-button" type="button">Controls <kbd>?</kbd></button>
+          <button id="fullscreen-button" type="button" aria-pressed="false"><span aria-hidden="true">⛶</span> <span class="fullscreen-label">Fullscreen</span></button>
+        </nav>
+      </header>
+      <div class="cabinet-body">
+       <section class="game-column" aria-label="Play Clippy: First Blood">
+        <div class="screen-bezel">
+         <div id="crt">
+        <canvas id="screen" width="256" height="224" tabindex="0" aria-label="Clippy: First Blood game. Press Enter to open the menu. Arrow keys move, Z jumps, X fires. Escape pauses." aria-describedby="hint"></canvas>
         <div id="scanlines"></div>
         <div id="vignette"></div>
+         </div>
         <div id="touch-overlay" aria-hidden="true">
             <div class="dpad">
                 <div class="dpad-btn dpad-up"    data-act="up">▲</div>
@@ -22,15 +36,56 @@
                 <div class="dpad-btn dpad-down"  data-act="down">▼</div>
             </div>
             <div class="actions">
-                <div class="act-btn act-jump"    data-act="jump">A</div>
-                <div class="act-btn act-shoot"   data-act="shoot">B</div>
-                <div class="act-btn act-special" data-act="special">C</div>
-                <div class="act-btn act-grenade" data-act="grenade">V</div>
+                <div class="act-btn act-jump"    data-act="jump">Jump</div>
+                <div class="act-btn act-shoot"   data-act="shoot">Fire</div>
+                <div class="act-btn act-special" data-act="special">Dash</div>
+                <div class="act-btn act-grenade" data-act="grenade">Bomb</div>
             </div>
             <div class="act-btn act-pause" data-act="pause">≡</div>
+            <div class="act-btn act-shield" data-act="shield">Shield</div>
+            <div class="act-btn act-cycle" data-act="cycle">Swap</div>
+            <button type="button" id="touch-tag" class="act-btn act-tag" data-act="tag" aria-label="Tag partner" aria-disabled="true" tabindex="-1" hidden><span>Tag</span><small>READY</small></button>
         </div>
-    </div>
-    <div id="hint">Z jump · X shoot · ↓+X charge · C special · V grenade · arrows move · ↑ hide · ↓+Z slide · P pause · M mute</div>
+        </div>
+        <div class="screen-status"><span><i id="status-light" aria-hidden="true"></i><span id="scene-label" role="status">Loading the arsenal…</span></span><span id="release-label"></span></div>
+        <p id="hint"><kbd>Enter</kbd> Start <span>·</span> <kbd>↑ ↓</kbd> Choose <span>·</span> Click or tap a menu item</p>
+        <nav id="menu-nav" aria-label="Touch menu navigation">
+          <button type="button" data-menu-input="left" aria-label="Previous column">←</button>
+          <button type="button" data-menu-input="up" aria-label="Previous item">↑</button>
+          <button type="button" data-menu-input="down" aria-label="Next item">↓</button>
+          <button type="button" data-menu-input="right" aria-label="Next column">→</button>
+          <button type="button" data-menu-input="shoot">Select</button>
+          <button type="button" data-menu-input="pause">Back</button>
+        </nav>
+       </section>
+       <aside class="field-guide" aria-label="Quick controls">
+         <div class="guide-intro"><span class="file-label">Personnel file / C-001</span><h2>Out of office.<br>Out for blood.</h2><p>They deleted his job.<br>He kept the attachments.</p></div>
+         <div class="guide-controls"><h3>Your desk essentials</h3><dl>
+           <div><dt>Move / aim</dt><dd><kbd data-key="left">←</kbd><kbd data-key="up">↑</kbd><kbd data-key="down">↓</kbd><kbd data-key="right">→</kbd></dd></div>
+           <div><dt>Jump</dt><dd><kbd data-key="jump">Z</kbd></dd></div>
+           <div><dt>Hold to fire</dt><dd><kbd data-key="shoot">X</kbd></dd></div>
+           <div><dt>Special / dash</dt><dd><kbd data-key="special">C</kbd></dd></div>
+           <div><dt>Grenade</dt><dd><kbd data-key="grenade">V</kbd></dd></div>
+           <div><dt>Hold shield</dt><dd><kbd data-key="shield">B</kbd></dd></div>
+           <div><dt>Swap weapon</dt><dd><kbd data-key="cycle">Q</kbd></dd></div>
+         </dl></div>
+         <div class="guide-tip"><span aria-hidden="true">↳</span><p id="context-tip">New hire? Try Training in the main menu to get your bearings.</p></div>
+         <div class="bonzi-clue"><h3 id="bonzi-clue-title">Can you find Bonzi?</h3><p id="bonzi-clue-text">A secret playable partner is out there. Finish Clippy’s story, then check Find Bonzi in the main menu.</p></div>
+         <div class="guide-footer"><span id="device-label">Keyboard + mouse ready</span><small id="progress-note">Progress saves on this device.</small></div>
+       </aside>
+      </div>
+      <footer class="cabinet-footer"><span>No meetings. No mercy.</span><span id="session-note">Free play. No quarters required.</span></footer>
+    </main>
+    <dialog id="controls-dialog" aria-labelledby="controls-title">
+      <div class="dialog-heading"><div><span class="file-label">Employee orientation</span><h2 id="controls-title">Read before retaliating.</h2></div><button id="close-help" type="button" aria-label="Close controls">×</button></div>
+      <div class="manual-grid">
+        <section><h3>The basics</h3><p><kbd data-key="left">←</kbd> <kbd data-key="right">→</kbd> Move. <kbd data-key="up">↑</kbd> <kbd data-key="down">↓</kbd> Aim vertically.</p><p><kbd data-key="jump">Z</kbd> Jump. Release early for a shorter hop.</p><p><kbd data-key="shoot">X</kbd> Hold to fire. Mouse aims; click fires.</p><p><kbd data-key="special">C</kbd> Special move. <kbd data-key="grenade">V</kbd> Throw a grenade.</p><p><kbd data-key="shield">B</kbd> Hold your shield. Let it recharge between hits.</p><p><kbd data-key="cycle">Q</kbd> Cycle collected weapons.</p></section>
+        <section><h3>A little unfair advantage</h3><p><kbd data-key="down">↓</kbd> + <kbd data-key="jump">Z</kbd> Slide under trouble.</p><p><kbd data-key="down">↓</kbd> + hold <kbd data-key="shoot">X</kbd> Charge the machine gun; release to fire.</p><p><kbd data-key="up">↑</kbd> Hide behind cover. <kbd data-key="aimlock">Shift</kbd> Lock your aim.</p><p>Amber edge arrows warn of incoming fire.</p><p><kbd>Esc</kbd> Pause. <kbd>M</kbd> Toggle sound.</p><p>Use Options to change difficulty, reduce motion, or remap your controls.</p></section>
+      </div>
+      <div class="controller-note"><h3>Controller or touchscreen?</h3><p>Controller defaults: left stick moves, A jumps, X fires, B uses special, Y throws grenades, LB shields, RB locks aim. Right stick aims. Start pauses. Remap in Options → Controls.</p><p>Touch controls appear automatically. Hold Fire and use the arrows to aim. Turn your phone sideways to move the controls beside the action. In CO-OP: TAG, tap Tag to swap Clippy and Bonzi during platform stages. The timer shows when your partner is ready. Tap menu items directly.</p></div>
+      <p id="help-pause-note">Close this guide to return to the game.</p>
+    </dialog>
+    <div id="shell-announcement" class="sr-only" role="status" aria-live="polite"></div>
     <noscript>
         <p style="color:#fff;text-align:center;padding:2rem">This game needs JavaScript. Sorry.</p>
     </noscript>

@@ -155,9 +155,9 @@ export const WEAPON = Object.freeze({
     //     short range + slow fire rate.
     SHOTGUN: { name: 'SHOTGUN', damage: 4.5, fireRate: 18, bulletSpeed: 4.6, color: '#ffaa30', shots: 6, spread: 0.32, life: 18, sound: 'shotgun' },
     // CHAINSAW: melee weapon. No projectile — a tick-based hitbox in front
-    // of Clippy chews any enemy in arc every `tickRate` frames while shoot
-    // is held. range/dmg/arc tuned by _shoot dispatch + chainsaw tick code.
-    CHAINSAW: { name: 'CHAINSAW', damage: 2.5, fireRate: 3,  bulletSpeed: 0, color: '#ff5050', melee: true, range: 38, arcDeg: 110, sound: 'chainsaw' },
+    // of Clippy chews targets at the weapon's fire cadence while shoot
+    // is held. Range is a rounded blade hit area, shared by contact and damage checks.
+    CHAINSAW: { name: 'CHAINSAW', damage: 2.5, fireRate: 3,  bulletSpeed: 0, color: '#ff5050', melee: true, range: 52, radius: 12, sound: 'chainsaw' },
     // R568d (slice 4): Bonzi's banana — sticky purple goo that adheres to
     // walls and enemies, then detonates on a 120-frame timer OR when Bonzi
     // fires a second shot (mass-detonate). Lower DPS than MG but spammable

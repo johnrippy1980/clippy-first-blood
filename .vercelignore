@@ -1,0 +1,23 @@
+# Ship only browser/runtime assets, never local art sources or desktop builds.
+.git/
+.github/
+.claude/
+.vercel/
+node_modules/
+_reference/
+_staging/
+dist/
+build/
+electron/
+tools/
+docs/
+sourceart/
+assets/audio/_originals_pre_r352/
+assets/sprites/_rollback_*/
+.env
+.env.*
+*.md
+*.pyc
+__pycache__/
+.DS_Store
+screenshot.png

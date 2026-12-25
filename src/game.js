@@ -2,9 +2,14 @@
 
 import { GAME, STAGES, WEAPON, AMBIENT, TRACK_MANIFEST } from './constants.js';
 import { RELEASE } from './version.js';
+import { bonziDiscovery } from './bonzi_discovery.js';
+import { BonziSightings } from './bonzi_sightings.js';
+import { WeaponGuidance } from './weapon_guidance.js';
+import { BossPractice, PRACTICE_SCENES } from './boss_practice.js';
+import { actionPrompt, menuPrompt } from './control_prompts.js';
 import { input, input2, isDuoActive, setDuoActive,
          REBINDABLE_ACTIONS, keysForAction, rebindKey, resetKeyBindings,
-         PAD_REBINDABLE_ACTIONS, padButtonsForAction, rebindPadButton, resetPadBindings } from './input.js';
+         PAD_REBINDABLE_ACTIONS, rebindPadButton, resetPadBindings } from './input.js';
 import { audio } from './audio.js';
 import { particles } from './particles.js';
 import { Camera } from './camera.js';
@@ -20,8 +25,10 @@ import { EnemyManager } from './enemies.js';
 import { PickupManager } from './pickups.js';
 import { Parallax } from './parallax.js';
 import { drawHUD } from './hud.js';
+import { incomingThreats, drawIncomingThreats } from './combat_cues.js';
+import { exitKeyMarker, drawExitKeyMarker } from './exit_key_objective.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
-import { sprites, CLIPPY_MANIFEST, ENEMY_MANIFEST, SCENE_MANIFEST, BG_MANIFEST, WEAPON_MANIFEST, PROJECTILE_MANIFEST, BONZI_MANIFEST } from './sprites.js';
+import { sprites, getFrameAnchorX, CLIPPY_MANIFEST, ENEMY_MANIFEST, SCENE_MANIFEST, BG_MANIFEST, WEAPON_MANIFEST, PROJECTILE_MANIFEST, BONZI_MANIFEST } from './sprites.js';
 import { achievements, ACHIEVEMENT_LIST } from './achievements.js';
 import { leaderboard } from './leaderboard.js';
 import { downloadShareCard } from './sharecard.js';
@@ -39,6 +46,7 @@ const SCENE = {
     TITLE: 'title',
     STORY: 'story',
     MAIN_MENU: 'mainMenu',       // R210: panel menu opened from title (Milos playtest #1)
+    BONZI_HINT: 'bonziHint',
     STAGE_INTRO: 'stageIntro',
     READY: 'ready',              // R209: pre-level keymap card with don't-show-again
     PLAY: 'play',
@@ -146,11 +154,8 @@ const KEY_LABELS = {
 };
 function keyLabel(k) { return KEY_LABELS[k] || k.toUpperCase(); }
 
-// R693: menu-facing names for standard-mapping gamepad buttons.
-const PAD_LABELS = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT',
-                    'BK', 'ST', 'LS', 'RS', 'DU', 'DD', 'DL', 'DR'];
-function padLabel(b) { return PAD_LABELS[b] || 'B' + b; }
 const GAME_OVER_OPTIONS = ['CONTINUE', 'QUIT TO TITLE'];
+const promptKey = action => actionPrompt(action, { compact: true });
 
 // R690: DIFFICULTY_ORDER / DIFFICULTY_MULTS / difficultyMults moved to
 // options.js so the doom/fps/beatem sub-engines can apply the same campaign
@@ -430,6 +435,8 @@ export class Game {
 
         this.scene = SCENE.BOOT;
         this.player = null;
+        this.bonziSightings = new BonziSightings();
+        this.weaponGuidance = new WeaponGuidance();
         // R568 (co-op slice 1): tag-team co-op state. `coopMode` flag
         // toggled from the title menu CO-OP option. `players` holds both
         // character state snapshots (slot 0 = CLIPPY, slot 1 = BONZI —
@@ -495,6 +502,11 @@ export class Game {
         this.runId = null;
         this.runCheckpoints = [];
         this._runWarped = false;
+        // Stage Select can launch a campaign stage before START GAME runs.
+        // Keep draft state valid from boot; stage retries retain this stack.
+        this.runRelics = [];
+        this._relicOffer = null;
+        this._relicReturnEndless = false;
         // R421/R422: screen-flash overlay — short colored wash painted just
         // before scanlines so big moments (weapon pickup, grenade pop, boss
         // kill) get a tactile screen-level beat. flashFrames counts down,
@@ -569,6 +581,7 @@ export class Game {
         this.transition = 0;
         this.transitionTarget = null;
         this.pauseAlpha = 0;
+        this.bossPractice = new BossPractice(this);
     }
 
     async preload() {
@@ -591,17 +604,18 @@ export class Game {
     // ============== loop ==============
     tick() {
         this.bootTimer++;
+        if (this.isShellModalOpen?.()) return;
         // R648: push the SHAKE INTENSITY preference into the camera every
         // frame so every engine's camera.shake() request scales by it.
         // Reduced-motion forces it to 0 (no shake at all). This is the one
         // place the previously-dead shakeScale option actually takes effect.
         this.camera.shakeScale = options.get('reducedMotion') ? 0 : options.get('shakeScale');
-        // R698: sync the duo input split every frame. Active ONLY while
-        // actually playing duo — any other scene (pause, menus, game over)
-        // restores P1's full keyboard+pad so menu navigation always works.
+        // Sync the duo input split during gameplay and shared boss intros.
+        // Pause, menus and game over restore P1's full keyboard+pad so
+        // menu navigation always works.
         // On flip, rewire P2's input source so a duo player dropped back to
         // tag/single never reads the split device.
-        const wantDuo = (this.scene === SCENE.PLAY || this.scene === SCENE.BEAT_PLAY ||
+        const wantDuo = (this.scene === SCENE.PLAY || this.scene === SCENE.BOSS_INTRO || this.scene === SCENE.BEAT_PLAY ||
                          this.scene === SCENE.TURRET_PLAY || this.scene === SCENE.FPS_PLAY)
             && this._duoLive();
         if (wantDuo !== isDuoActive()) setDuoActive(wantDuo);
@@ -615,6 +629,10 @@ export class Game {
             case SCENE.BOOT:         this._tickBoot(); break;
             case SCENE.TITLE:        this._tickTitle(); break;
             case SCENE.MAIN_MENU:    this._tickMainMenu(); break;
+            case SCENE.BONZI_HINT:   this._tickBonziHint(); break;
+            case PRACTICE_SCENES.MENU: this.bossPractice.tickMenu(); break;
+            case PRACTICE_SCENES.PLAY: this.bossPractice.tickPlay(); break;
+            case PRACTICE_SCENES.RESULT: this.bossPractice.tickResult(); break;
             case SCENE.STORY:        this._tickStory(); break;
             case SCENE.BONZI_DEFEAT: this._tickBonziDefeat(); break;
             case SCENE.STAGE_INTRO:  this._tickStageIntro(); break;
@@ -670,7 +688,7 @@ export class Game {
         // cinematic scenes (STORY, STAGE_CARD, STAGE_INTRO, STAGE_CLEAR) these
         // SFX leak through as foreground clicks because the music ducks the
         // overall ambience away.
-        if (this.scene === SCENE.PLAY || this.scene === SCENE.PAUSE) {
+        if (!this.bossPractice.active && (this.scene === SCENE.PLAY || this.scene === SCENE.PAUSE)) {
             this.parallax.update(
                 this.player ? this.player.x + this.player.w / 2 : null,
                 this.player ? this.player.y : null
@@ -748,6 +766,8 @@ export class Game {
 
     render() {
         const ctx = this.ctx;
+        this._menuTargets = [];
+        this._menuTargetScene = this.scene;
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, GAME.W, GAME.H);
 
@@ -755,6 +775,10 @@ export class Game {
             case SCENE.BOOT:         this._drawBoot(); break;
             case SCENE.TITLE:        this._drawTitle(); break;
             case SCENE.MAIN_MENU:    this._drawMainMenu(); break;
+            case SCENE.BONZI_HINT:   this._drawBonziHint(); break;
+            case PRACTICE_SCENES.MENU: this.bossPractice.drawMenu(); break;
+            case PRACTICE_SCENES.PLAY: this.bossPractice.drawPlay(); break;
+            case PRACTICE_SCENES.RESULT: this.bossPractice.drawResult(); break;
             case SCENE.STORY:        this._drawStory(); break;
             case SCENE.BONZI_DEFEAT: this._drawBonziDefeat(); break;
             case SCENE.STAGE_INTRO:  this._drawStageIntro(); break;
@@ -765,6 +789,7 @@ export class Game {
             case SCENE.DOOM_PLAY:    if (this._doomEngine) this._doomEngine.draw(); break;
             case SCENE.TURRET_PLAY:  if (this._turretArena) this._turretArena.draw(); break;
             case SCENE.PAUSE: {
+                if (this.bossPractice.active) { this.bossPractice.drawPause(); break; }
                 // R351: pause overlay must paint over whichever play scene we
                 // came from (platformer / FPS / beat-em-up). Falls back to
                 // PLAY for the legacy code path.
@@ -983,7 +1008,7 @@ export class Game {
         } else if (gameCleared && input.isPressed('left')) {
             // R291: Boss Rush Mode shifted 14→16.
             audio.sfx('select');
-            this._startStage(16);
+            this._startStage(24);
         } else if (gameCleared && input.isPressed('right')) {
             // R291: Time Trial shifted 15→17.
             audio.sfx('select');
@@ -1006,7 +1031,7 @@ export class Game {
             ctx.imageSmoothingEnabled = false;
             ctx.drawImage(img, 0, dy, GAME.W, dh);
             // Darken slightly for title readability
-            ctx.fillStyle = 'rgba(0,0,0,0.25)';
+            ctx.fillStyle = 'rgba(0,0,0,0.12)';
             ctx.fillRect(0, 0, GAME.W, GAME.H);
         } else {
             // Procedural fallback
@@ -1085,7 +1110,7 @@ export class Game {
         if (this.scene !== SCENE.MAIN_MENU) {
             ctx.save();
             ctx.globalAlpha = 0.45;
-            drawText(ctx, RELEASE, GAME.W - 4, GAME.H - 4, '#604068', 1, 'right');
+            if (!this.hasExternalControls) drawText(ctx, RELEASE, GAME.W - 4, GAME.H - 12, '#604068', 1, 'right');
             ctx.restore();
         }
         // Edge fade — paint short black gradients at the left + right ends
@@ -1117,10 +1142,10 @@ export class Game {
         // R236: suppress when MAIN_MENU is layered on top — the menu owns
         // the input prompt now, and the blinking text would show through
         // the dim layer behind the panel.
-        if (this.titleBlink % 60 < 40 && this.scene !== SCENE.MAIN_MENU) {
-            const psPulse = 0.7 + Math.sin(tb * 0.18) * 0.3;
+        if (this.scene === SCENE.TITLE) {
+            const psPulse = options.get('reducedMotion') ? 1 : 0.85 + Math.sin(tb * 0.08) * 0.15;
             ctx.globalAlpha = psPulse;
-            drawTextOutlined(ctx, 'PRESS X TO START', GAME.W / 2, GAME.H - 38, '#fff', '#a82020', 1, 'center');
+            drawTextOutlined(ctx, (input.activeDevice === 'touch' ? 'TAP TO START' : promptKey('confirm') + ' TO START'), GAME.W / 2, GAME.H - 38, '#fff', '#a82020', 1, 'center');
             ctx.globalAlpha = 1;
         }
         // R210 — Milos #1: title screen's old directional-hint stack is
@@ -1140,6 +1165,32 @@ export class Game {
     }
 
     // ============== main menu (R210) ==============
+    // Hit regions are registered by the same draw code that places each row.
+    // They carry a scene stamp so a click cannot activate an old screen during a fade.
+    _menuTarget(scene, x, y, w, h, select, action = 'shoot') {
+        if (this.scene === scene) this._menuTargets.push({ x, y, w, h, select, action });
+    }
+
+    _handleMenuPointer({ x, y, activate }) {
+        const menus = new Set(['boot', 'title', 'mainMenu', 'bonziHint', 'story', 'bonziDefeat', 'ready',
+            'stageIntro', 'stageCard', 'stageClear', 'pause', 'options', 'controls', 'achievements',
+            'stats', 'soundtrack', 'gallery', 'leaderboard', 'dailyBrief', 'stageSelect',
+            'relicPick', 'gameOver', 'gameComplete', 'epilogue', 'credits',
+            PRACTICE_SCENES.MENU, PRACTICE_SCENES.RESULT]);
+        if (!menus.has(this.scene)) return false;
+        if (this.transition > 0 || this._rebindAction) return true;
+        if (this._menuTargetScene !== this.scene) return true;
+        const target = this._menuTargets?.find(t => x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h);
+        if (target) {
+            target.select?.();
+            if (activate) input.pressed.add(typeof target.action === 'function' ? target.action(x) : target.action);
+        } else if (activate && ['title', 'story', 'bonziDefeat', 'ready', 'stageIntro', 'stageCard',
+            'stageClear', 'gameComplete', 'epilogue', 'credits'].includes(this.scene)) {
+            input.pressed.add('shoot');
+        }
+        return true;
+    }
+
     // Built as a filtered list — each entry has a `gate` predicate that
     // hides the row when the player hasn't unlocked it yet, so post-game
     // modes don't reveal themselves until they're earned. The selected
@@ -1147,7 +1198,7 @@ export class Game {
     // index is recomputed each tick instead of stored as a master index.
     _mainMenuItems() {
         const cleared = achievements.unlocked.has('clear_game');
-        const stageSelectAvail = this.unlockedStage > 1;
+        const stageSelectAvail = this.unlockedStage > 1 || cleared || this._konamiUnlocked;
         // Master list. Filtered below based on per-row gates.
         // R487: removed 'ONE MORE THING' — that's stage 18 (Jobs), which is
         // a real STAGE not a mode. It belongs in stage-select, not main menu
@@ -1162,6 +1213,8 @@ export class Game {
         // group-less (renders under a thin divider, no header).
         const all = [
             { label: 'START GAME',     action: 'start',        group: 'PLAY' },
+            { label: achievements.stats.bonziDefeated ? 'BONZI: HOW TO PLAY' : 'FIND BONZI',
+              action: 'bonziHint', group: 'PLAY' },
             // R568 co-op slice 1: CO-OP option. Label shows current state.
             // R568h (slice 7): gated by bonziDefeated — beating Bonzi in
             // THE COMPETITION (stage 26) unlocks the toggle. Konami also
@@ -1173,6 +1226,7 @@ export class Game {
               gate: () => !!achievements.stats.bonziDefeated || !!this._konamiUnlocked },
             { label: 'STAGE SELECT',   action: 'stageSelect',  group: 'PLAY',   gate: () => stageSelectAvail },
             { label: 'TRAINING',       action: 'training',     group: 'MODES' },
+            { label: 'BOSS PRACTICE',  action: 'bossPractice', group: 'MODES' },
             { label: 'BOSS RUSH',      action: 'bossRush',     group: 'MODES',  gate: () => cleared },
             { label: 'TIME TRIAL',     action: 'timeTrial',    group: 'MODES',  gate: () => cleared },
             { label: 'ENDLESS',        action: 'endless',      group: 'MODES',  gate: () => cleared },
@@ -1199,6 +1253,7 @@ export class Game {
             const sel = items[this.mainMenuIndex];
             switch (sel.action) {
                 case 'start':
+                    this.bonziSightings.reset();
                     // Mint a fresh leaderboard run: new id, empty checkpoint
                     // trail, not warped. The run clock (totalTime) zeroes when
                     // stage 1 begins.
@@ -1259,6 +1314,9 @@ export class Game {
                     // Don't break out of the menu — let the player see the
                     // updated label and continue to START GAME if they want.
                     return;
+                case 'bonziHint':
+                    this.scene = SCENE.BONZI_HINT;
+                    break;
                 case 'stageSelect':
                     this.stageSelectIndex = 0;
                     this.scene = SCENE.STAGE_SELECT;
@@ -1266,6 +1324,7 @@ export class Game {
                 // R291: stage-id shifts — training 13→15, bossRush 14→16,
                 // timeTrial 15→17, secret (Reality Distortion) 16→18.
                 case 'training':     this._startStage(15); break;
+                case 'bossPractice': this.bossPractice.open(); break;
                 // R426: BOSS RUSH MODE moved from stage 16 (now FLOOR 11 Doom)
                 // to slot 24. Title-screen MAIN_MENU is the only entry point;
                 // no stage-select tile (campaign-only mode).
@@ -1341,18 +1400,27 @@ export class Game {
         const items = this._mainMenuItems();
         const rowH = 10;
         const headerH = 8;   // R650: per-group section-header band height
+        // Keep all unlocked modes reachable without drawing past the footer.
+        const visibleCount = 11;
+        this.mainMenuIndex = Math.max(0, Math.min(items.length - 1, this.mainMenuIndex || 0));
+        let scroll = this._mainMenuScroll || 0;
+        if (this.mainMenuIndex < scroll) scroll = this.mainMenuIndex;
+        if (this.mainMenuIndex >= scroll + visibleCount) scroll = this.mainMenuIndex - visibleCount + 1;
+        scroll = Math.max(0, Math.min(scroll, Math.max(0, items.length - visibleCount)));
+        this._mainMenuScroll = scroll;
+        const visibleItems = items.slice(scroll, scroll + visibleCount);
         // Count distinct section headers in the current (filtered) list so the
         // panel grows to fit them. A group contributes one header the first
         // time it appears; group-less rows (BACK) add none.
         let headerCount = 0, seenG = null;
-        for (const it of items) {
+        for (const it of visibleItems) {
             if (it.group && it.group !== seenG) { headerCount++; seenG = it.group; }
         }
         // R650: panel auto-sizes to rows + headers. Anchored to the bottom, so a
         // taller panel just extends up over the (already dimmed) title art.
-        const panelH = Math.min(GAME.H - 24, 22 + items.length * rowH + headerCount * headerH + 12);
+        const panelH = Math.min(GAME.H - 24, 22 + visibleItems.length * rowH + headerCount * headerH + 12);
         const panelY = GAME.H - panelH - 12;
-        const panelX = 56, panelW = GAME.W - 112;
+        const panelX = 42, panelW = GAME.W - 84;
         ctx.fillStyle = '#0a0612';
         ctx.fillRect(panelX, panelY, panelW, panelH);
         ctx.fillStyle = '#604030';
@@ -1374,7 +1442,7 @@ export class Game {
         // headers consume extra vertical space between groups.
         let y = panelY + 16;
         let lastGroup = null;
-        for (let i = 0; i < items.length; i++) {
+        for (let i = scroll; i < scroll + visibleItems.length; i++) {
             const item = items[i];
             if (item.group && item.group !== lastGroup) {
                 // Section header: a left-aligned tinted caption with a faint
@@ -1387,6 +1455,8 @@ export class Game {
                 y += headerH;
             }
             const isSel = i === this.mainMenuIndex;
+            this._menuTarget(SCENE.MAIN_MENU, panelX + 6, y - 2, panelW - 12, rowH,
+                () => { this.mainMenuIndex = i; });
             if (isSel) {
                 const phase = Math.sin((this._mainMenuPulse = (this._mainMenuPulse || 0) + 1) * 0.18) * 0.5 + 0.5;
                 ctx.fillStyle = `rgb(${160 + Math.floor(phase * 40)},${16},${32})`;
@@ -1411,7 +1481,54 @@ export class Game {
             y += rowH;
         }
 
-        drawText(ctx, 'UP/DOWN  X CONFIRM  P BACK', GAME.W / 2, panelY + panelH - 7, '#604068', 1, 'center');
+        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 7, '#a390aa', 1, 'center');
+        if (scroll > 0) drawText(ctx, '^', panelX + panelW - 10, panelY + 5, '#ffe070', 1);
+        if (scroll + visibleItems.length < items.length) drawText(ctx, 'V', panelX + panelW - 10, panelY + panelH - 16, '#ffe070', 1);
+    }
+
+    _bonziDiscovery() {
+        return bonziDiscovery({ cleared: achievements.unlocked.has('clear_game'),
+            recruited: achievements.stats.bonziDefeated, seen: achievements.stats.bonziSightings > 0,
+            tagLabel: actionPrompt('tag', { compact: true }), touch: input.activeDevice === 'touch' });
+    }
+
+    _tickBonziHint() {
+        if (input.isPressed('pause')) {
+            this.scene = SCENE.MAIN_MENU;
+            audio.sfx('select');
+            return;
+        }
+        if (!['shoot', 'jump', 'start'].some(a => input.isPressed(a))) return;
+        audio.sfx('menu');
+        if (this._bonziDiscovery().phase === 'available') {
+            this.stageSelectIndex = this._stageSelectList().indexOf(26);
+            this.stageSelectScroll = Math.max(0, Math.floor(this.stageSelectIndex / 4) - 2);
+            this.scene = SCENE.STAGE_SELECT;
+        } else this.scene = SCENE.MAIN_MENU;
+    }
+
+    _drawBonziHint() {
+        const ctx = this.ctx, clue = this._bonziDiscovery();
+        ctx.fillStyle = '#0c0914';
+        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        ctx.strokeStyle = '#604279';
+        ctx.strokeRect(10.5, 8.5, GAME.W - 21, GAME.H - 17);
+        drawText(ctx, 'PERSONNEL FILE / B-???', GAME.W / 2, 17, '#9985ad', 1, 'center');
+        drawTextOutlined(ctx, clue.title, GAME.W / 2, 32, '#e7b8ff', '#352140', 1, 'center');
+        ctx.fillStyle = '#21162e';
+        ctx.fillRect(GAME.W / 2 - 30, 49, 60, 57);
+        const name = 'r720_bonzi_idle';
+        const img = sprites.images.get(name);
+        if (img) sprites.draw(ctx, name, (GAME.W - img.width) / 2 - getFrameAnchorX(name), 102 - img.height);
+        drawText(ctx, clue.phase === 'recruited' ? 'PARTNER' : 'SECRET RECRUIT', GAME.W / 2, 109, '#b396c6', 1, 'center');
+        clue.lines.forEach((line, i) => drawText(ctx, line, GAME.W / 2, 125 + i * 10,
+            i === 2 ? '#ffe070' : '#d3c9dc', 1, 'center'));
+        ctx.fillStyle = '#54326d';
+        ctx.fillRect(26, 184, GAME.W - 52, 16);
+        drawText(ctx, clue.actionLabel, GAME.W / 2, 190, '#fff', 1, 'center');
+        this._menuTarget(SCENE.BONZI_HINT, 26, 184, GAME.W - 52, 16, null);
+        drawText(ctx, `${actionPrompt('confirm', { compact: true })} SELECT / ${actionPrompt('back', { compact: true })} BACK`,
+            GAME.W / 2, 206, '#aa98b6', 1, 'center');
     }
 
     // R211: backdrop for sub-menus (OPTIONS/ACHIEVEMENTS/SOUNDTRACK/GALLERY).
@@ -1638,6 +1755,8 @@ export class Game {
         // Options.
         const optY = GAME.H - 26;
         const sel = this.dailyBriefIndex || 0;
+        for (let i = 0; i < 2; i++) this._menuTarget(SCENE.DAILY_BRIEF, 70, optY - 2 + i * 12, 116, 12,
+            () => { this.dailyBriefIndex = i; });
         drawText(ctx, (sel === 0 ? '> ' : '  ') + 'START',
             GAME.W / 2, optY, sel === 0 ? '#fff' : '#988', 1, 'center');
         drawText(ctx, (sel === 1 ? '> ' : '  ') + 'BACK',
@@ -1729,7 +1848,7 @@ export class Game {
         // small UI clicks so they don't fight the gameplay-track swap below.
         if (this.storyTimer === 12) audio.sfx('select');
         if (this.storyTimer === 24) audio.sfx('menu');
-        if (this.storyTimer > 90 || input.isPressed('shoot') || input.isPressed('jump')) {
+        if (this.storyTimer > 90 || input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             audio.sfx('select');
             audio.playTrack(STAGES[this.currentStage].music);
             // R386: route by ENGINE MODE, not the one-shot pending flags.
@@ -1839,76 +1958,36 @@ export class Game {
 
         // Stage context — so the player knows which stage they're about to start
         if (stg) {
-            drawText(ctx, 'STAGE ' + stg.displayId + ' / ' + stg.name,
+            drawText(ctx, stg.displayId + ' / ' + stg.name,
                      GAME.W / 2, panelY + 28, '#80a0c0', 1, 'center');
         }
 
-        // Two-column keymap, brighter than the pause-menu version since
-        // this is the discovery screen and clarity matters more than
-        // density. 7px row pitch, label dim / key bright pattern.
-        const colL = panelX + 18, colR = panelX + panelW - 18;
-        const rowH = 9;
-        // R691: labels come from the live keymap so rebinds show here.
-        // With no overrides this renders byte-identical to the old
-        // hardcoded table.
-        const kb = a => keysForAction(a).slice(0, 2).map(keyLabel).join(' / ') || '?';
-        const pk = a => keyLabel(keysForAction(a)[0] || '?');
-        const binds = options.get('keyBinds') || {};
-        const moveLabel = ['left', 'right', 'up', 'down'].some(a => binds[a])
-            ? [pk('up'), pk('left'), pk('down'), pk('right')].join('/')
-            : 'WASD / ARROWS';
+        // One row per action keeps long remapped keys and controller button
+        // names apart. The same effective bindings drive the cabinet guide.
+        const move = input.activeDevice === 'keyboard'
+            ? ['up', 'left', 'down', 'right'].map(promptKey).join('/') : promptKey('move');
         const rows = [
-            ['MOVE',   moveLabel,     'SHOOT',   kb('shoot')],
-            ['JUMP',   kb('jump'),    'GRENADE', kb('grenade')],
-            ['AIM',    kb('aimlock'), 'SHIELD',  kb('shield')],
-            ['SWAP',   kb('cycle'),   'SPECIAL', kb('special')],
-            ['CHARGE', 'DOWN + ' + pk('shoot') + ' (MG)', 'PAUSE', 'P'],
+            ['MOVE', move], ['FIRE', promptKey('shoot')], ['JUMP', promptKey('jump')],
+            ['SPECIAL', promptKey('special')], ['GRENADE', promptKey('grenade')],
+            ['SHIELD', promptKey('shield')], ['SWAP', promptKey('cycle')],
+            ['AIM LOCK', promptKey('aimlock')], ['CHARGE MG', promptKey('down') + ' + ' + promptKey('shoot')],
         ];
-        const startY = panelY + 50;
-        for (let i = 0; i < rows.length; i++) {
-            const y = startY + i * rowH;
-            drawText(ctx, rows[i][0], colL,      y, '#a890b0', 1, 'left');
-            drawText(ctx, rows[i][1], colL + 38, y, '#ffe070', 1, 'left');
-            drawText(ctx, rows[i][3], colR,      y, '#ffe070', 1, 'right');
-            drawText(ctx, rows[i][2], colR - 10, y, '#a890b0', 1, 'right');
-        }
-
-        // Don't-show-again toggle row — checkbox + label. Hidden until
-        // the breath delay passes so the player notices the keymap first.
+        rows.forEach(([label, value], i) => {
+            drawText(ctx, label, panelX + 14, 62 + i * 12, '#a890b0', 1);
+            drawText(ctx, value, panelX + panelW - 14, 62 + i * 12, '#ffe070', 1, 'right');
+        });
         if (t > 18) {
-            const toggleY = startY + rows.length * rowH + 8;
             const checked = !options.get('showReady');
-            const boxX = panelX + 18;
-            // Checkbox: 7×7 dark fill, white outline, fills with cyan when checked.
-            ctx.fillStyle = '#1a1428';
-            ctx.fillRect(boxX, toggleY - 1, 7, 7);
-            ctx.fillStyle = '#806890';
-            ctx.fillRect(boxX, toggleY - 1, 7, 1);
-            ctx.fillRect(boxX, toggleY - 1, 1, 7);
-            ctx.fillRect(boxX + 6, toggleY - 1, 1, 7);
-            ctx.fillRect(boxX, toggleY + 5, 7, 1);
-            if (checked) {
-                ctx.fillStyle = '#60c0ff';
-                ctx.fillRect(boxX + 2, toggleY + 1, 3, 3);
-            }
-            drawText(ctx, "DON'T SHOW AGAIN  (" + pk('special') + ' TO TOGGLE)',
-                     boxX + 11, toggleY, '#c0a0d0', 1, 'left');
+            const y = 176;
+            ctx.fillStyle = checked ? '#7bd8c0' : '#263541';
+            ctx.fillRect(panelX + 14, y, 7, 7);
+            drawText(ctx, checked ? 'SKIP READY: ON' : 'SKIP READY: OFF', panelX + 26, y, '#c0a0d0', 1);
+            drawText(ctx, promptKey('special'), panelX + panelW - 14, y, '#ffe070', 1, 'right');
+            this._menuTarget(SCENE.READY, panelX + 10, y - 3, panelW - 20, 13, null, 'special');
         }
-
-        // R215: gamepad reference row. Players using a controller
-        // can't decode the keyboard keymap above (their button names
-        // are A/B/X/Y, not WASD). Single compact row using "GAMEPAD:"
-        // prefix + Xbox-standard letter labels. Kept under the 224px
-        // panel inner width so nothing clips against the border.
-        const padY = panelY + panelH - 22;
-        drawText(ctx, 'PAD A=JUMP X=FIRE Y=NADE BACK=SWAP',
-                 GAME.W / 2, padY, '#80a0c0', 1, 'center');
-
-        // Footer hint — "PRESS X TO START" pulsing yellow
-        const footPulse = 0.6 + 0.4 * Math.sin(t * 0.22);
-        ctx.globalAlpha = footPulse;
-        drawText(ctx, 'PRESS ' + pk('shoot') + ' / ' + pk('jump') + ' / ENTER TO START',
-                 GAME.W / 2, panelY + panelH - 12, '#ffe070', 1, 'center');
+        ctx.globalAlpha = options.get('reducedMotion') ? 1 : 0.75 + 0.25 * Math.sin(t * 0.12);
+        drawText(ctx, promptKey('confirm') + ' TO START',
+            GAME.W / 2, 192, '#ffe070', 1, 'center');
         ctx.globalAlpha = 1;
     }
     _drawStageIntro() {
@@ -2085,6 +2164,7 @@ export class Game {
         if (this.endlessMode) {
             this._tickEndlessWaves();
             this._tickPlayHandleDeath();
+            this.weaponGuidance.update(this._weaponGuideContext());
             return;
         }
         if (this._tickPlayHandleBossTriggers()) return;
@@ -2096,6 +2176,56 @@ export class Game {
         this._tickPlayCaptureCheckpoint();
         this._tickPlayHandleStageClear();
         this._tickPlayHandleDeath();
+        const sighting = this.bonziSightings.update(this._bonziSightingContext());
+        if (sighting?.type === 'appeared') {
+            achievements.stats.bonziSightings = Math.min(999, (achievements.stats.bonziSightings || 0) + 1);
+            achievements._save();
+        }
+        // Boss triggers, death, clears and cameos must settle before a tip
+        // can be marked learned; otherwise it could be hidden before draw.
+        this.weaponGuidance.update(this._weaponGuideContext());
+    }
+
+    _noteWeaponPickup(player, weapon) {
+        const context = this._weaponGuideContext();
+        if (context.enabled && context.scene === SCENE.PLAY && player === this.player)
+            this.weaponGuidance.pickup(player, weapon);
+    }
+
+    _weaponGuideContext() {
+        const player = this.player;
+        const enabled = !this.trainingMode && !this.bossPractice?.active
+            && !this.dailyMode && !this.timeTrialMode && !this.bossRushMode && !this.duoMode;
+        const bossActive = this.boss?.alive || this.enemies?.activeMiniBoss()?.alive
+            || this._bossEntrance || this._bossIntro;
+        const cx = player ? player.x + player.w / 2 : 0;
+        const cy = player ? player.y + player.h / 2 : 0;
+        const nearbyEnemy = this.enemies?.enemies.some(e => e.alive
+            && Math.abs(e.x + e.w / 2 - cx) < 96 && Math.abs(e.y + e.h / 2 - cy) < 64);
+        const nearbyShot = this.enemies?.bullets.some(b => b.life > 0
+            && Math.hypot(b.x - cx, b.y - cy) < 96);
+        return { scene: this.scene, player, enabled, top: this.coopMode ? 58 : 40,
+            safe: !!player && player.onGround && player.hp > 1 && player.iFrames <= 0
+                && player.state !== 'hurt' && player.state !== 'die'
+                && player.y - (this.camera?.viewY || 0) > 132
+                && !this.transition && !this._clearScheduled && !this._swapAnimT
+                && !bossActive && !nearbyEnemy && !nearbyShot
+                && !achievements.activeBanner() && !this.bonziSightings.active
+                && !(this._endless?.bannerT > 0) };
+    }
+
+    _bonziSightingContext() {
+        const pausedWorld = this._pauseReturnScene === SCENE.PLAY && (this.scene === SCENE.PAUSE
+            || ([SCENE.OPTIONS, SCENE.CONTROLS, SCENE.ACHIEVEMENTS, SCENE.GALLERY, SCENE.SOUNDTRACK].includes(this.scene)
+                && this._menuReturnScene !== SCENE.MAIN_MENU));
+        return { enabled: (this.scene === SCENE.PLAY || pausedWorld) && !this.bossRushMode && !this.timeTrialMode
+                && !this.bossPractice?.active && !this._clearScheduled && !this._bossEntrance,
+            player: this.player, camera: this.camera, level: this.level, currentStage: this.currentStage,
+            enemies: this.enemies?.enemies,
+            bossActive: !!(this.boss?.alive || this._bossIntro || this.enemies?.activeMiniBoss()?.alive),
+            paused: pausedWorld, training: this.trainingMode, daily: this.dailyMode,
+            endless: this.endlessMode, coop: this.coopMode, unlocked: !!achievements.stats.bonziDefeated,
+            reducedMotion: !!options.get('reducedMotion') };
     }
 
     // R684: single Mega Man-style mid-stage checkpoint. The first time the
@@ -2288,6 +2418,8 @@ export class Game {
         incoming.x = outgoing.x;
         incoming.y = outgoing.y;
         incoming.facing = outgoing.facing;
+        // The collected key belongs to this stage, including after a tag.
+        incoming.hasExitKey = incoming.hasExitKey || outgoing.hasExitKey;
         // Reset incoming's velocity so they don't inherit outgoing's
         // momentum from the moment of tag.
         incoming.vx = 0;
@@ -2748,6 +2880,7 @@ export class Game {
     // scene is captured so the draw side renders the right backdrop and
     // RESUME knows where to send the player.
     _enterPauseFrom(fromScene) {
+        if (fromScene === PRACTICE_SCENES.PLAY) this.bossPractice.pauseIndex = 0;
         // R566p: dedicated pauseEnter whoosh (descending bandpass + sub
         // thump) replacing the generic UI 'pause' click. "World receding."
         audio.sfx('pauseEnter');
@@ -2834,9 +2967,8 @@ export class Game {
         }
         // R698: the exit key is a team item — mirror it so every existing
         // `this.player.hasExitKey` check works no matter who grabbed it.
-        if (duo && (this.player.hasExitKey || p2.hasExitKey)) {
-            this.player.hasExitKey = true;
-            p2.hasExitKey = true;
+        if (this.coopMode && this.players.some(p => p?.hasExitKey)) {
+            for (const p of this.players) if (p) p.hasExitKey = true;
         }
         this.level.update(lead);
         // R655: keep the EXIT's locked-badge state in sync each frame so the
@@ -3013,6 +3145,7 @@ export class Game {
     // Mini-boss + full-boss + boss-rush spawn gates. Returns true if the
     // boss-rush early-return fires so the caller bails the rest of the tick.
     _tickPlayHandleBossTriggers() {
+        if (this._keyWarnCD > 0) this._keyWarnCD--;
         // Training ground has no boss/mini-boss; skip both triggers cleanly.
         const bossTrigger = this.level.data.bossTrigger;
         if (this.trainingMode || !bossTrigger) {
@@ -3042,9 +3175,22 @@ export class Game {
         return false;
     }
 
+    _hasRequiredExitKey() {
+        return !this.level?.data?.exitKey || !!this.player?.hasExitKey
+            || (this.coopMode && this.players.some(p => p?.hasExitKey));
+    }
+
+    _warnMissingExitKey() {
+        if ((this._keyWarnCD || 0) > 0) return;
+        this._keyWarnCD = 120;
+        particles.floatingText?.(this.player.x + this.player.w / 2,
+            this.player.y - 8, 'FIND THE EXIT KEY', '#ffd45c', 90, -0.3, 1);
+    }
+
     // Stage-clear gate: fires if the (real) boss is dead, or the player
     // crossed an exit tile (debug fallback for no-boss stages).
     _tickPlayHandleStageClear() {
+        if (this._exitWarnCD > 0) this._exitWarnCD--;
         // Stash boss position every tick while alive — _tickPlayHandleBossTriggers
         // (earlier in the tick) nulls this.boss the same frame the kill is
         // detected, so _onStageClear needs the prior position to know where to
@@ -3053,6 +3199,13 @@ export class Game {
             this._lastBossPos = { x: this.boss.x + this.boss.w / 2, y: this.boss.y + this.boss.h / 2 };
         }
         if (this.bossSpawned && !this.boss) {
+            // Keyed stages require both objectives on every clear path. The
+            // entry gate normally guarantees this; keep bypass/recovery safe.
+            if (!this._hasRequiredExitKey()) {
+                this._bossLair?.triggerExit();
+                this._warnMissingExitKey();
+                return;
+            }
             // Boss-kill beat — once per stage, before _onStageClear schedules
             // the panel. Gauntlet swap-outs short-circuit earlier in the tick
             // (_tickPlayHandleBossTriggers), so reaching here is a real kill.
@@ -3093,6 +3246,10 @@ export class Game {
                 this._restartRun();
                 return;
             }
+            if (!this._hasRequiredExitKey()) {
+                this._warnMissingExitKey();
+                return;
+            }
             // R349: stages that HAVE a boss require the boss to be dead
             // before the exit tile clears the stage. Stages without a
             // boss (any debug / no-boss-trigger level) exit normally.
@@ -3118,34 +3275,15 @@ export class Game {
                 }
                 return;
             }
-            // R655: EXIT KEY gate. Stages with `exitKey:true` in their level
-            // data keep the EXIT locked until the player grabs the EXITKEY
-            // pickup — a VISIBLE key-gated progression door. Mirrors the
-            // boss-gate feedback (throttled floating tag + denial sfx) so the
-            // player learns WHY the door won't open.
-            if (this.level?.data?.exitKey && !exitPl.hasExitKey) {
-                if ((this._exitWarnCD || 0) <= 0) {
-                    this._exitWarnCD = 90;
-                    if (particles.floatingText) {
-                        particles.floatingText(
-                            exitPl.x + exitPl.w / 2,
-                            exitPl.y - 8,
-                            'NEED EXIT KEY',
-                            '#ffd040', 60, -0.4, 1,
-                        );
-                    }
-                    audio.sfx?.('hurt');
-                }
-                return;
-            }
             this._onStageClear();
         }
-        if (this._exitWarnCD > 0) this._exitWarnCD--;
     }
 
     // Death handler: decrement lives, route to GAME_OVER if exhausted,
     // otherwise respawn at the stage's playerStart.
     _tickPlayHandleDeath() {
+        // PLAY still ticks during the fade. Spend/count the final life once.
+        if (this.transitionTarget === SCENE.GAME_OVER || this.scene === SCENE.GAME_OVER) return;
         // R698: duo runs its own per-player down/respawn rules — the
         // single-slot lives/tag flow below assumes one on-screen character.
         if (this._duoLive()) {
@@ -3259,16 +3397,21 @@ export class Game {
         const start = otherLive
             ? { x: other.x, y: other.y }
             : (this._checkpoint || this.level.data.playerStart);
+        // A downed partner can still have a crouched hitbox. Resolve the
+        // revival location for the full standing body, just like solo respawn.
+        const collectedKey = pl.hasExitKey || !!other?.hasExitKey;
+        pl.resetForStage();
+        pl.hasExitKey = collectedKey;
         const { x: sx, y: sy } = this._findSafeSpawn(start.x, start.y, pl.w, pl.h);
         pl.x = sx;
         pl.y = sy;
         pl.vx = 0;
         pl.vy = 0;
         pl.state = 'idle';
-        pl.resetForStage();
         pl._duoDownT = null;
         // Generous re-entry window — the fight kept going around this spot.
         pl.iFrames = 90;
+        if (this._bossLair) this._spaceBossArrival([pl], false);
         const cx = pl.x + pl.w / 2;
         const cy = pl.y + pl.h / 2;
         particles.shockRing(cx, cy, 18, 16, '#a8d4ff');
@@ -3384,6 +3527,7 @@ export class Game {
         // R330: boss lair decorations sit ahead of tiles but BEHIND the
         // gameplay layer — same Z as ambient props.
         if (this._bossLair) this._bossLair.drawDecorationsBack(ctx, this.camera);
+        this.bonziSightings.draw(ctx, this._bonziSightingContext());
         this.pickups.draw(ctx, this.camera);
         this.enemies.draw(ctx, this.camera);
         // R568b: during the 'out' phase of a swap, render the OUTGOING
@@ -3552,6 +3696,18 @@ export class Game {
             || this.scene === SCENE.GALLERY;
         const showBoss = this.scene === SCENE.PLAY || this.scene === SCENE.PAUSE;
         if (!subMenuOpen) {
+            if (this.scene === SCENE.PLAY) {
+                if (!this._hasRequiredExitKey()) {
+                    drawExitKeyMarker(ctx, exitKeyMarker(this.pickups.pickups, this.camera));
+                }
+                const duoHud = this._duoLive();
+                const cornerEnd = this.endlessMode ? (duoHud ? 82 : 58)
+                    : (duoHud || this.bossRushMode || this.timeTrialMode ? 48 : 30);
+                const dangerPortrait = this.player.hp <= 2 || (this.player.rageFrames || 0) > 0;
+                drawIncomingThreats(ctx, incomingThreats(this.enemies.bullets,
+                    duoHud ? this.players : [this.player], this.camera, this.level,
+                    cornerEnd + (dangerPortrait ? 32 : 10)));
+            }
             drawHUD(ctx, {
                 player: this.player,
                 score: this.player.score,
@@ -3659,6 +3815,7 @@ export class Game {
         if (this._bossLair) this._bossLair.drawNameTag(ctx);
         // Training-ground zone banners — floating instructional text per zone.
         if (this.trainingMode) this._drawTrainingBanners();
+        this.weaponGuidance.draw(ctx, this._weaponGuideContext());
         // First-stage demo hint — execs see this on their first play.
         // Shows ARROWS/Z/X labels for ~6 seconds, then fades. Stage-1 only,
         // first run only (gated on stageTime < 360f && currentStage === 1).
@@ -3674,7 +3831,7 @@ export class Game {
         // players genuinely benefit from the reinforcement.
         // Suppress in Time Trial — player has already beaten the game.
         // Suppress during boss/mini-boss — hint collides with boss bar.
-        if (!_bossActive && !this.timeTrialMode
+        if (!this.hasExternalControls && !_bossActive && !this.timeTrialMode
             && this.scene === SCENE.PLAY && this.currentStage === 1
             && this.stageTime > 30 && this.stageTime < 420) {
             const t = this.stageTime;
@@ -3753,52 +3910,37 @@ export class Game {
     }
 
     // ============== boss intro cinematic ==============
-    // Total duration: 150f (~2.5s). Phases:
-    //   0-20    bars slide in + dim ramp + portrait spawn off-right
-    //   20-110  portrait slides in, name + bark reveal, pulsing accent
-    //   110-130 hold
-    //   130-145 WARNING red flash buildup
-    //   145-150 transition to play (boss actually spawns at 150)
-    // Skippable: after 30f, X / jump / start jumps to end-of-slide.
+    // Two readable cards hold for the player. A fresh advance can skip each
+    // card's reveal after a short breath, then plays its existing exit beat.
+    // Buffer an early tap so fast players never need to repeat a lost press.
     _tickBossIntro() {
         if (!this._bossIntro) return;
-        // R157+R173: two-phase intro that holds at the readable beat until
-        // the player presses X / jump / start. Frames 0..N play out the slide
-        // animation, then we PAUSE at the hold point so the bark + name are
-        // legible. Press to advance to the next phase / fight start.
-        const phase = this._bossIntro.phase || 'villain';
-        // Test-only escape hatch: probes set _bossIntro.autoAdvance to bypass
-        // the user-press hold so they can run the cinematic to completion
-        // headlessly without dispatching synthetic key events.
-        const advance = this._bossIntro.autoAdvance
-            || input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start');
-        // Once `released` flips true the phase animates out instead of holding.
-        // Tracked per-phase: cleared on phase transition so each phase needs
-        // its own input press to advance.
-        if (phase === 'villain') {
-            const HOLD_AT = 110;
-            if (this._bossIntro.age < HOLD_AT) {
-                this._bossIntro.age++;
-                if (this._bossIntro.age === 20) audio.sfx('bossEntrance');
-            } else if (this._bossIntro.released || advance) {
-                this._bossIntro.released = true;
-                if (this._bossIntro.age < 150) this._bossIntro.age++;
-            }
-            if (this._bossIntro.age >= 150) {
-                this._bossIntro.phase = 'counter';
-                this._bossIntro.age = 0;
-                this._bossIntro.released = false;  // counter needs its own press
-            }
-        } else {
-            const HOLD_AT = 50;
-            if (this._bossIntro.age < HOLD_AT) {
-                this._bossIntro.age++;
-                if (this._bossIntro.age === 12) audio.sfx('pounceStab');
-            } else if (this._bossIntro.released || advance) {
-                this._bossIntro.released = true;
-                if (this._bossIntro.age < 80) this._bossIntro.age++;
-            }
-            if (this._bossIntro.age >= 80) this._finishBossIntro();
+        const intro = this._bossIntro;
+        const villain = (intro.phase || 'villain') === 'villain';
+        const sources = this._duoLive() ? [input, input2] : [input];
+        const advance = sources.some(src => ['shoot', 'jump', 'start'].some(action => src.isPressed(action)));
+        if (advance || intro.autoAdvance) intro.advancePending = true;
+        const minRead = villain ? 30 : 20;
+        const holdAt = villain ? 110 : 50;
+        const exitAt = villain ? 130 : 60;
+        const endAt = villain ? 150 : 80;
+        if (!intro.released && intro.advancePending && intro.age >= minRead) {
+            intro.released = true;
+            intro.advancePending = false;
+            intro.age = exitAt;
+        }
+        if (intro.age < holdAt || intro.released) {
+            intro.age++;
+            if (villain && intro.age === 20) audio.sfx('bossEntrance');
+            if (!villain && intro.age === 12) audio.sfx('pounceStab');
+        }
+        if (intro.age >= endAt) {
+            if (villain) {
+                intro.phase = 'counter';
+                intro.age = 0;
+                intro.released = false;
+                intro.advancePending = false; // one deliberate press per card
+            } else this._finishBossIntro();
         }
     }
 
@@ -3954,12 +4096,9 @@ export class Game {
                              '#fff', '#a82020', 3, 'center');
         }
 
-        // R173: prompt hint. The cinematic holds at the readable beat until
-        // the user presses X — pulse a "PRESS X" prompt so they know it's
-        // waiting on them, not stuck.
-        if (t >= 70 && t < flashStartF && (t % 60 < 40)) {
-            drawTextOutlined(ctx, 'PRESS X', GAME.W - 38, GAME.H - 10,
-                             '#ffe070', '#1a0000', 1, 'left');
+        if (t >= 20 && t < flashStartF && !this._bossIntro.released) {
+            drawTextOutlined(ctx, `${actionPrompt(input.activeDevice === 'touch' ? 'shoot' : 'confirm', { compact: true })}  NEXT`, GAME.W - 12, GAME.H - 10,
+                             '#ffe070', '#1a0000', 1, 'right');
         }
     }
 
@@ -4097,8 +4236,8 @@ export class Game {
 
         // R173: continue prompt mirrored to the LEFT this time so it doesn't
         // visually overlap with the counter-bark text on the right.
-        if (t >= 35 && t < fadeOutF && (t % 60 < 40)) {
-            drawTextOutlined(ctx, 'PRESS X', 12, GAME.H - 10,
+        if (t >= 12 && t < fadeOutF && !this._bossIntro.released) {
+            drawTextOutlined(ctx, `${actionPrompt(input.activeDevice === 'touch' ? 'shoot' : 'confirm', { compact: true })}  FIGHT`, 12, GAME.H - 10,
                              '#80c0ff', '#001020', 1, 'left');
         }
     }
@@ -4315,6 +4454,8 @@ export class Game {
         const pauseRowH = (this._doomMode || relicLines.length >= 2) ? 11 : 14;
         for (let i = 0; i < PAUSE_OPTIONS.length; i++) {
             const y = startY + i * pauseRowH;
+            this._menuTarget(SCENE.PAUSE, panelX + 12, y - 2, panelW - 24, pauseRowH,
+                () => { this.pauseIndex = i; });
             const isSel = i === this.pauseIndex;
             if (isSel) {
                 const phase = Math.sin((this._pausePulse = (this._pausePulse || 0) + 1) * 0.18) * 0.5 + 0.5;
@@ -4336,27 +4477,17 @@ export class Game {
         //  - reduced spacing above first row from 16 → 8
         //  - layout: row 0 → row 1 → footer with 8px gaps
         const ctrlY = startY + PAUSE_OPTIONS.length * pauseRowH + 4;
-        const colL = panelX + 16, colR = panelX + panelW - 16;
-        const rowH = 8;
-        const rows = [
-            ['MOVE', 'ARROWS', 'SHOOT',   'X'],
-            ['JUMP', 'SPACE',  'GRENADE', 'V'],
+        const reminders = [
+            promptKey('jump') + ' JUMP / ' + promptKey('shoot') + ' FIRE',
+            promptKey('grenade') + ' GRENADE / ' + promptKey('shield') + ' SHIELD',
         ];
-        for (let i = 0; i < rows.length; i++) {
-            const y = ctrlY + i * rowH;
-            // Left side: "LABEL KEY" — label dim, key bright
-            drawText(ctx, rows[i][0],     colL,      y, '#a890b0', 1, 'left');
-            drawText(ctx, rows[i][1],     colL + 26, y, '#ffe070', 1, 'left');
-            // Right side, rendered right-aligned so the key hugs the
-            // inner panel edge: "LABEL  KEY"
-            drawText(ctx, rows[i][3],     colR,      y, '#ffe070', 1, 'right');
-            drawText(ctx, rows[i][2],     colR - 10, y, '#a890b0', 1, 'right');
-        }
+        reminders.forEach((line, i) => drawText(ctx, line, GAME.W / 2, ctrlY + i * 8, '#bcb0c9', 1, 'center'));
 
-        drawText(ctx, 'UP/DOWN  X CONFIRM  P CLOSE', GAME.W / 2, panelY + panelH - 8, '#604068', 1, 'center');
+        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 8, '#604068', 1, 'center');
     }
 
     _tickPause() {
+        if (this.bossPractice.active) { this.bossPractice.tickPause(); return; }
         if (input.isPressed('pause')) {
             // R566p: dedicated pauseExit whoosh (rising bandpass + sub
             // kick) replacing the generic UI 'pause' click. "World resuming."
@@ -4463,7 +4594,7 @@ export class Game {
             }
             audio.sfx('menu');
         }
-        if (input.isPressed('shoot') || input.isPressed('jump')) {
+        if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             if (OPTIONS_ITEMS[this.optionsIndex] === 'BACK') { this.scene = this._menuReturnScene || SCENE.PAUSE; audio.sfx('pause'); }
             // R691: open the key-rebind submenu. Returns to OPTIONS, which
             // keeps _menuReturnScene armed for the eventual back-out.
@@ -4500,7 +4631,7 @@ export class Game {
         const n = CONTROLS_ROWS.length;
         if (input.isPressed('up'))   { this.controlsIndex = (this.controlsIndex + n - 1) % n; audio.sfx('select'); }
         if (input.isPressed('down')) { this.controlsIndex = (this.controlsIndex + 1) % n; audio.sfx('select'); }
-        if (input.isPressed('shoot') || input.isPressed('jump')) {
+        if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             const [action] = CONTROLS_ROWS[this.controlsIndex];
             if (action === 'BACK') {
                 this.scene = SCENE.OPTIONS; audio.sfx('pause');
@@ -4558,6 +4689,8 @@ export class Game {
         for (let i = 0; i < CONTROLS_ROWS.length; i++) {
             const [action, label] = CONTROLS_ROWS[i];
             const y = startY + i * 11;
+            this._menuTarget(SCENE.CONTROLS, panelX + 8, y - 2, panelW - 16, 11,
+                () => { this.controlsIndex = i; });
             const sel = i === this.controlsIndex;
             if (sel) {
                 const phase = Math.sin(this._optionsPulse * 0.18) * 0.5 + 0.5;
@@ -4573,17 +4706,18 @@ export class Game {
                     ? 'KEY OR BUTTON' : 'PRESS A KEY';
                 drawText(ctx, blink ? prompt : '', panelX + panelW - 14, y, '#60c0ff', 1, 'right');
             } else {
-                // R693: two bind columns — keyboard, then pad. Directions
-                // show a fixed DPAD tag (stick/d-pad isn't rebindable).
-                const keys = keysForAction(action).slice(0, 2).map(keyLabel).join('/') || '---';
-                drawText(ctx, keys, panelX + panelW - 58, y, sel ? '#ffe070' : '#80a0c0', 1, 'right');
-                const pad = PAD_REBINDABLE_ACTIONS.includes(action)
-                    ? (padButtonsForAction(action).slice(0, 2).map(padLabel).join('/') || '---')
-                    : 'DPAD';
-                drawText(ctx, pad, panelX + panelW - 14, y, sel ? '#ffe070' : '#5c8060', 1, 'right');
+                // Show the active device's actual binding in one value
+                // column. Two simultaneous columns collided with action names
+                // and hid long controller labels or remapped keyboard keys.
+                const device = input.activeDevice === 'gamepad' ? 'gamepad' : 'keyboard';
+                const binding = actionPrompt(action, { device, compact: true });
+                drawText(ctx, binding, panelX + panelW - 14, y,
+                    sel ? '#ffe070' : '#80a0c0', 1, 'right');
             }
         }
-        drawText(ctx, this._rebindAction ? 'ESC/START CANCEL' : 'X REBIND  P BACK',
+        drawText(ctx, input.activeDevice === 'gamepad' ? 'CONTROLLER / PRESS KEY OR PAD' : 'KEYBOARD / PRESS KEY OR PAD',
+            GAME.W / 2, 188, '#80a0b0', 1, 'center');
+        drawText(ctx, this._rebindAction ? promptKey('back') + ' CANCEL' : promptKey('confirm') + ' REBIND / ' + promptKey('back') + ' BACK',
                  GAME.W / 2, panelY + panelH - 10, '#604068', 1, 'center');
     }
     _drawOptions() {
@@ -4609,6 +4743,9 @@ export class Game {
         this._optionsPulse = (this._optionsPulse || 0) + 1;
         for (let i = 0; i < OPTIONS_ITEMS.length; i++) {
             const y = startY + i * 13;
+            this._menuTarget(SCENE.OPTIONS, panelX + 8, y - 2, panelW - 16, 13,
+                () => { this.optionsIndex = i; },
+                x => ['BACK', 'CONTROLS'].includes(OPTIONS_KEYS[i]) ? 'shoot' : (x < panelX + panelW / 2 ? 'left' : 'right'));
             const sel = i === this.optionsIndex;
             if (sel) {
                 const phase = Math.sin(this._optionsPulse * 0.18) * 0.5 + 0.5;
@@ -4653,7 +4790,7 @@ export class Game {
                 drawText(ctx, '...', panelX + panelW - 26, y, sel ? '#ffe070' : '#80a0c0', 1, 'right');
             }
         }
-        drawText(ctx, 'LEFT/RIGHT CHANGE  X CONFIRM  P BACK', GAME.W / 2, panelY + panelH - 10, '#604068', 1, 'center');
+        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 10, '#604068', 1, 'center');
     }
 
     // ============== Achievements panel ==============
@@ -5739,6 +5876,7 @@ export class Game {
         for (let i = 0; i < n; i++) {
             const r = choices[i];
             const cx = startX + i * (cardW + gap);
+            this._menuTarget(SCENE.RELIC_PICK, cx, cardY, cardW, cardH, () => { offer.index = i; });
             const sel = i === offer.index;
             // Card body.
             ctx.fillStyle = sel ? '#241830' : '#160e1e';
@@ -5792,6 +5930,15 @@ export class Game {
     }
 
     // ============== Stage select ==============
+    _stageSelectAllowed(stage) {
+        if (this._konamiUnlocked) return !!STAGES[stage];
+        const cleared = achievements.unlocked.has('clear_game');
+        if (stage >= 1 && stage <= 13) return cleared || stage <= this.unlockedStage;
+        if (stage === 25) return cleared || this.unlockedStage > 3;
+        if (stage === 23) return cleared || this.unlockedStage > 4;
+        if (stage === 14) return !!achievements.stats.secretStageDiscovered;
+        return [16, 18, 26].includes(stage) && cleared;
+    }
     // R230: post-R226 the main run is 1..9. Secret RECYCLE BIN is 10,
     // REALITY DISTORTION is 14, and FPS-arena CORE BREACH is 15. Stage
     // select returns the ordered list of stage IDs to render in the grid,
@@ -5831,6 +5978,7 @@ export class Game {
         // because it's now FLOOR 11 (a real Doom stage, not boss rush).
         if (gameCleared || konami) ids.push(16);   // FLOOR 11 (Doom)
         if (gameCleared || konami) ids.push(18);   // REALITY DISTORTION (Jobs)
+        if (gameCleared || konami) ids.push(26);   // THE COMPETITION (Bonzi recruit)
         if (konami) ids.push(19);
         // R306: Mecha-Gates 3-stage super-secret arc — konami-only.
         // 20 = beat-em-up approach, 21 = FPS corridor, 22 = FPS arena.
@@ -5839,7 +5987,7 @@ export class Game {
             ids.push(21);
             ids.push(22);
         }
-        return ids;
+        return ids.filter(stage => this._stageSelectAllowed(stage));
     }
 
     _tickStageSelect() {
@@ -5871,10 +6019,7 @@ export class Game {
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             const stage = ids[this.stageSelectIndex];
             // R291: secret RECYCLE BIN moved 12→14, REALITY DISTORTION 16→18.
-            const allowed = this._konamiUnlocked
-                || stage <= this.unlockedStage
-                || (stage === 14 && !!achievements.stats?.secretStageDiscovered)
-                || (stage === 18 && achievements.unlocked.has('clear_game'));
+            const allowed = this._stageSelectAllowed(stage);
             if (allowed) {
                 audio.sfx('menu');
                 // Reset player + run stats for the selected stage
@@ -5906,7 +6051,6 @@ export class Game {
         // boss-rush mode / time-trial — those live in MAIN_MENU). Konami
         // unlocks expose 10 + 14 + 15 + 16 even without their usual gates.
         // R278: grid scrolls when total entries exceed visibleRows.
-        const hasSecret = !!achievements.stats?.secretStageDiscovered;
         const ids = this._stageSelectList();
         const total = ids.length;
         const cols = 4;
@@ -5926,14 +6070,9 @@ export class Game {
             const ty = Math.round(startY + drawRow * (tileH + 6));
             const stage = ids[i];
             const data = STAGES[stage];
-            const unlocked = this._konamiUnlocked
-                || stage <= this.unlockedStage
-                || (stage === 14 && hasSecret)
-                || (stage === 18 && achievements.unlocked.has('clear_game'))
-                // R568h (slice 7): THE COMPETITION (stage 26) unlocks after
-                // clearing the main campaign at least once.
-                || (stage === 26 && achievements.unlocked.has('clear_game'));
+            const unlocked = this._stageSelectAllowed(stage);
             const selected = i === this.stageSelectIndex;
+            this._menuTarget(SCENE.STAGE_SELECT, tx, ty, tileW, tileH, () => { this.stageSelectIndex = i; });
 
             // Tile backplate
             ctx.fillStyle = selected ? '#a01020' : '#1a0a14';
@@ -6080,17 +6219,16 @@ export class Game {
         const sel = ids[this.stageSelectIndex];
         const selData = STAGES[sel];
         if (selData) {
-            const unlocked = this._konamiUnlocked
-                || sel <= this.unlockedStage
-                || (sel === 14 && hasSecret)
-                || (sel === 18 && achievements.unlocked.has('clear_game'));
+            const unlocked = this._stageSelectAllowed(sel);
             // R278: pin detail strip to fixed bottom area regardless of scroll
             // Pull the strip up a touch when a ghost-best line is present so it
             // doesn't crowd the bottom controls hint.
             const detY = GAME.H - (unlocked && ghost.hasGhost(sel) ? 38 : 32);
             drawTextOutlined(ctx, unlocked ? selData.name : '? ? ?', GAME.W / 2, detY, '#fff', '#1a0010', 1, 'center');
             if (unlocked) {
-                drawText(ctx, selData.tagline, GAME.W / 2, detY + 9, '#c0a0d0', 1, 'center');
+                drawText(ctx, sel === 26 && !achievements.stats.bonziDefeated
+                    ? 'BEAT BONZI TO RECRUIT HIM.' : selData.tagline,
+                    GAME.W / 2, detY + 9, '#c0a0d0', 1, 'center');
                 // Ghost best time for this stage, if one's been recorded. Shows
                 // the pace you'd be racing — a tiny cyan "BEST mm:ss" so the
                 // stored ghost is discoverable from the select screen.
@@ -6100,7 +6238,7 @@ export class Game {
                 }
             }
         }
-        drawText(ctx, 'ARROWS SELECT   X START   P BACK', GAME.W / 2, GAME.H - 8, '#604068', 1, 'center');
+        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, GAME.H - 8, '#604068', 1, 'center');
         this._drawUnlockToasts();
     }
 
@@ -6150,6 +6288,12 @@ export class Game {
     }
 
     _spawnBoss() {
+        // Collect the key while backtracking is still possible. Do not latch
+        // bossSpawned, seal a lair, or remove a miniboss on a denied entry.
+        if (!this._hasRequiredExitKey()) {
+            this._warnMissingExitKey();
+            return false;
+        }
         this.bossSpawned = true;
         // R329: kill any still-alive mini-boss before the main boss spawns.
         // Player otherwise ends up fighting BOTH (the mini-boss has wandered
@@ -6237,10 +6381,18 @@ export class Game {
     // Actual boss spawn + entrance flourish — called at the end of the
     // BOSS_INTRO cinematic, OR directly if cinematic is skipped.
     _finishBossIntro() {
+        // Consume cinematic taps/buffers, preserving physically held fire
+        // and movement. Both players and the Doom return share this handoff.
+        for (const src of this._duoLive() ? [input, input2] : [input]) {
+            src.endFrame();
+            src.pressTimes.clear();
+        }
         // R424: Doom-mode short-circuit. Doom boss is already in the entities
         // list — no spawning needed. Just return to DOOM_PLAY so the cinematic
         // exits cleanly.
         if (this._doomMode && this._doomEngine) {
+            input.mouseDx = 0;
+            input.mouseDy = 0;
             this._bossIntro = null;
             this.scene = SCENE.DOOM_PLAY;
             return;
@@ -6305,21 +6457,14 @@ export class Game {
             this._spawnNextGauntlet();
         } else {
             this.enemies.spawnBoss(bx, by, stg.boss);
+            this.bossPractice.noteEncounter(stg.boss);
         }
+        if (lair && !isAir) this._spaceBossArrival();
         audio.playTrack('bossBattle');
         this.camera.shake(10);
         this._triggerBossEntrance();
         this.scene = SCENE.PLAY;
         this._bossIntro = null;
-        // R198: clear input + reset player physics on cinematic exit.
-        // The cinematic doesn't tick the player, so whatever state the
-        // player was in when the cinematic fired (RUN/SLIDE/JUMP/etc.)
-        // could carry through with stale velocity. Worse: the SAME key
-        // press that skipped the cinematic is still held when PLAY
-        // resumes, so the player ate a phantom input on the first
-        // post-cinematic frame. Wipe input + force a clean IDLE state
-        // so the player has full control the moment the bars retract.
-        input.releaseAll();
         if (this.player) {
             this.player.vx = 0;
             this.player.vy = 0;
@@ -6329,6 +6474,45 @@ export class Game {
             this.player.rollTimer = 0;
             this.player.dashAtkTimer = 0;
             this.player.backdashTimer = 0;
+        }
+    }
+
+    // Late stage triggers used to resume with overlapping hitboxes. Seat any
+    // rushed player on safe ground with room to read the boss, using its real
+    // bounds (spawnBoss receives a center anchor, not a left edge).
+    _spaceBossArrival(fighters = this._duoLive() ? this.players : [this.player], clearBullets = true) {
+        const boss = this.enemies.activeBoss();
+        if (!boss || !this._bossLair) return;
+        const left = this._bossLair.arenaX + 40;
+        const right = boss.x - 112;
+        for (const [index, pl] of fighters.entries()) {
+            if (!pl || pl.hp <= 0 || pl._duoDownT != null) continue;
+            if (pl.x < left || pl.x + pl.w > right) {
+                const target = Math.min(right - pl.w - index * 24, this.level.width - pl.w - 1);
+                for (let x = target; x >= left; x -= 4) {
+                    const feet = this._bossFloorY(x + pl.w / 2);
+                    const y = feet - pl.h;
+                    const samples = [x + 1, x + pl.w / 2, x + pl.w - 1];
+                    if (samples.some(sx => !this.level.isSolid(sx, feet + 1)
+                        || this.level.isHazard(sx, feet + 1))) continue;
+                    let blocked = y < 0;
+                    for (let yy = y + 1; yy < feet; yy += 4) {
+                        if (samples.some(sx => this.level.isSolid(sx, yy)
+                            || this.level.isHazard(sx, yy))) { blocked = true; break; }
+                    }
+                    if (blocked) continue;
+                    pl.x = x; pl.y = y; pl.onGround = true;
+                    break;
+                }
+            }
+            pl.vx = 0; pl.vy = 0;
+            pl.iFrames = Math.max(pl.iFrames || 0, 45);
+        }
+        // Old corridor fire must not remain frozen across the cinematic and
+        // hit as control returns. Boss attacks start in the resumed world.
+        if (clearBullets) {
+            this.enemies.bullets.length = 0;
+            particles.clearProjectileImpacts?.();
         }
     }
 
@@ -6367,6 +6551,7 @@ export class Game {
         if (this._bossArenaX == null) this._bossArenaX = bx;
         const by = this.level.height - 32;
         this.enemies.spawnBoss(bx, by, kind);
+        this.bossPractice.noteEncounter(kind);
         this.camera.shake(8);
         this._triggerBossEntrance();
         return true;
@@ -6664,6 +6849,8 @@ export class Game {
         // never strictly better, so forcing a pick keeps runs interesting).
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             const chosen = offer.choices[offer.index];
+            // Match the missing-stack tolerance used when building the offer.
+            this.runRelics ??= [];
             this.runRelics.push(chosen.id);
             this._relicOffer = null;
             audio.sfx('powerup');
@@ -6781,6 +6968,11 @@ export class Game {
         // R684: prefer the mid-stage checkpoint when one was banked — the
         // capture site guarantees it was a grounded, in-bounds position.
         const start = this._checkpoint || this.level.data.playerStart;
+        // Restore the standing hitbox before looking for free space. A death
+        // during a slide must not respawn a standing player in an 8px tunnel.
+        const collectedKey = this.player.hasExitKey;
+        this.player.resetForStage();
+        this.player.hasExitKey = collectedKey;
         const { x: sx, y: sy } = this._findSafeSpawn(
             start.x,
             start.y,
@@ -6790,7 +6982,10 @@ export class Game {
         this.player.y = sy;
         this.player.vx = 0; this.player.vy = 0;
         this.player.state = 'idle';
-        this.player.resetForStage();
+        // A pre-boss checkpoint can be behind the sealed arena gate. Seat
+        // the revived player before the gate's horizontal clamp can push
+        // their body into a table or pillar at that boundary.
+        if (this._bossLair) this._spaceBossArrival([this.player], false);
         // R315: snap camera to player so the materialize ring doesn't draw
         // off-screen and the player isn't briefly visible at the old camera
         // position before the camera follows.
@@ -6830,6 +7025,9 @@ export class Game {
         this.transition = 0;
         this.transitionTarget = null;
         this.currentStage = n;
+        this.bonziSightings.enterStage(n);
+        this.weaponGuidance.clear();
+        particles.clearProjectileImpacts?.();
         // R291: main campaign is 1-13. Training (15), boss-rush-mode (16),
         // time-trial (17), reality-distortion (18), core-breach (19) don't
         // count toward the unlock high-water mark.
@@ -6839,6 +7037,7 @@ export class Game {
         // Reset per-stage counters
         this.stageStats = { kills: 0, deaths: 0, damageTaken: 0, secrets: 0, weaponDamage: {}, shotsFired: 0 };
         this._checkpoint = null;   // R684: fresh stage, fresh checkpoint
+        this._keyWarnCD = 0;
         // R695: lifetime attempt counter (drives FAVORITE STAGE). Counts
         // every start including retries/restarts — "most played" means
         // attempts, not clears. Saved immediately; it's one write per stage.
@@ -7675,10 +7874,13 @@ export class Game {
                 // R475: pull stage data from whichever engine is active so
                 // non-platformer stages (Doom/beat/FPS) read their nextStage
                 // correctly. BLOCK 11 (Doom) needs to chain to BOARDROOM (5).
-                const data = this.level?.data || this.level ||
-                             this._doomEngine?.data ||
+                // Native entries retain the previous platformer Level for
+                // rendering. Its route belongs to the previous stage.
+                const data = this._doomEngine?.data ||
                              this._beatEmUp?.data ||
-                             this._fpsArena?.data;
+                             this._fpsArena?.data ||
+                             this._turretArena?.data ||
+                             this.level?.data || this.level;
                 const linked = data?.nextStage;
                 if (linked) {
                     nextStage = linked;
@@ -7699,11 +7901,11 @@ export class Game {
                 // Lets stage 3 chain into 25 (HOLD THE LINE) instead of
                 // jumping straight to 4. Same data fallback chain used in
                 // the post-game branch.
-                const data = this.level?.data || this.level ||
-                             this._doomEngine?.data ||
+                const data = this._doomEngine?.data ||
                              this._beatEmUp?.data ||
                              this._fpsArena?.data ||
-                             this._turretArena?.data;
+                             this._turretArena?.data ||
+                             this.level?.data || this.level;
                 nextStage = data?.nextStage || (this.currentStage + 1);
             }
             // R281/R291: per-stage escape cinematics. Insert a one-shot
@@ -8127,61 +8329,63 @@ export class Game {
         audio.sfx('unlock');
     }
 
+    _gameOverPlayer() {
+        return this._doomEngine?.player || this._beatEmUp?.player
+            || this._fpsArena?.player || this._turretArena?.player || this.player;
+    }
+
+    _continueGameOver() {
+        // Preserve the continue rule across every native engine. Their player
+        // object can differ from the platformer carrying earlier-stage score.
+        const previous = this._gameOverPlayer();
+        const engineScore = previous !== this.player ? Math.floor((previous?.score || 0) * 0.5) : null;
+        if (this.player) {
+            this.player.score = Math.floor((this.player.score || 0) * 0.5);
+            this.player.lives = 3;
+            this.player.resetForStage();
+        }
+        this.sharedLives = this.coopMode ? 6 : 3;
+        this._startStage(this.currentStage || 1);
+        const nextPlayer = this._gameOverPlayer();
+        if (engineScore != null && nextPlayer) nextPlayer.score = engineScore;
+        // Replays go straight to their own engine, without another intro or
+        // READY card. A fresh menu press chooses this; held fire cannot auto-retry.
+        this.scene = this._fpsMode ? SCENE.FPS_PLAY : this._beatMode ? SCENE.BEAT_PLAY
+            : this._doomMode ? SCENE.DOOM_PLAY : this._turretMode ? SCENE.TURRET_PLAY : SCENE.PLAY;
+        this.transition = 0;
+        this.transitionTarget = null;
+        this._fpsPendingPlay = this._beatPendingPlay = this._doomPendingPlay = this._turretPendingPlay = false;
+        this._readyTimer = -1;
+        audio.playTrack(STAGES[this.currentStage].music);
+        input.endFrame();
+        input.pressTimes.clear();
+        input2.releaseAll();
+    }
+
     _tickGameOver() {
         this.storyTimer++;
         if (this.gameOverIndex == null) this.gameOverIndex = 0;
-        // R692: an Endless run ends here (death is the only exit), so the
-        // death screen is its submit point. Best-effort, never blocks the UI.
         if (this.storyTimer === 1 && this.endlessMode) this._submitEndlessRun();
-        // 10-second auto-quit countdown begins after the 1.5s dramatic pause.
-        // Adds Contra-style urgency: pick a choice or the run ends.
-        if (this.storyTimer > 90) {
-            const elapsed = this.storyTimer - 90;
-            const remaining = Math.max(0, 600 - elapsed); // 10s at 60fps
-            this.gameOverCountdown = Math.ceil(remaining / 60);
-            // Tick SFX on each whole-second boundary (under 5s)
-            const prev = Math.ceil(Math.max(0, 600 - (elapsed - 1)) / 60);
-            if (this.gameOverCountdown !== prev && this.gameOverCountdown > 0 && this.gameOverCountdown <= 5) {
-                audio.sfx('select');
-            }
-            if (remaining === 0) {
-                audio.sfx('menu');
-                this._restartRun();
-                return;
-            }
-            if (input.isPressed('up') || input.isPressed('down')) {
-                this.gameOverIndex = (this.gameOverIndex + 1) % GAME_OVER_OPTIONS.length;
-                audio.sfx('select');
-            }
-            if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
-                audio.sfx('menu');
-                if (this.gameOverIndex === 0) {
-                    // CONTINUE: re-enter the current stage. Preserves run score / time totals
-                    // (small comeback penalty: score is halved as a soft cost).
-                    // R262: this.player may be null after an FPS-arena death
-                    // (no platformer player object). Guard the score access.
-                    // R380: also restore lives to 3 — without this, gameOver
-                    // happened at lives === -1, CONTINUE reused the player,
-                    // resetForStage didn't touch lives, so the very next
-                    // death dropped to -2 and went straight back to gameOver.
-                    // Player ended up with "1 life" feeling.
-                    if (this.player) {
-                        this.player.score = Math.floor((this.player.score || 0) * 0.5);
-                        this.player.lives = 3;
-                    }
-                    this._startStage(this.currentStage || 1);
-                } else {
-                    this._restartRun();
-                }
-            }
+        // The result screen waits for a choice. Presentation never blocks an
+        // intentional retry, and stepping away cannot silently abandon a run.
+        this.gameOverCountdown = null;
+        if (input.isPressed('up') || input.isPressed('down')) {
+            this.gameOverIndex = (this.gameOverIndex + 1) % GAME_OVER_OPTIONS.length;
+            audio.sfx('select');
+        }
+        if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
+            audio.sfx('menu');
+            if (this.gameOverIndex === 0) this._continueGameOver();
+            else this._restartRun();
         }
     }
     _drawGameOver() {
         const ctx = this.ctx;
+        const resultPlayer = this._gameOverPlayer();
         // Black + creeping red vignette
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, GAME.W, GAME.H);
-        const pulse = 0.10 + Math.sin(this.storyTimer * 0.08) * 0.04;
+        const pulse = options.get('reducedMotion') ? 0.1 : 0.10 + Math.sin(this.storyTimer * 0.08) * 0.04;
         ctx.fillStyle = `rgba(168, 32, 40, ${pulse})`;
         ctx.fillRect(0, 0, GAME.W, GAME.H);
 
@@ -8201,8 +8405,7 @@ export class Game {
             }
         }
         for (const m of this._goEmbers) {
-            m.y += m.vy;
-            m.phase += 0.05;
+            if (!options.get('reducedMotion')) { m.y += m.vy; m.phase += 0.05; }
             if (m.y < -2) { m.y = GAME.H + 2; m.x = Math.random() * GAME.W; }
             const a = 0.25 + Math.sin(m.phase) * 0.25;
             ctx.globalAlpha = Math.max(0, a);
@@ -8212,7 +8415,7 @@ export class Game {
         ctx.globalAlpha = 1;
 
         // Title — dramatic 3× outlined, slight settle-down animation
-        const titleY = Math.min(28, 16 + this.storyTimer * 0.6);
+        const titleY = options.get('reducedMotion') ? 28 : Math.min(28, 16 + this.storyTimer * 0.6);
         drawTextOutlined(ctx, 'GAME OVER', GAME.W / 2, titleY, '#ff5050', '#1a0000', 3, 'center');
 
         // R567k: dead Clippy sprite anchored to the LEFT of the stat panel.
@@ -8261,17 +8464,17 @@ export class Game {
             const rows = this.endlessMode ? [
                 { label: 'WAVE REACHED',  value: this._endless?.cleared || 0, color: '#fff' },
                 { label: 'RELICS HELD',   value: (this.runRelics?.length || 0), color: '#ffd040' },
-                { label: 'KILLS',         value: this.player?.kills || 0, color: '#fff' },
-                { label: 'MAX COMBO',     value: this.player?.maxCombo || 0, color: '#ffe070' },
+                { label: 'KILLS',         value: resultPlayer?.kills || 0, color: '#fff' },
+                { label: 'MAX COMBO',     value: resultPlayer?.maxCombo || 0, color: '#ffe070' },
                 { label: 'TIME',          value: String(min).padStart(2,'0') + ':' + String(sec).padStart(2,'0'), color: '#fff' },
-                { label: 'SCORE',         value: ('000000' + (this.player?.score || 0)).slice(-6), color: '#ffe070' },
+                { label: 'SCORE',         value: ('000000' + (resultPlayer?.score || 0)).slice(-6), color: '#ffe070' },
             ] : [
                 { label: 'STAGE REACHED', value: this.currentStage || 1, color: '#fff' },
                 { label: 'STAGES CLEARED', value: stagesCleared, color: '#80c0a0' },
-                { label: 'KILLS',         value: this.player?.kills || 0, color: '#fff' },
-                { label: 'MAX COMBO',     value: this.player?.maxCombo || 0, color: '#ffe070' },
+                { label: 'KILLS',         value: resultPlayer?.kills || 0, color: '#fff' },
+                { label: 'MAX COMBO',     value: resultPlayer?.maxCombo || 0, color: '#ffe070' },
                 { label: 'TIME',          value: String(min).padStart(2,'0') + ':' + String(sec).padStart(2,'0'), color: '#fff' },
-                { label: 'SCORE',         value: ('000000' + (this.player?.score || 0)).slice(-6), color: '#ffe070' },
+                { label: 'SCORE',         value: ('000000' + (resultPlayer?.score || 0)).slice(-6), color: '#ffe070' },
             ];
             for (let i = 0; i < rows.length; i++) {
                 if (i > rowReveal) break;
@@ -8290,35 +8493,25 @@ export class Game {
                 drawText(ctx, 'NEW BEST!', GAME.W / 2, panelY - 9, col, 1, 'center');
             }
         }
-        // Two-option menu reveal after panel settle
-        if (this.storyTimer > 90) {
-            const baseY = GAME.H - 32;
-            this._goPulse = (this._goPulse || 0) + 1;
-            for (let i = 0; i < GAME_OVER_OPTIONS.length; i++) {
-                const y = baseY + i * 14;
-                const isSel = i === (this.gameOverIndex || 0);
-                if (isSel) {
-                    const phase = Math.sin(this._goPulse * 0.18) * 0.5 + 0.5;
-                    ctx.fillStyle = `rgb(${160 + Math.floor(phase * 40)},${16},${32})`;
-                    ctx.fillRect(80, y - 2, GAME.W - 160, 12);
-                    drawText(ctx, '>', 86, y, '#ffe070', 1, 'left');
-                    drawText(ctx, '<', GAME.W - 92, y, '#ffe070', 1, 'left');
-                }
-                drawText(ctx, GAME_OVER_OPTIONS[i], GAME.W / 2, y, isSel ? '#fff' : '#c0a0d0', 1, 'center');
+        // Retry and its cost are visible from the first frame, independently
+        // of the optional stat reveal above. Keep all rows inside 256x224.
+        drawText(ctx, 'RESTART STAGE / SCORE -50%', GAME.W / 2, 165, '#dfbb91', 1, 'center');
+        drawText(ctx, this.coopMode ? 'RESTORES 6 SHARED LIVES' : 'RESTORES 3 LIVES',
+            GAME.W / 2, 174, '#a0b0c0', 1, 'center');
+        for (let i = 0; i < GAME_OVER_OPTIONS.length; i++) {
+            const y = 187 + i * 16;
+            this._menuTarget(SCENE.GAME_OVER, 44, y - 3, GAME.W - 88, 16,
+                () => { this.gameOverIndex = i; });
+            const selected = i === (this.gameOverIndex || 0);
+            if (selected) {
+                ctx.fillStyle = '#812638';
+                ctx.fillRect(44, y - 3, GAME.W - 88, 14);
+                drawText(ctx, '>', 50, y, '#ffe070', 1, 'left');
             }
-            // Countdown — last 10s feels urgent; flashes red under 5s.
-            // R212: was a bare scale-2 "9" floating in the bottom-right
-            // with no label — looked like a typo. Now a labelled "AUTO
-            // QUIT 9" row centered below the menu options, so the user
-            // understands what the digit means before the timer fires.
-            if (this.gameOverCountdown != null && this.gameOverCountdown > 0) {
-                const urgent = this.gameOverCountdown <= 5;
-                const flash = urgent && (this.storyTimer % 30 < 15);
-                const color = !urgent ? '#806890' : flash ? '#ff5050' : '#ffe070';
-                const ty = baseY + GAME_OVER_OPTIONS.length * 14 + 6;
-                drawText(ctx, 'AUTO QUIT IN ' + this.gameOverCountdown, GAME.W / 2, ty, color, 1, 'center');
-            }
+            drawText(ctx, GAME_OVER_OPTIONS[i], GAME.W / 2, y,
+                selected ? '#fff' : '#c0a0d0', 1, 'center');
         }
+        drawText(ctx, 'CHOOSE WHEN READY', GAME.W / 2, 216, '#9b8b9e', 1, 'center');
     }
 
     _tickGameComplete() {
@@ -8914,6 +9107,11 @@ export class Game {
     }
 
     _restartRun() {
+        this.bonziSightings.reset();
+        this.weaponGuidance.clear();
+        if (this.bossPractice.active) this.bossPractice.leave('title');
+        this.enemies?.defeats.clear();
+        particles.clearProjectileImpacts?.();
         // R277: cut any in-flight music immediately so the title screen
         // doesn't overlap with leftover gameplay audio during the fade.
         audio.stopTrack();
