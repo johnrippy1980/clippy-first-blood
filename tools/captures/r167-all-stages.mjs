@@ -35,6 +35,15 @@ for (let stage = 1; stage <= 13; stage++) {
         const trig = g.level?.data?.bossTrigger?.x;
         if (trig) g.player.x = trig + 8;
 
+        // Stages with an exit key hold the boss back until it is collected.
+        // Prove the gate holds without the key, then pick the key up.
+        if (g.level?.data?.exitKey) {
+            for (let i = 0; i < 10; i++) g._tickPlay();
+            if (g.scene === 'bossIntro') return { stage: s, error: 'boss fired without the exit key' };
+            g.player.hasExitKey = true;
+            g.player.x = trig + 8;
+        }
+
         // Tick until boss intro fires (or timeout)
         for (let i = 0; i < 30; i++) {
             try { g._tickPlay(); } catch (e) { return { stage: s, error: 'tickPlay: ' + e.message }; }

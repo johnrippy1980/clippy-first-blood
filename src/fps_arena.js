@@ -17,7 +17,7 @@
 // for 50f to simulate forward dolly. Player cannot back up.
 //
 // Player: strafes left/right along a ground rail at the bottom. Aims
-// straight up (or diag with horizontal input). X = shoot. No jump.
+// straight up (or diag with horizontal input). X = shoot. Jumps the laser.
 
 import { GAME } from './constants.js';
 import { input, input2 } from './input.js';
@@ -26,8 +26,9 @@ import { achievements } from './achievements.js';
 import { sprites } from './sprites.js';
 import { particles } from './particles.js';
 import { RAGE_BARKS } from './player.js';
-import { drawText, drawTextOutlined } from './pixelfont.js';
+import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
+import { actionPrompt } from './control_prompts.js';
 
 // ============== Layout ==============
 const RAIL_Y       = GAME.H - 28;            // ground rail y
@@ -49,13 +50,19 @@ const TURRET_W = 28, TURRET_H = 22;
 const TURRET_HP = 6;
 const TURRET_FIRE_PERIOD = 80;
 const TURRET_BULLET_SPEED = 1.7;
+// At true distance the painting is 13px tall, a smudge firing out of an empty
+// room. Draw it about the size of the box that takes the shots.
+const TURRET_ART = 2.2;
 
 const GRUNT_HP = 3;
 const GRUNT_FIRE_PERIOD = 120;
 const GRUNT_RUN_FRAMES = 240;     // time to traverse from far → near
 
 const BARRIER_PERIOD = 110;       // electric barrier cycle (on/off)
-const BARRIER_ON_FRAMES = 50;
+// A jump keeps the feet up for about 30 frames, so a pulse has to be shorter
+// than that to be jumped at all. It was 50.
+const BARRIER_ON_FRAMES = 20;
+const BARRIER_HALF_H = 10;        // half the height of the painted band
 
 const SHIELD_HP   = 4;
 const CORE_HP     = 30;
@@ -161,7 +168,6 @@ export class FpsArena {
         // SFX key (e.g. 'fluorescent') that re-triggers every ~1.5s.
         this.ambientKey = stageData.ambientKey || null;
         this.ambientT = 0;
-        this._refreshBg();
         // R307→R308: atmospheric particle pool — drifting embers/sparks/haze
         // across the corridor. Per-stage spec; INDOOR corridors get either
         // null (no embers) or a soft indoor variant (dust motes / stage haze).
@@ -240,7 +246,9 @@ export class FpsArena {
             }
         } else if (n === 2) {
             // SEGMENT 3 — barrier + two turrets. Player must time strafe.
-            this.barriers.push({ phase: 0, alive: true });
+            // It starts at the beginning of its OFF time, so the player sees it
+            // power up once before it bites.
+            this.barriers.push({ phase: BARRIER_ON_FRAMES, alive: true });
             this.turrets.push({
                 originX: 56, t: 0.5,
                 w: TURRET_W, h: TURRET_H,
@@ -273,7 +281,7 @@ export class FpsArena {
                 // CRTRON intro (R567i).
                 audio.sfx?.('bossSpotted');
                 this._bossNameplateT = 90;
-                this._bossNameplateLabel = (this.data.bossName || 'CORE').toUpperCase();
+                this._bossNameplateLabel = (this.data.bossDisplayName || 'CORE').toUpperCase();
                 const radius = 28;
                 for (let i = 0; i < 3; i++) {
                     this.shields.push({
@@ -340,9 +348,11 @@ export class FpsArena {
         return best || this.players[0];
     }
 
-    _refreshBg() {
+    // Looked up per frame, not stored: a room that finishes downloading after the
+    // stage was built has to be able to appear.
+    get bgImg() {
         const key = this.bgKeys[Math.min(this.segment, this.bgKeys.length - 1)];
-        this.bgImg = sprites.images.get(key) || sprites.images.get(this.data.bgKey) || null;
+        return sprites.images.get(key) || sprites.images.get(this.data.bgKey) || null;
     }
 
     // R307: drift ambient embers — they rise toward the vanishing point with
@@ -498,7 +508,6 @@ export class FpsArena {
             if (this.advanceT >= 60) {
                 this.segment++;
                 this._loadSegment(this.segment);
-                this._refreshBg();
                 this.advanceT = 0;
                 // R280: _loadSegment already sets phase appropriately:
                 // segments 0-2 leave it as 'fight', segment 3 sets either
@@ -889,7 +898,7 @@ export class FpsArena {
         // R489: kill counter for achievements
         owner.kills = (owner.kills || 0) + 1;
         if (mult > 1 && x != null && y != null) {
-            particles.floatingText?.(x, y - 6, `COMBO ×${mult}!`,
+            particles.floatingText?.(x, y - 6, `COMBO x${mult}!`,
                 mult >= 4 ? '#ff80ff' : mult >= 3 ? '#ff8050' : '#ffe070',
                 50, -0.6, 1);
             audio.sfx?.('combo' + Math.min(4, mult - 1));
@@ -903,6 +912,7 @@ export class FpsArena {
     _onPlayerDeath() {
         this.player.lives--;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
+        if (this.game) this.game.totalDeaths++;   // and the run's own count
         this.enemyBullets = [];
         if (this.player.lives < 0) {
             this.game._fadeTo('gameOver');
@@ -1069,6 +1079,7 @@ export class FpsArena {
     _tickBarriers() {
         for (const b of this.barriers) {
             b.phase = (b.phase + 1) % BARRIER_PERIOD;
+            if (b.phase === 0) b.pulses = (b.pulses || 0) + 1;
             const on = b.phase < BARRIER_ON_FRAMES;
             if (!on) continue;
             // R350: electric laser ACTUALLY damages the player when their
@@ -1078,11 +1089,10 @@ export class FpsArena {
             // foot position. Their chest at jump-apex clears the danger.
             // R709: the sweep spans the whole rail — test EVERY living
             // player, each must time their own jump.
-            // Danger zone: 18 px above and below the rail line.
+            // Danger zone: the painted band, so clearing the picture is enough.
             // When grounded, feet are at RAIL_Y which is inside the zone.
-            // When jumping, feet rise above RAIL_Y - 18 → safe.
-            const dangerTop = RAIL_Y - 18;
-            const dangerBot = RAIL_Y + 18;
+            const dangerTop = RAIL_Y - BARRIER_HALF_H;
+            const dangerBot = RAIL_Y + BARRIER_HALF_H;
             for (const p of this.players) {
                 if (p._duoDownT != null || p.hp <= 0) continue;
                 const playerFeetY = p.y + p.h;     // bottom of player AABB
@@ -1573,6 +1583,10 @@ export class FpsArena {
             const fakeCam = { viewX: 0, viewY: 0 };
             this.game._ambientProps.draw(ctx, fakeCam);
         }
+        // RAGE, COMBO and rage sparks go to the shared particle system, which
+        // this engine never drew: five seconds of invincibility with no word why.
+        particles.draw(ctx, { viewX: 0, viewY: 0 });
+        particles.drawFloats(ctx, { viewX: 0, viewY: 0 }, drawText, drawTextOutlined);
         // R314: restore shake-transformed canvas before HUD so the HUD stays
         // pinned to the screen and doesn't rattle.
         if (hasShake) ctx.restore();
@@ -1626,7 +1640,7 @@ export class FpsArena {
                 const fade = 1 - (since / 240);
                 ctx.save();
                 ctx.globalAlpha = fade;
-                const txt = `×${this._comboCount}`;
+                const txt = `x${this._comboCount}`;
                 const col = this._comboCount >= 5 ? '#ff80ff' :
                             this._comboCount >= 4 ? '#ff8050' :
                             this._comboCount >= 3 ? '#ffe070' : '#80ff80';
@@ -1686,7 +1700,7 @@ export class FpsArena {
                 // advances after 120 frames — surface that to the player
                 // instead of "PRESS X" so they don't think they're stuck.
                 const autoNext = this.data.nextStage;
-                const hint = autoNext ? '...' : 'PRESS X';
+                const hint = autoNext ? '...' : `PRESS ${actionPrompt('shoot', { compact: true })}`;
                 const a = 0.6 + 0.4 * Math.sin(t * 0.15);
                 ctx.globalAlpha = a;
                 drawText(ctx, hint, GAME.W / 2, GAME.H / 2 + 12, '#a890b0', 1, 'center');
@@ -1848,7 +1862,12 @@ export class FpsArena {
             'SEGMENT 3 / BARRIER',
             'CORE',
         ];
-        drawText(ctx, labels[this.segment] || '', GAME.W / 2, 6, '#80a0c0', 1, 'center');
+        // Between the hearts and the room counter. Easy has twelve hearts, which
+        // leaves space only for the room's own name.
+        const left = 12 + this.player.maxHp * 8, right = GAME.W - 32;
+        let label = labels[this.segment] || '';
+        if (textWidth(label) > right - left - 4) label = label.split(' / ').pop();
+        drawText(ctx, label, (left + right) / 2, 6, '#80a0c0', 1, 'center');
         // R474: big segment-intro overlay during the 60f 'advance' phase.
         // Letterbox bars slide in + the upcoming segment label scales up so
         // the transition feels intentional instead of a quiet backdrop swap.
@@ -1913,7 +1932,7 @@ export class FpsArena {
                 // reads as one continuous hazard band. Each tile is 32px
                 // wide on screen — 8 tiles fill the 256px canvas.
                 const tileW = 32;
-                const tileH = 20;
+                const tileH = BARRIER_HALF_H * 2;
                 const dy = Math.round(y - tileH / 2);
                 for (let x = 0; x < GAME.W; x += tileW) {
                     ctx.drawImage(img, 0, 0, img.width, img.height,
@@ -1929,6 +1948,14 @@ export class FpsArena {
                 ctx.fillStyle = on ? 'rgba(120, 200, 255, 0.6)' : 'rgba(120, 200, 255, 0.15)';
                 ctx.fillRect(16, y - 1, GAME.W - 32, 2);
             }
+            // Until the second pulse, say what to do about it. This is the only
+            // place in the corridor where jumping matters.
+            if (!(b.pulses > 1)) {
+                const key = actionPrompt('jump', { compact: true });
+                // The touch button is itself called JUMP
+                drawTextOutlined(ctx, `${key === 'JUMP' ? key : `${key} TO JUMP`} THE LASER`,
+                    GAME.W / 2, 132, '#a0e0ff', '#000000', 1, 'center');
+            }
         }
     }
 
@@ -1938,7 +1965,7 @@ export class FpsArena {
         for (const t of this.turrets) {
             if (!t.alive) continue;
             const scale = depthScale(t.t);
-            const th = t.h * scale;
+            const th = t.h * scale * TURRET_ART;
             // R471: preserve source sprite aspect ratio — was using t.w * scale
             // for width which forced 28×22 dest on a 20×22 source, producing a
             // 1.4× horizontal stretch that grew with depthScale. Now derive

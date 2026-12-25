@@ -29,16 +29,13 @@ const result = await page.evaluate(async () => {
     g.player.aim = { x: 1, y: 0 };  // horizontal aim
     g.player.bullets = [];
 
-    // Place 3 enemies along the ray at increasing perp distance.
-    // baseline=0px (dead-on), grazeR=4px, way-off=20px
-    // Enemy is ~8 tall, ~14 wide. perp dist is |muzzleY - enemyCenterY|.
-    // For HALF_WIDTH=6 + half-height=4 → grazeR=10. So:
-    //   - yOff that puts enemy center exactly 6-9 px below muzzleY = grazing hit
-    //   - yOff that puts enemy 16+ px away = clear miss
+    // Three enemies at growing distances below the line the shot does damage
+    // along (R728: that is not the painted barrel). The band is 12px either side.
+    // `gap` is the clear space between the line and the top of the enemy's art.
     const samples = [
-        { name: 'on-axis',  yOff: 0  },
-        { name: 'grazing',  yOff: -8 },  // pull enemy up so center sits ~5px off ray
-        { name: 'off-band', yOff: 22 },
+        { name: 'on-axis',  gap: null },   // centred on the line
+        { name: 'grazing',  gap: 8 },
+        { name: 'off-band', gap: 16 },
     ];
     const out = [];
     for (const s of samples) {
@@ -47,21 +44,22 @@ const result = await page.evaluate(async () => {
         // Set and knocks it back, so later samples on the same enemy read
         // stale/inconsistent damage. Kill any prior enemy, spawn a new grunt.
         g.enemies.enemies.forEach(x => { x.alive = false; });
-        g.enemies.spawn(g.player.x + 80, g.player.y + s.yOff, 'folder');
+        g.enemies.spawn(g.player.x + 80, g.player.y, 'folder');
         const e = g.enemies.enemies[g.enemies.enemies.length - 1];
         if (!e) { out.push({ ...s, skipped: true }); continue; }
         e._grace = 0;
         e.activated = true;
         // Park enemy fairly far so it's clearly past any nearby walls
         e.x = g.player.x + 80;
-        e.y = g.player.y + s.yOff;
+        const line = g.player._damageOrigin(), box = e.hurtBox();
+        e.y += s.gap == null ? line.y - (box.y + box.h / 2) : line.y + s.gap - box.y;
         e.vx = 0; e.vy = 0;
         e.hp = 10;
         e.alive = true;
         const hpBefore = e.hp;
-        const mz = g.player._muzzleWorldPos();
+        const mz = line, body = e.hurtBox();
         const eCxBefore = e.x + e.w / 2;
-        const eCyBefore = e.y + e.h / 2;
+        const eCyBefore = body.y + body.h / 2;
         const perpDist = Math.abs(eCyBefore - mz.y);  // horizontal aim → perp is |dy|
         const axialDist = eCxBefore - mz.x;
         g.player.fireCooldown = 0;
@@ -76,7 +74,7 @@ const result = await page.evaluate(async () => {
         out.push({ ...s, hpBefore, hpAfter, dmg: hpBefore - hpAfter,
             mzY: Math.round(mz.y), mzX: Math.round(mz.x),
             eCy: Math.round(eCyBefore), perpDist: Math.round(perpDist),
-            axialDist: Math.round(axialDist), eh: e.h, ew: e.w });
+            axialDist: Math.round(axialDist), eh: body.h, ew: body.w });
     }
     return out;
 });

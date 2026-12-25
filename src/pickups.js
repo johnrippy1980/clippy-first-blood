@@ -22,7 +22,9 @@ class Crate {
             for (let i = player.bullets.length - 1; i >= 0; i--) {
                 const b = player.bullets[i];
                 if (b.stuck || b._decorative) continue; // Visual remnants cannot hit again.
-                if (b.x > this.x && b.x < this.x + this.w && b.y > this.y && b.y < this.y + this.h) {
+                // A standing shot travels 18px above the floor and a crate is
+                // 14px tall, so one resting on the ground needs some slack.
+                if (b.x > this.x && b.x < this.x + this.w && b.y > this.y - 6 && b.y < this.y + this.h) {
                     this.hp -= b.damage;
                     this.hitFlash = 4;
                     particles.hitSpark(b.x, b.y, '#a07050');
@@ -131,8 +133,9 @@ class BreakableWall {
             for (let i = player.bullets.length - 1; i >= 0; i--) {
                 const b = player.bullets[i];
                 if (b.stuck || b._decorative) continue;
+                // Slack on top for the same reason: a wall on the ground is 16px.
                 if (b.x > this.x && b.x < this.x + this.w
-                    && b.y > this.y && b.y < this.y + this.h) {
+                    && b.y > this.y - 4 && b.y < this.y + this.h) {
                     this.hp -= b.damage;
                     this.hitFlash = 5;
                     // Crack tier scales linearly with damage taken.

@@ -267,3 +267,62 @@ body[data-touch='true'][data-playing='false'] #menu-nav { display: flex; }
     body[data-touch='true'][data-playing='false'] .screen-bezel,
     body[data-touch='true'][data-playing='false'] .screen-status { width: min(100%, calc((100dvh - 142px) * 256 / 224)); }
 }
+
+/* Touch play, portrait: the deck sits under the picture instead of on it. The toolbar already has Pause. */
+@media (orientation: portrait) {
+    body[data-touch='true'][data-playing='true'] { --pad: clamp(132px, 37vw, 230px); }
+    /* On a nearly square screen (an unfolded phone) the picture gives way, or the buttons end up below the edge. */
+    body[data-touch='true'][data-playing='true'] .screen-bezel,
+    body[data-touch='true'][data-playing='true'] .screen-status { width: min(100%, calc((100dvh - var(--pad) - 130px) * 256 / 224)); }
+    body[data-touch='true'][data-playing='true'] .screen-bezel { margin-bottom: calc(var(--pad) + 16px); }
+    body[data-touch='true'][data-playing='true'] #touch-overlay { inset: calc(100% + 10px) 0 auto 0; height: var(--pad); }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .dpad,
+    body[data-touch='true'][data-playing='true'] #touch-overlay .actions { bottom: 0; width: var(--pad); height: var(--pad); }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .dpad { left: 0; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .actions { right: 0; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-pause { display: none; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-shield,
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-cycle {
+        left: calc(50% - 24px); right: auto; width: 48px; height: 48px; min-width: 48px; font-size: 11px;
+    }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-shield { top: 0; bottom: auto; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-cycle { top: auto; bottom: 0; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-tag { left: calc(50% - 22px); top: calc(50% - 22px); bottom: auto; width: 44px; height: 44px; }
+}
+@media (orientation: portrait) and (max-height: 700px) {
+    body[data-touch='true'][data-playing='true'] .wordmark { display: none; }
+    body[data-touch='true'][data-playing='true'] .cabinet-footer { display: none; }
+}
+/* Touch play, tablets in landscape: the same outside grips R713 gave phones. */
+@media (orientation: landscape) and (min-height: 561px) {
+    body[data-touch='true'][data-playing='true'] .field-guide { display: none; }
+    body[data-touch='true'][data-playing='true'] .cabinet-body { display: block; max-width: none; }
+    body[data-touch='true'][data-playing='true'] .screen-bezel {
+        --grip-width: clamp(150px, 17vw, 210px);
+        width: min(100%, calc((100dvh - 190px) * 256 / 224 + var(--grip-width) * 2));
+        padding: 9px var(--grip-width);
+    }
+    body[data-touch='true'][data-playing='true'] #touch-overlay { inset: 9px 6px; --grip: calc(clamp(150px, 17vw, 210px) - 14px); }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .dpad,
+    body[data-touch='true'][data-playing='true'] #touch-overlay .actions { bottom: 14px; width: var(--grip); height: var(--grip); }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .dpad { left: 0; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .actions { right: 0; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-shield,
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-cycle { top: 34%; bottom: auto; width: 60px; height: 60px; font-size: 12px; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-shield { left: calc(var(--grip) / 2 - 30px); }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-cycle { left: auto; right: calc(var(--grip) / 2 - 30px); }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-pause { top: 12px; right: calc(var(--grip) / 2 - 26px); width: 52px; height: 52px; }
+    body[data-touch='true'][data-playing='true'] #touch-overlay .act-tag { top: 12px; bottom: auto; left: calc(var(--grip) / 2 - 24px); }
+}
+
+/* Phone landscape menus: the deck moves beside the picture so the picture can use the full height. */
+@media (orientation: landscape) and (max-height: 560px) {
+    body[data-touch='true'][data-playing='false'] .game-column { position: relative; }
+    body[data-touch='true'][data-playing='false'] .screen-bezel,
+    body[data-touch='true'][data-playing='false'] .screen-status { width: min(100%, calc((100dvh - 84px) * 256 / 224)); }
+    body[data-touch='true'][data-playing='false'] #menu-nav { position: absolute; right: 0; top: 50%; transform: translateY(-50%); display: grid; grid-template-columns: repeat(2, 56px); width: auto; margin: 0; }
+}
+
+/* Fast tapping on the controls must not zoom the page on phones. */
+button, .screen-bezel, #touch-overlay { touch-action: manipulation; }
+#touch-overlay .dpad, #touch-overlay .act-btn { touch-action: none; }

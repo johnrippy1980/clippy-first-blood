@@ -64,8 +64,9 @@ const result = await page.evaluate(async () => {
     // completion without dispatching real keystrokes.
     if (g._bossIntro) g._bossIntro.autoAdvance = true;
     const phaseStart = g._bossIntro ? (g._bossIntro.phase || 'villain') : null;
-    // Tick through villain phase (150f)
-    for (let i = 0; i < 150; i++) g._tickBossIntro();
+    // Tick until the villain card hands over. A pending press now releases it
+    // after a short minimum read, so the length is not fixed; 150f is the cap.
+    for (let i = 0; i < 150 && (g._bossIntro?.phase || 'villain') === 'villain'; i++) g._tickBossIntro();
     const phaseAfterVillain = g._bossIntro ? g._bossIntro.phase : null;
     const ageAfterVillain = g._bossIntro ? g._bossIntro.age : null;
     // Re-arm autoAdvance for the counter phase — phase transitions reset age

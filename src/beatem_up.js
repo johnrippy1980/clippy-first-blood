@@ -24,10 +24,11 @@ import { input, input2 } from './input.js';
 import { audio } from './audio.js';
 import { achievements } from './achievements.js';
 import { sprites } from './sprites.js';
-import { drawText, drawTextOutlined } from './pixelfont.js';
+import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { particles } from './particles.js';
 import { RAGE_BARKS } from './player.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
+import { actionPrompt } from './control_prompts.js';
 
 // Playable street region — Clippy moves WITHIN this band, no jumping.
 //   STREET_TOP    = far edge of the street (smaller y = "further away")
@@ -39,9 +40,18 @@ const STREET_BOTTOM = GAME.H - 22;
 // SNES-painted platformer stages. Bumped everything ~75% so the
 // silhouettes fill the screen properly.
 const PLAYER_W = 28, PLAYER_H = 40;
+// STREET_TOP is where the painted wall is; a sprite's top may go that high but
+// its feet may not. At 124 the drawn feet stand on the far edge of the floor.
+const PLAYER_FAR_Y = 124;
 const PLAYER_SPEED_X = 1.6;
 const PLAYER_SPEED_Y = 1.1;        // y-axis movement is "moving in depth"
 const BULLET_FIRE_COOLDOWN = 6;
+// How far inside the screen edge an enemy walks before it stops to attack: the
+// player's own centre can only get within 22px of the edge.
+const EDGE_ROOM = 34;
+// Ticks an attacker rears back before the first blow or shot: half a second, so
+// a new player can see it coming and step away.
+const WINDUP = 34;
 
 // Depth-scale: enemies higher on screen (smaller y) draw smaller +
 // dimmer, mimicking distance.
@@ -64,6 +74,11 @@ const PHASE2_BARKS = [
 ];
 
 export class BeatEmUp {
+    // Looked up per frame, not stored: a street that finishes downloading after
+    // the stage was built has to be able to appear.
+    get bgImg() { return sprites.images.get(this.data.bgKey) || null; }
+    get bgImgDark() { return sprites.images.get(this.data.bgKey + '_dark') || null; }
+
     constructor(stageData, ctx, game) {
         this.ctx = ctx;
         this.game = game;
@@ -102,6 +117,9 @@ export class BeatEmUp {
         this.enemyBullets = [];
         this.enemies = [];
         this.particles = [];
+        // Hearts and spare throws lying on the street. The stage data always had
+        // them; nothing read it, so the finale offered no relief.
+        this.pickups = (stageData.pickupSpawns || []).map(k => ({ ...k }));
 
         // Wave management
         this.waveIdx = 0;
@@ -127,12 +145,10 @@ export class BeatEmUp {
         this._bossNameplateT = 0;
         this._bossNameplateLabel = '';
 
-        this.bgImg = sprites.images.get(stageData.bgKey) || null;
         // R362: cross-fade companion. If a `<bgKey>_dark` variant exists
         // we layer it on top with per-frame alpha to make the windows
         // flicker + fires pulse on the actual painted pixel positions
         // (vs the discarded R361 random-vector approach).
-        this.bgImgDark = sprites.images.get(stageData.bgKey + '_dark') || null;
         this.spriteKeys = stageData.spriteKeys || {};
 
         // R361: atmospheric ambient layer — REBUILT.
@@ -773,8 +789,11 @@ export class BeatEmUp {
                      : side === 'left' ? this.scroll - 20
                      : this.scroll + GAME.W + 20;
         const dy = depth != null ? depth : 0.3 + Math.random() * 0.6;
-        const spawnY = STREET_TOP + (STREET_BOTTOM - STREET_TOP) * dy;
         const stats = ENEMY_STATS[type] || ENEMY_STATS.scavenger;
+        const h = Math.round(stats.h * hMul);
+        // Feet on the street: a drone placed lower than Clippy can stand flew
+        // under every shot he fired.
+        const spawnY = Math.min(STREET_TOP + (STREET_BOTTOM - STREET_TOP) * dy, STREET_BOTTOM - h);
         // R337: spawn-spec can flag this enemy as the stage boss. Boss
         // enemies get an HP multiplier, an HP bar at the bottom of the
         // screen (rendered separately), and a name banner. Defaults
@@ -789,7 +808,7 @@ export class BeatEmUp {
         const e = {
             type,
             x: spawnX, y: spawnY,
-            w: Math.round(stats.w * wMul), h: Math.round(stats.h * hMul),
+            w: Math.round(stats.w * wMul), h,
             vx: 0, vy: 0,
             hp,
             maxHp: hp,
@@ -799,6 +818,7 @@ export class BeatEmUp {
             attackCD: 0,
             attackRange: stats.attackRange,
             fireRange: stats.fireRange,
+            attackEvery: stats.attackEvery,
             hitFlash: 0,
             // Helicopters hover and dive — y oscillates above the street.
             isFlying: type === 'helicopter',
@@ -840,6 +860,11 @@ export class BeatEmUp {
         // R420: hitstop — freeze ALL ticks for a few frames after big impacts
         if (this._hitStopFrames > 0) {
             this._hitStopFrames--;
+            // Every punch that lands freezes the street now. Keep what is pressed
+            // meanwhile for the next live tick, or one jump in ten did nothing.
+            for (const p of this.players) for (const a of ['jump', 'shoot', 'grenade']) {
+                if (p._duoDownT == null && this._inputFor(p).isPressed(a)) (p._latePress ||= new Set()).add(a);
+            }
             return;
         }
         // R420: slow-mo — skip every other tick to halve game speed
@@ -955,6 +980,7 @@ export class BeatEmUp {
         } else {
             this._hbTick = 0;
         }
+        this._tickPickups();
         this._tickBullets();
         this._tickEnemies();
         this._tickEnemyBullets();
@@ -1008,6 +1034,9 @@ export class BeatEmUp {
     // input and P2 on input2 through the exact same body.
     _tickPlayer(p, src = input) {
         const ax = src.axis();
+        const late = p._latePress;       // pressed while the street was frozen
+        p._latePress = null;
+        const pressed = a => src.isPressed(a) || !!late?.has(a);
         // R516: melee gun pickup collision — once spawned, walking onto it
         // re-enables ranged fire and clears the pickup.
         if (this._meleeGunPickup) {
@@ -1033,7 +1062,7 @@ export class BeatEmUp {
         p.y += p.vy;
         // R409: jump physics. Z = jump (matches global keymap).
         // Initial impulse -4.4 gives ~26px peak rise at gravity 0.32.
-        if (p.airY <= 0 && src.isPressed('jump')) {
+        if (p.airY <= 0 && pressed('jump')) {
             p.airVy = -4.4;
             p.airY = 0.01;   // unstick from ground so airborne checks pass
         }
@@ -1054,7 +1083,7 @@ export class BeatEmUp {
         const worldRight = this.scroll + GAME.W - p.w - 8;
         if (p.x < worldLeft) p.x = worldLeft;
         if (p.x > worldRight) p.x = worldRight;
-        if (p.y < STREET_TOP) p.y = STREET_TOP;
+        if (p.y < PLAYER_FAR_Y) p.y = PLAYER_FAR_Y;
         if (p.y > STREET_BOTTOM - p.h) p.y = STREET_BOTTOM - p.h;
         // R331: scroll the camera forward when the player crosses 60% of
         // the screen, BUT only if the current wave is cleared (no
@@ -1094,7 +1123,7 @@ export class BeatEmUp {
         if (this.meleeMode) {
             if (p._punchComboT > 0) p._punchComboT--;
             else p._punchCombo = 0;
-            if (src.isPressed('shoot') && p.shootCD <= 0) {
+            if (pressed('shoot') && p.shootCD <= 0) {
                 this._melee(p, src);
                 p.shootCD = 12;
             }
@@ -1102,7 +1131,7 @@ export class BeatEmUp {
             // flying enemies that punches/jumpkick can't hit. Stage starts
             // with debrisAmmo=3. Cooldown 30f so it's a tactical option.
             if (p.debrisCD > 0) p.debrisCD--;
-            if (src.isPressed('grenade') && p.debrisAmmo > 0 && p.debrisCD <= 0) {
+            if (pressed('grenade') && p.debrisAmmo > 0 && p.debrisCD <= 0) {
                 this._throwDebris(p);
                 p.debrisAmmo--;
                 p.debrisCD = 30;
@@ -1114,6 +1143,23 @@ export class BeatEmUp {
                 p.shootCD = p.rageFrames > 0 ? Math.max(2, Math.floor(BULLET_FIRE_COOLDOWN / 2)) : BULLET_FIRE_COOLDOWN;
             }
         }
+    }
+
+    // Each one waits on the ground for a player it can help.
+    _tickPickups() {
+        this.pickups = this.pickups.filter(k => {
+            const p = this.players.find(pl => pl._duoDownT == null && pl.hp > 0 &&
+                Math.abs(pl.x + pl.w / 2 - k.x) < 16 &&
+                Math.abs(pl.y + pl.h * depthScale(pl.y) - k.y) < 14 &&
+                (k.type === 'LIFE' ? pl.hp < pl.maxHp : pl.debrisAmmo < pl.debrisMaxAmmo));
+            if (!p) return true;
+            if (k.type === 'LIFE') p.hp = Math.min(p.maxHp, p.hp + 2);
+            else p.debrisAmmo = p.debrisMaxAmmo;
+            audio.sfx?.(k.type === 'LIFE' ? 'pickup_health' : 'pickup_ammo');
+            particles.floatingText?.(p.x + p.w / 2 - this.scroll, p.y - 6,
+                k.type === 'LIFE' ? '+2 HP' : 'THROWS FULL', k.type === 'LIFE' ? '#50ff70' : '#ffcc80', 55, -0.6, 1);
+            return false;
+        });
     }
 
     // R519: throw a chair/debris projectile — reaches flying enemies that
@@ -1179,16 +1225,23 @@ export class BeatEmUp {
             const dx = ex - px;
             const dy = ey - py;
             const dist = Math.hypot(dx, dy);
-            if (dist > reach) continue;
+            // Reach is measured to the body, not its centre: the fist is drawn
+            // well past 14px, and enemies stop to swing from 22px away.
+            if (dist > reach + e.w / 3) continue;
             // Front cone for jab/cross/hook/jumpkick; full circle for roundhouse
             if (kind !== 'roundhouse') {
                 if (Math.sign(dx) !== p.facing && Math.abs(dx) > 4) continue;
             }
-            // Depth tolerance — must be on similar y-plane (this is 2.5D)
-            if (Math.abs(e.y - p.y) > 32) continue;
+            // Depth tolerance — must be on similar y-plane (this is 2.5D).
+            // Centre to centre: comparing the tops let a tall boss stand right
+            // in front of Clippy and not be hit.
+            if (Math.abs(dy) > 32) continue;
             // Land the hit
             e.hp -= dmg;
             e.hitFlash = 12;
+            // A punched grunt has to wind up again; brawlers and bosses do not
+            // flinch, so they always get their swing in.
+            if (e.type !== 'brawler') e.attackCD = Math.max(e.attackCD, WINDUP);
             e.vx = Math.sign(dx || p.facing) * knockback;
             e.vy = (kind === 'jumpkick') ? 1.2 : -0.6;
             this._meleeImpacts = this._meleeImpacts || [];
@@ -1216,7 +1269,7 @@ export class BeatEmUp {
             // were generic — heavy strikes now feel actually heavy.
             const isHeavy = kind === 'hook' || kind === 'roundhouse';
             audio.sfx(isHeavy ? 'kick' : 'punch');
-            this._hitstop = isHeavy ? 4 : 2;
+            this._hitStopFrames = Math.max(this._hitStopFrames || 0, isHeavy ? 4 : 2);
             // R563: combo readout above the player — players couldn't see
             // they were chaining a 3-hit jab→cross→hook combo. Now: floating
             // text shows the punch kind on each connect, color-matched to
@@ -1322,7 +1375,7 @@ export class BeatEmUp {
                             particles.floatingText?.(
                                 e.x + e.w / 2 - this.scroll,
                                 e.y - 6,
-                                `COMBO ×${multiplier}!`,
+                                `COMBO x${multiplier}!`,
                                 multiplier >= 4 ? '#ff80ff' : multiplier >= 3 ? '#ff8050' : '#ffe070',
                                 60, -0.6, 1);
                             audio.sfx?.('combo' + Math.min(4, multiplier - 1));
@@ -1366,6 +1419,11 @@ export class BeatEmUp {
                 continue;
             }
             if (e.hitFlash > 0) e.hitFlash--;
+            // Knockback from a punch, bleeding off over about ten frames
+            if (e.vx) {
+                e.x += e.vx;
+                e.vx = Math.abs(e.vx) < 0.1 ? 0 : e.vx * 0.8;
+            }
             // Helicopter hovers above its baseY + bobs
             if (e.isFlying) {
                 e.hoverPhase += 0.05;
@@ -1378,35 +1436,46 @@ export class BeatEmUp {
             const dist = Math.hypot(dx, dy) || 1;
             // Attack range — melee enemies stop close, ranged enemies hold further
             const stopDist = e.attackRange;
-            if (dist > stopDist) {
+            // Come on screen before stopping to shoot. Gunners used to park just
+            // past the edge, where fists cannot reach, and the wave never ended.
+            const screenX = e.x + e.w / 2 - this.scroll;
+            const onScreen = screenX > 0 && screenX < GAME.W;
+            if (screenX > GAME.W - EDGE_ROOM) e.x -= e.speed;
+            else if (screenX < EDGE_ROOM) e.x += e.speed;
+            else if (dist > stopDist) {
                 e.x += (dx / dist) * e.speed;
                 if (!e.isFlying) e.y += (dy / dist) * e.speed;
             }
             // Attack
             if (e.attackCD > 0) e.attackCD--;
-            // R466: boss charge-tell — when _patternCD is in the 20f window
-            // before firing, flash sprite + play tell SFX once.
-            if (e.isBoss && (e.isMechaPhase1 || e.isMechaPhase2)) {
-                const cd = e._patternCD || 0;
-                if (cd > 0 && cd <= 20) {
-                    e.hitFlash = Math.max(e.hitFlash || 0, 1);   // sustain red overlay
-                    if (cd === 20 && !e._chargeTold) {
-                        audio.sfx?.('bossChargeTell');
-                        e._chargeTold = true;
-                    }
-                }
+            // Coming into range starts a wind-up, so the rear-back pose is seen
+            // before the first blow and stepping out in time avoids it.
+            const inRange = onScreen && dist < e.fireRange;
+            if (inRange && !e._inRange) e.attackCD = Math.max(e.attackCD, WINDUP);
+            e._inRange = inRange;
+            // R466: charge-tell — a brawler about to swing, or MECHA-GATES about
+            // to fire, glows first. Two, not one: the glow is only drawn on even
+            // counts, so it was never seen. The volley clock runs by itself, or
+            // standing next to him would stall it mid-tell.
+            const mecha = e.isMechaPhase1 || e.isMechaPhase2;
+            if (mecha && onScreen) {
+                e._patternCD = (e._patternCD ?? 70) - 1;
+                if (e._patternCD === WINDUP) audio.sfx?.('bossChargeTell');
             }
-            if (e.attackCD <= 0) {
+            if ((mecha && e._patternCD <= WINDUP) ||
+                (e.type === 'brawler' && inRange && e.attackCD <= WINDUP)) {
+                e.hitFlash = Math.max(e.hitFlash, 2);
+            }
+            if (e.attackCD <= 0 && onScreen) {
                 // R413: MECHA-GATES phase 1 boss — gatling spray attack
-                // every ~80 frames regardless of distance. Fires a 5-shot
+                // every 150 frames regardless of distance. Fires a 5-shot
                 // fan at the player's last position. Final-boss-tier.
-                if (e.isBoss && e.isMechaPhase1 && (e._patternCD = (e._patternCD || 0) - 1) <= 0) {
-                    e._chargeTold = false;
-                    e._patternCD = 100;
+                if (e.isBoss && e.isMechaPhase1 && e._patternCD <= 0) {
+                    e._patternCD = 150;
                     e.attackCD = 30;
                     // 5-shot fan aimed at player with 0.5 rad spread
                     const aimAng = Math.atan2(dy, dx);
-                    const speed = 2.4;
+                    const speed = 1.6;
                     for (let i = 0; i < 5; i++) {
                         const a = aimAng + ((i - 2) / 4) * 0.5;
                         this.enemyBullets.push({
@@ -1423,11 +1492,10 @@ export class BeatEmUp {
                     this._barkBoss(e, PHASE1_BARKS);
                 }
                 // R413: MECHA-GATES phase 2 (exposed pilot) — throws
-                // chairs in an arc every ~70 frames. Slower volley but
+                // chairs in an arc every 130 frames. Slower volley but
                 // each chair is a heavier projectile.
-                else if (e.isBoss && e.isMechaPhase2 && (e._patternCD = (e._patternCD || 0) - 1) <= 0) {
-                    e._chargeTold = false;
-                    e._patternCD = 90;
+                else if (e.isBoss && e.isMechaPhase2 && e._patternCD <= 0) {
+                    e._patternCD = 130;
                     e.attackCD = 24;
                     const speed = 1.8;
                     const baseAng = Math.atan2(dy, dx);
@@ -1449,14 +1517,16 @@ export class BeatEmUp {
                     // R414: villain bark — random phase-2 taunt
                     this._barkBoss(e, PHASE2_BARKS);
                 }
-                else if (dist < e.fireRange) {
-                    e.attackCD = e.fireRange < 30 ? 30 : 60;
-                    if (e.fireRange < 30) {
+                else if (inRange) {
+                    e.attackCD = e.attackEvery;
+                    // 30 is the brawlers' reach. Testing for less made them punch
+                    // by firing a bullet.
+                    if (e.fireRange <= 30) {
                         // Melee — direct contact damage
                         this._tryHitPlayer(e.damage, e);
                     } else {
                         // Ranged — spawn enemy bullet toward player
-                        const speed = 2.0;
+                        const speed = 1.4;
                         this.enemyBullets.push({
                             x: e.x + e.w / 2,
                             y: e.y + e.h / 2,
@@ -1490,7 +1560,10 @@ export class BeatEmUp {
             b.x += b.vx;
             b.y += b.vy;
             b.life--;
-            if (b.life <= 0 || b.x < -10 || b.x > GAME.W + 10 ||
+            // b.x is a street position, so compare where it is on screen. Testing
+            // the raw number deleted every shot once the street had scrolled.
+            const screenX = b.x - this.scroll;
+            if (b.life <= 0 || screenX < -10 || screenX > GAME.W + 10 ||
                 b.y < STREET_TOP - 20 || b.y > GAME.H + 10) {
                 this.enemyBullets.splice(i, 1);
                 continue;
@@ -1513,8 +1586,12 @@ export class BeatEmUp {
             let hitP = null;
             for (const p of this.players) {
                 if (p._duoDownT != null || p.hp <= 0 || p.iframes > 0) continue;
-                if (b.x >= p.x && b.x <= p.x + p.w &&
-                    b.y >= p.y && b.y <= p.y + p.h) {
+                // Hit the body where it is drawn: smaller up the street, without
+                // the gun held out in front, and up in the air during a jump, so
+                // both a sidestep and a jump clear a shot.
+                const scale = depthScale(p.y), top = p.y - (p.airY || 0);
+                if (Math.abs(b.x - (p.x + p.w * scale / 2)) < 9 &&
+                    b.y >= top && b.y <= top + p.h * scale) {
                     hitP = p;
                     break;
                 }
@@ -1576,11 +1653,12 @@ export class BeatEmUp {
         p.rageUsedThisStage = true;
         audio.sfx?.('powerup');
         audio.sfx?.('explosion');
-        particles.floatingText?.(p.x, p.y - 10, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
+        // Floats are drawn with no camera here, so they need a screen position.
+        const sx = p.x + p.w / 2 - this.scroll;
+        particles.floatingText?.(sx, p.y - 10, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
         // R418b: bark so the player reads WHY they're invuln
         const bark = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
-        // World-space bark; the beatem floats overlay rides scroll via fakeCam
-        particles.floatingText?.(p.x + (p.w || 0) / 2 + this.scroll, p.y - 26, bark, '#ffe070', 150, -0.35, 1);
+        particles.floatingText?.(sx, p.y - 26, bark, '#ffe070', 150, -0.35, 1);
         for (let i = 0; i < 16; i++) {
             const a = (i / 16) * Math.PI * 2;
             particles.spawn?.(p.x, p.y + p.h / 2,
@@ -1602,6 +1680,7 @@ export class BeatEmUp {
     _onPlayerDeath() {
         this.player.lives--;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
+        if (this.game) this.game.totalDeaths++;   // and the run's own count
         this.enemyBullets = [];
         if (this.player.lives < 0) {
             this.game._fadeTo('gameOver');
@@ -1677,7 +1756,7 @@ export class BeatEmUp {
         // Clamp into the current arena window + street band
         pl.x = Math.min(Math.max(pl.x, this.scroll + 8),
                         this.scroll + GAME.W - pl.w - 8);
-        pl.y = Math.min(Math.max(pl.y, STREET_TOP), STREET_BOTTOM - pl.h);
+        pl.y = Math.min(Math.max(pl.y, PLAYER_FAR_Y), STREET_BOTTOM - pl.h);
         pl.hp = pl.maxHp;
         pl.iframes = 90;   // generous re-entry — the fight kept going here
         pl.vx = 0; pl.vy = 0;
@@ -1836,6 +1915,21 @@ export class BeatEmUp {
         // Floor line — subtle separator between street and far area
         ctx.fillStyle = 'rgba(20, 8, 12, 0.55)';
         ctx.fillRect(0, STREET_TOP - 1, GAME.W, 2);
+        // Pickups lie flat on the street, so everyone walks in front of them.
+        for (const k of this.pickups) {
+            const img = sprites.images.get(k.type === 'LIFE' ? 'pickup_life' : 'pickup_grenade');
+            const kx = Math.round(k.x - this.scroll);
+            if (!img || kx < -16 || kx > GAME.W + 16) continue;
+            // Same soft halo the platform stages use; the street is very dark.
+            const top = Math.round(k.y - 18 + Math.sin(this.t * 0.08) * 1.5);
+            const halo = ctx.createRadialGradient(kx, top + 9, 1, kx, top + 9, 16);
+            halo.addColorStop(0, k.type === 'LIFE' ? 'rgba(80,255,112,0.55)' : 'rgba(255,204,128,0.75)');
+            halo.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = halo;
+            ctx.fillRect(kx - 16, top - 7, 32, 32);
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(img, kx - 9, top, 18, 18);
+        }
         // Depth-sort entities so far ones draw first
         // R522: include dying enemies (alive=false but within 40-frame death
         // animation window) so the fall-fade-tilt renders.
@@ -2001,6 +2095,8 @@ export class BeatEmUp {
         // subtracts this.scroll when computing drawX. particles.update
         // already runs in the top-level game tick so float lifetimes
         // decay regardless of scene.
+        // Embers and sparks are spawned at street positions and were never drawn.
+        particles.draw(ctx, { viewX: this.scroll, viewY: 0 });
         if (particles.drawFloats) {
             const zeroCam = { viewX: 0, viewY: 0 };
             particles.drawFloats(ctx, zeroCam, drawText, drawTextOutlined);
@@ -2055,7 +2151,7 @@ export class BeatEmUp {
                 const fade = 1 - (since / 240);
                 ctx.save();
                 ctx.globalAlpha = fade;
-                const txt = `×${this._comboCount}`;
+                const txt = `x${this._comboCount}`;
                 const col = this._comboCount >= 5 ? '#ff80ff' :
                             this._comboCount >= 4 ? '#ff8050' :
                             this._comboCount >= 3 ? '#ffe070' : '#80ff80';
@@ -2098,7 +2194,8 @@ export class BeatEmUp {
             if (t > 60) {
                 const text = this.data.clearText || 'STAGE CLEAR';
                 drawText(ctx, text, GAME.W / 2, GAME.H / 2 - 8, '#ffe070', 2, 'center');
-                const hint = this.data.nextStage ? '...' : 'PRESS X';
+                const hint = this.data.nextStage ? '...'
+                    : `PRESS ${actionPrompt('shoot', { compact: true })}`;
                 const a = 0.6 + 0.4 * Math.sin(t * 0.15);
                 ctx.globalAlpha = a;
                 drawText(ctx, hint, GAME.W / 2, GAME.H / 2 + 12, '#a890b0', 1, 'center');
@@ -2183,8 +2280,9 @@ export class BeatEmUp {
             // Speech bubble background — use override lines (gun-pickup
             // bark) if set, otherwise the intro "gun's jammed" line.
             const lines = this._meleeBarkLines || ["GUN'S JAMMED.", "CLOBBERIN' TIME!"];
-            const lineW = 88;
-            const bx = Math.round(drawX + p.w + 4);
+            const lineW = Math.max(...lines.map(l => textWidth(l))) + 8;
+            // Kept on screen: most players walk right while it is up.
+            const bx = Math.min(Math.round(drawX + p.w + 4), GAME.W - lineW - 4);
             const by = Math.round(drawY - 24);
             ctx.fillStyle = '#fff';
             ctx.fillRect(bx, by, lineW, 22);
@@ -2694,12 +2792,14 @@ export class BeatEmUp {
         ctx.fillRect(4, 18, 18, 8);
         drawText(ctx, 'x' + livesN, 6, 20, '#ffcc80', 1, 'left');
         // R519: melee-mode debris counter — small icon + count, right of
-        // the lives bezel. Tells the player "V THROW" is available and
+        // the lives bezel. Tells the player a throw is available and
         // how many they have left. Hidden when meleeMode is off.
         if (this.meleeMode) {
             const dx = 26, dy = 18;
+            // The name of the button that throws, however it is bound or played
+            const key = actionPrompt('grenade', { compact: true }), keyW = textWidth(key);
             ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            ctx.fillRect(dx, dy, 26, 8);
+            ctx.fillRect(dx, dy, 21 + keyW, 8);
             // Tiny chair/rubble icon
             const isChair = !!(this.data.bgKey?.includes('boardroom') || this.data.bgKey?.includes('hq'));
             ctx.fillStyle = isChair ? '#5a3a20' : '#605040';
@@ -2707,14 +2807,15 @@ export class BeatEmUp {
             if (isChair) {
                 ctx.fillRect(dx + 2, dy + 1, 1, 3); // backrest
             }
-            drawText(ctx, 'V', dx + 10, dy + 2, '#a890b0', 1, 'left');
-            drawText(ctx, 'x' + this.player.debrisAmmo, dx + 16, dy + 2, '#ffcc80', 1, 'left');
+            drawText(ctx, key, dx + 10, dy + 2, '#a890b0', 1, 'left');
+            drawText(ctx, 'x' + this.player.debrisAmmo, dx + 11 + keyW, dy + 2, '#ffcc80', 1, 'left');
             // R707: P2's debris count extends the same row in duo.
             if (this.duo && this.players[1]) {
+                const x2 = dx + 23 + keyW;
                 ctx.fillStyle = 'rgba(0,0,0,0.55)';
-                ctx.fillRect(dx + 28, dy, 30, 8);
-                drawText(ctx, 'P2', dx + 30, dy + 2, '#80c0ff', 1, 'left');
-                drawText(ctx, 'x' + this.players[1].debrisAmmo, dx + 44, dy + 2, '#ffcc80', 1, 'left');
+                ctx.fillRect(x2, dy, 30, 8);
+                drawText(ctx, 'P2', x2 + 2, dy + 2, '#80c0ff', 1, 'left');
+                drawText(ctx, 'x' + this.players[1].debrisAmmo, x2 + 16, dy + 2, '#ffcc80', 1, 'left');
             }
         }
         // R707: duo status lines — P2 under the wave bezel (right), P1's
@@ -2769,23 +2870,26 @@ export class BeatEmUp {
 }
 
 // Per-enemy stats — easy to tune in one place.
+// R728: tuned with every attack landing for the first time. attackEvery is the
+// ticks between attacks. All blows cost one heart: two at a time took six hearts
+// to zero without ever stopping on the last one, which is what sets off RAGE.
 const ENEMY_STATS = {
     // R361: ~75% bigger to match the new player size + read as SNES-scale
     // characters instead of NES-scale icons.
     scavenger: {
         w: 28, h: 40, hp: 3, speed: 0.7,
-        attackRange: 22, fireRange: 28, damage: 1, score: 150,
+        attackRange: 22, fireRange: 28, attackEvery: 60, damage: 1, score: 150,
     },
     drone: {
         w: 32, h: 26, hp: 4, speed: 0.6,
-        attackRange: 70, fireRange: 110, damage: 1, score: 250,
+        attackRange: 70, fireRange: 110, attackEvery: 140, damage: 1, score: 250,
     },
     helicopter: {
         w: 46, h: 30, hp: 6, speed: 0.9,
-        attackRange: 110, fireRange: 150, damage: 1, score: 400,
+        attackRange: 110, fireRange: 150, attackEvery: 140, damage: 1, score: 400,
     },
     brawler: {
         w: 36, h: 46, hp: 10, speed: 0.5,
-        attackRange: 24, fireRange: 30, damage: 2, score: 800,
+        attackRange: 24, fireRange: 30, attackEvery: 100, damage: 1, score: 800,
     },
 };

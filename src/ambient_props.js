@@ -6,6 +6,7 @@
 // Stage data adds `ambientProps: [{kind, x, y, ...}]` and the level
 // instantiates AmbientPropManager which owns the lifecycle.
 
+import { options } from './options.js';
 import { particles } from './particles.js';
 import { sprites } from './sprites.js';
 import { audio } from './audio.js';
@@ -271,7 +272,7 @@ const KINDS = {
             }
         },
         draw(ctx, p) {
-            if ((p.flashT || 0) <= 0) return;
+            if ((p.flashT || 0) <= 0 || options.get('reducedMotion')) return;
             const a = p.flashT / 10;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
@@ -367,17 +368,19 @@ const KINDS = {
     fogBank: {
         tick(p) {
             p.t = (p.t || 0) + 1;
-            p.driftX = ((p.driftX || 0) + (p.speed || 0.15));
-            if (p.driftX > 320) p.driftX -= 640;
+            p.driftX = ((p.driftX || 0) + (p.speed || 0.15)) % 220;
         },
         draw(ctx, p, camera) {
             const baseY = Math.round(p.y - camera.viewY);
-            const baseX = Math.round(p.x - camera.viewX);
+            // Banks repeat every 220px. Wrap scroll and drift into that span
+            // together: without it the four of them are left behind after about
+            // 600px, and wrapped one by one they blink at the edge of the screen.
+            const baseX = Math.round((p.x - camera.viewX - (p.driftX || 0)) % 220);
             ctx.save();
             ctx.globalAlpha = p.alpha || 0.22;
             ctx.fillStyle = p.color || '#403850';
             for (let i = -1; i <= 2; i++) {
-                const bx = baseX + (i * 220) - p.driftX % 220;
+                const bx = baseX + (i * 220);
                 ctx.beginPath();
                 ctx.ellipse(bx, baseY, 80, 14, 0, 0, Math.PI * 2);
                 ctx.fill();

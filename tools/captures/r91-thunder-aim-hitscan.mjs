@@ -27,6 +27,9 @@ const result = await page.evaluate(async () => {
     p.fireCooldown = 0;
     p.bullets.length = 0;
 
+    // The stage has a stapler of its own on this very spot, and the bolt is
+    // drawn to whichever it meets first.
+    g.enemies.enemies.length = 0;
     // Drop a test enemy 60 px ahead of Clippy, same Y as muzzle
     const muzzle = p._muzzleWorldPos();
     const enemyX = muzzle.x + 60;

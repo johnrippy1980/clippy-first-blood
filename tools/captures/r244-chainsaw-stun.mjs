@@ -36,6 +36,11 @@ const result = await page.evaluate(async () => {
     e._stunTimer = 0;
     e._shakeTimer = 0;
 
+    // The saw raises for three frames before it cuts. Start with the blade
+    // already down: this probe is about the hit, not the wind-up.
+    g.player._chainsawRevTimer = 8;
+    g.player._chainsawAge = 3;
+
     // Snapshot enemy state, tick chainsaw once.
     const before = { hp: e.hp, stun: e._stunTimer || 0, shake: e._shakeTimer || 0 };
     g.player._tickChainsaw();

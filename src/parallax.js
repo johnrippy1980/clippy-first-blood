@@ -10,6 +10,7 @@
 // shimmer bands. Foreground gets parallax 0.95-1.05x so it actually moves
 // faster than the player and reinforces depth.
 
+import { options } from './options.js';
 import { GAME, THEME, AMBIENT } from './constants.js';
 import { sprites } from './sprites.js';
 import { audio } from './audio.js';
@@ -330,7 +331,7 @@ export class Parallax {
     }
     _drawLightning(ctx) {
         const s = this._lightningSpec();
-        if (!s || this._lightningT <= 0) return;
+        if (!s || this._lightningT <= 0 || options.get('reducedMotion')) return;
         // Curve: bright 0-3, fade 3-16
         let a;
         if (this._lightningT > 12) a = (16 - this._lightningT) / 4;
@@ -626,7 +627,10 @@ export class Parallax {
         // Try painted bitmap first; only fall back to fillRect silhouettes
         // when the painted asset hasn't loaded yet.
         // R227: bgKeyOverride wins (mid-stage sewer→lab swap for Stage 4).
-        const key = this.bgKeyOverride || BG_KEY_FOR_THEME[this.theme];
+        // A boss room that is still downloading must not blank the backdrop: keep
+        // the stage's own painting until it arrives.
+        const own = BG_KEY_FOR_THEME[this.theme];
+        const key = this.bgKeyOverride && sprites.has(this.bgKeyOverride) ? this.bgKeyOverride : own;
         if (key && this._paintedBg(ctx, camera, key)) {
             // Per-theme overlay tuning. r100 — the painted plates are already
             // dark-toned by design; the old 0.18/0.32 darken-on-top was

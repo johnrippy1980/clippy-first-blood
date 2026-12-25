@@ -9,6 +9,8 @@ const DEFAULTS = {
     musicVol: 1.0,
     sfxVol:   1.0,
     masterVol: 1.0,
+    // The Sound button / M key. Someone who muted the game wants it to stay so.
+    muted: false,
     scanlines: true,
     shakeScale: 1.0,
     crtCurve: true,

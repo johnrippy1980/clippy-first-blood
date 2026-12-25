@@ -56,6 +56,7 @@ async function waitForPlay() {
 async function applyViaRestart() {
   await tap('p'); await page.waitForTimeout(300);                 // OPTIONS -> PAUSE
   await page.evaluate(() => { window.__game.pauseIndex = 1; });   // RESTART STAGE
+  await tap('x'); await page.waitForTimeout(200);                 // asks first
   await tap('x'); await page.waitForTimeout(500);                 // begin restart
   await waitForPlay();                                            // settle to PLAY
 }

@@ -5,15 +5,18 @@ Contra-style run-and-gun starring Microsoft Clippy on a revenge mission against 
 ## Run locally
 
 ```bash
-npm run dev   # starts python http server on :8765
-open http://localhost:8765/
+npm run dev   # http://localhost:8765/
 ```
+
+The leaderboard needs the hosted API, so boards are empty locally. Everything
+else works.
 
 ## Desktop app (download & play)
 
 A standalone desktop build (Electron) runs the game outside the browser — no
-server, no internet needed. A small in-process server (`electron/main.js`) serves
-the same `index.html`/`src`/`assets` the dev server does, so behavior is identical.
+server, no internet needed. `electron/main.js` serves the same
+`index.html`/`src`/`assets` through a private `clippy://game` address. Keep that
+address as it is: saves belong to it, and changing it orphans them.
 
 **Controllers** work out of the box (Xbox/PlayStation/generic via the Gamepad
 API): left stick / d-pad move, A jump, X shoot, B special, Y grenade, RB aim-lock,
@@ -24,6 +27,7 @@ The leaderboard is online-only and fails soft when offline — the rest of the g
 
 ```bash
 npm run desktop     # run the app from source (dev)
+npm run test:desktop # saves must survive a restart
 npm run dist:mac    # build a .dmg into dist/  (macOS, ~230MB — assets dominate)
 npm run dist:win    # build a Windows installer into dist/
 ```
@@ -67,31 +71,65 @@ ad-hoc — nothing breaks, you just get the unsigned `.dmg`.
 ## Test
 
 ```bash
-npm test                 # full pipeline: asset manifest + runtime smoke
-npm run test:assets      # ~50ms: validate every MANIFEST entry resolves to a file on disk
-npm run test:smoke       # ~10s: load all 22 stages, render menu scenes, spawn bosses, kill stage 1, _restartRun clean
-npm run test:perf        # ~5s: 60Hz sample over 3s of stage 1 play — avg FPS, p95 + max frame time
-npm run test:stability   # ~15s: cycle all stages + replay, fail if heap grows past 30 MB
-npm run tour             # capture mid-stage screenshot per stage → /tmp/tour-stageN.png
-npm run audit:traversal  # BFS reachability check — every stage 100% completable
+npm test                 # asset check, smoke test of every stage, then all probes
+npm test -- --jobs 2     # fewer probes at a time, if you are using the machine
+npm run test:assets      # under a second: pictures, music, stage lists, letter case
+npm run test:smoke       # load the stages, render the menus, spawn and kill bosses
+npm run test:probes -- r728   # only the probes whose name contains "r728"
+npm run test:perf        # 60Hz sample over 3s of stage 1: average, p95 and worst frame
+npm run test:stability   # cycle all stages, fail if the heap grows past 30 MB
+npm run audit:traversal  # every platform stage can be completed
+npm run tour             # one screenshot per stage in /tmp
 ```
 
-A passing `npm test` means: no missing assets on disk, no thrown exceptions on cold load, every scene route renders, every boss spawn works, kill-loop transitions correctly, and 7 invalid-input cases on `_startStage` fall back gracefully.
+The tests start the dev server themselves. Probes run several at once; one that
+fails is run again alone, and only a second failure counts.
+
+Tests get every picture loaded up front (the game notices it is being automated),
+so a probe can jump straight to any stage. Add `?art=lazy` to load pictures on
+demand, the way players get them. The `r728-art-loading` probe covers that path.
+
+## Pictures
+
+The title loads only its own painting. Each stage loads its set behind the stage
+card, and the next stage is fetched while the current one is played.
+`src/art.js` lists what each stage needs. A picture missing from those lists still
+loads the first time it is looked up, so a gap means a moment of pop-in.
+
+Large paintings live as PNG masters in `sourceart/` (not deployed) and ship as
+WebP in `assets/`:
+
+```bash
+# put or replace sourceart/bg/bg_jungle.png, then
+npm run art:encode       # writes assets/bg/bg_jungle.webp (needs: brew install webp)
+```
+
+Sprites in `assets/sprites/` stay PNG: hit boxes are measured from their edges.
+After adding, removing or renaming a file in `src/`, run `npm run preloads`.
 
 ## Layout
 
 - `src/` — engine
-  - `game.js` — top-level scene state machine + loop
+  - `main.js` — fixed-timestep loop, crash screen, pause on blur, sound unlock
+  - `game.js` — top-level scene state machine
+  - `shell.js`, `style.css` — the page around the game: toolbar, guide, touch buttons
   - `player.js` — state machine, physics, weapons
-  - `enemies.js` — grunt AI + phased bosses (Copier, Shredder, Ctrl-Alt-Del, Spindler, Ballmer, Gates, Clippy-2, Algorithm, Jobs, Helicopter, Mecha-Gates, plus Gauntlet variants)
+  - `enemies.js` — grunt AI + phased bosses
   - `boss_lair.js` — boss-arena gating, painted gates, lair tints + decorations
-  - `beatem_up.js` — beat-em-up scene engine (stages 7, 20, 22)
-  - `fps_arena.js` — FPS corridor scene engine (stages 3, 6, 9)
+  - `boss_practice.js` — practice any boss you have met
+  - `beatem_up.js` — brawler stages (7, 20, 22)
+  - `fps_arena.js` — corridor stages (6, 9, 19)
+  - `turret_arena.js` — turret defense (25, shown as 3B)
+  - `doom_engine.js` — first-person stages (23, shown as 4B, and 16)
   - `level.js` — tile collision, stage geometry, cover renderers
   - `parallax.js` — multi-layer painted backgrounds
-  - `hud.js`, `camera.js`, `particles.js`, `input.js`, `audio.js`, `pickups.js`, `sprites.js`
-  - `achievements.js`, `pixelfont.js`, `options.js`, `constants.js`, `main.js`
-- `assets/` — sprites, painted backgrounds, music, SFX
+  - `art.js`, `sprites.js` — which pictures load when, and the loader
+  - `input.js`, `control_prompts.js` — keyboard, mouse, controller, touch, and their labels
+  - `audio.js`, `hud.js`, `camera.js`, `particles.js`, `pickups.js`, `pixelfont.js`
+  - `achievements.js`, `options.js`, `ghost.js`, `leaderboard.js` — what is saved
+- `api/` — leaderboard (Vercel function + Neon Postgres)
+- `assets/` — sprites, painted backgrounds, music
+- `sourceart/` — PNG masters of the large paintings
 - `tools/` — canonical test + audit scripts
 - `tools/captures/` — ad-hoc visual capture scripts kept for archaeology
 
@@ -101,12 +139,12 @@ A passing `npm test` means: no missing assets on disk, no thrown exceptions on c
 - Fixed-timestep accumulator loop @ 60Hz
 - Tile collision: AABB sweep X+Y separately, one-way platforms
 - Scene state machine: BOOT → TITLE → STORY → STAGE_INTRO → READY → PLAY / FPS_PLAY / BEAT_PLAY → BOSS_INTRO → STAGE_CLEAR → STAGE_CARD → ... → GAME_COMPLETE → EPILOGUE
-- 22 stages: 13-stage main campaign + 6 post-game (Recycle Bin secret, Training, Boss Rush Mode, Time Trial, Reality Distortion Field, Core Breach) + 3-stage Mecha trilogy (konami unlock)
-- 3 gameplay modes: platformer (default), FPS rail-shooter, beat-em-up brawler
+- 27 stages: a 15-stage campaign (1-13, plus 3B and 4B), the Recycle Bin secret, Training, eight post-game stages (P1-P8, Time Trial among them), and the Boss Rush and Endless modes
+- Five kinds of play: platformer (default), corridor shooter, brawler, turret defense, first-person
 - Web Audio for SFX (procedural) + HTML5 audio for music (cross-faded tracks)
 
 ## Conventions
 
 - No build step. ES modules served direct.
-- Sprite sheets sliced at load time; missing assets fall back to procedural draws.
+- Art is painted. Procedural drawing is only a fallback for a file that failed to load.
 - Visual changes verified via `tools/quick-tour.mjs` or a one-off in `tools/captures/`.

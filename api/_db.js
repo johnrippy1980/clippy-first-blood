@@ -1,6 +1,7 @@
 // Shared Neon Postgres helper for the leaderboard API.
 // DATABASE_URL is injected by Vercel's Neon integration. The schema is
-// created lazily on first call so there's no separate migration step to run.
+// created lazily when a query finds it missing, so there's no separate
+// migration step to run.
 import { neon } from '@neondatabase/serverless';
 
 let _sql = null;
@@ -16,7 +17,9 @@ function client() {
 }
 
 // Idempotent schema bootstrap. Memoised so concurrent invocations in a warm
-// function share a single CREATE attempt.
+// function share a single CREATE attempt. A failed attempt is forgotten: keeping
+// the rejected promise would turn one dropped connection into errors on every
+// later request until the function instance was recycled.
 export function ensureSchema() {
     if (_ready) return _ready;
     const sql = client();
@@ -57,10 +60,23 @@ export function ensureSchema() {
             CREATE INDEX IF NOT EXISTS cfb_runs_daily_idx
             ON cfb_runs (daily_key, score DESC)
         `;
-    })();
+    })().catch((err) => {
+        _ready = null;
+        throw err;
+    });
     return _ready;
 }
 
-export function getSql() {
-    return client();
+// Run a query, creating the table first only if the database says it is not
+// there. Checking on every cold start cost five round trips before the first
+// player saw a board, to confirm a table that has existed for months.
+export async function withSchema(query) {
+    try {
+        return await query(client());
+    } catch (err) {
+        const missing = err?.code === '42P01' || err?.code === '42703';   // no such table / column
+        if (!missing) throw err;
+        await ensureSchema();
+        return query(client());
+    }
 }

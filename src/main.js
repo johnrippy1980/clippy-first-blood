@@ -119,13 +119,12 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-// Also catch uncaught errors that bubble outside the game loop
-// (async asset failures, listener handlers, etc.).
+// Errors from outside the game loop (a click handler, a browser extension, a
+// ResizeObserver notice) are not proof that the game is broken, and stopping
+// here would throw away a healthy run. Log them. A tick or render that really
+// throws is caught by the loop above.
 window.addEventListener('error', (ev) => {
-    if (_crashed) return;
-    _crashed = true;
-    console.error('Window error:', ev.error || ev.message);
-    _paintCrashOverlay(ev.error || ev.message);
+    console.error('Window error (non-fatal):', ev.error || ev.message);
 });
 // R660: unhandled promise rejections are NOT fatal. A failed async asset
 // fetch or audio decode used to paint the full CRASH overlay over a
@@ -152,6 +151,7 @@ const AUTO_PAUSE_SCENES = PAUSABLE_SCENES;
 
 function autoPauseFromCurrentScene() {
     if (!AUTO_PAUSE_SCENES.has(game.scene)) return;
+    input.pressed.delete('pause');   // the Esc that caused this must not resume at once
     // Use the existing pause-entry helper so the return-scene is
     // captured (resume routes back to whichever play scene we paused
     // from, not blindly to 'play').
@@ -160,6 +160,7 @@ function autoPauseFromCurrentScene() {
     } else {
         game.scene = 'pause';
         game.pauseIndex = 0;
+        game._pauseArmed = null;
     }
 }
 
@@ -186,23 +187,18 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('blur', autoPauseFromCurrentScene);
+// In fullscreen, and with the mouse captured in the first-person stages, the
+// browser keeps the Esc key for itself. The player pressed it to stop, so stop.
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) autoPauseFromCurrentScene(); });
+document.addEventListener('pointerlockchange', () => {
+    if (!document.pointerLockElement && game.scene === 'doomPlay') autoPauseFromCurrentScene();
+});
+// A controller that runs out of battery mid-fight should not cost a life.
+input.onPadLost = autoPauseFromCurrentScene;
 
-// First user gesture: init audio context + kick the title music.
-// Both keydown AND pointerdown count, in case the user clicks the canvas
-// before pressing X (the Audio context can only resume from inside a gesture
-// handler, not from an arbitrary tick).
-function _firstGesture() {
-    audio.init();
-    if (audio.ctx?.state === 'suspended') audio.ctx.resume();
-    audio.playTrack('title');
-    window.removeEventListener('keydown', _firstGesture);
-    window.removeEventListener('pointerdown', _firstGesture);
-    window.removeEventListener('touchstart', _firstGesture);
+// Sound may only start from inside a real key press, click or tap, and browsers
+// can take it away again later, so every one of them checks (cheaply), not just
+// the first. The scenes choose their own music; this never picks a track.
+for (const type of ['keydown', 'pointerup', 'touchend', 'click']) {
+    window.addEventListener(type, () => audio.unlock(), { capture: true, passive: true });
 }
-window.addEventListener('keydown', _firstGesture, { once: true });
-window.addEventListener('pointerdown', _firstGesture, { once: true });
-window.addEventListener('touchstart', _firstGesture, { once: true });
-// Canvas itself: catch direct clicks (in case the window-level pointerdown
-// listener loses the race with the canvas's own mouse handler).
-canvas.addEventListener('pointerdown', _firstGesture, { once: true });
-canvas.addEventListener('click', _firstGesture, { once: true });

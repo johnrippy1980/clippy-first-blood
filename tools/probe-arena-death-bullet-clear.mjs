@@ -40,14 +40,16 @@ const result = await page.evaluate(async (base) => {
       const p = { x: 100, y: 100, w: 16, h: 24, hp: 1, maxHp: 5, lives: 0,
                   iframes: 0, rageFrames: 0, rageUsedThisStage: true, kills: 0, score: 0 };
       inst.player = p;
+      inst.players = [p];   // R707/R709: the engines loop over every fighter
       inst._whizzCooldown = 0;
       inst.screenShake = 0;
       // Order matters: index 0 = off-screen (processed LAST in backwards loop),
       // higher index = on-player (processed FIRST -> triggers death+clear).
       inst.enemyBullets = [offBullet(), onPlayerBullet(p.x, p.y, p.w, p.h)];
       // Stub the scene transition so _onPlayerDeath's gameOver path is inert.
-      inst.game = { _fadeTo() {}, };
+      inst.game = { _fadeTo() {}, stageStats: { damageTaken: 0 }, totalDeaths: 0 };
       inst[tickName]();
+      if (inst.game.totalDeaths !== 1) return [className + '.' + tickName, 'THREW: death counted ' + inst.game.totalDeaths + ' times'];
       return [className + '.' + tickName, 'OK (no throw; bullets now ' + inst.enemyBullets.length + ')'];
     } catch (e) {
       return [className + '.' + tickName, 'THREW: ' + e.message];

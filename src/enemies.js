@@ -588,6 +588,14 @@ class Bullet {
     }
 }
 
+// The sprite a creature rests in, chosen the same way its draw() does.
+function restingSprite(e) {
+    if (!(e instanceof Boss)) return e.sprite;
+    if (e.kind === 'HELICOPTER') return 'helicopter';
+    const own = 'enemy_' + e.kind.toLowerCase();
+    return sprites.shrunk(sprites.has(own) ? own : 'boss_' + e.kind, e.artScale);
+}
+
 class Enemy {
     constructor(x, y, type) {
         const t = TYPES[type] || TYPES.folder;
@@ -615,6 +623,25 @@ class Enemy {
         this._grace = 30;
         // Random idle-breath phase so enemies on screen don't all bob in sync.
         this._breathPhase = Math.random() * Math.PI * 2;
+    }
+
+    // What a player's shot can hit. The painted art outgrew the small box that
+    // movement and touch damage use (a 96px boss on a 40px box), so shots at a
+    // boss's head or a cabinet's top drawer used to pass straight through. This
+    // follows the painting instead: its full height, and the middle 70% of its
+    // width so outstretched arms and gun barrels stay harmless. Never smaller
+    // than the body box. Touching the player still uses the body box.
+    // The 3px on top let standing fire, 18px up, clip a stapler or a sapper.
+    hurtBox() {
+        const box = this._hurt || (this._hurt = { x: 0, y: 0, w: 0, h: 0 });
+        const key = restingSprite(this);
+        const art = sprites.boundsOf(key);
+        const top = (art ? Math.min(this.y, this.y + this.h - sprites.height(key) + art.y) : this.y) - 3;
+        box.w = art ? Math.max(this.w, art.w * 0.7) : this.w;
+        box.x = this.x + (this.w - box.w) / 2;
+        box.y = top;
+        box.h = this.y + this.h - top;
+        return box;
     }
 
     update(level, player) {
@@ -1348,6 +1375,7 @@ class Enemy {
         if (opts.burn) {
             this.burnTimer = Math.max(this.burnTimer || 0, opts.burn);
             this.burnDPS = opts.burnDPS || 0.05;
+            this._burnBy = opts.burnBy;     // whoever lit it gets the kill
         }
         audio.sfx('bossHit');
         if (this.hp <= 0) {
@@ -1393,7 +1421,7 @@ class Enemy {
         const key = 'boss_' + this.kind + '_death';
         if (!sprites.has(key)) return;
         bossCorpses.push({
-            key,
+            key: sprites.shrunk(key, this.artScale),
             cx: this.x + this.w / 2,
             groundY: this.y + this.h,
             t: 120,
@@ -1427,6 +1455,7 @@ class Enemy {
                 // R639: dead man's switch fires on a burn-death too.
                 if (this.tpl.deathMine) this._dropDeathMine();
                 this._leaveBossCorpse();
+                this._burnBy?._creditKill?.(this);
             }
         }
         // Knock stun — block AI updates briefly
@@ -1527,41 +1556,21 @@ class Enemy {
         // frame skip read as a broken sprite). Add a 'lighter' white wash
         // on top while hitFlash is active for a steady "took damage" flash.
         drawEnemyFrame(ctx, useSprite, dx + shakeDX, dy + shakeDY, this.facing > 0);
-        if (this.hitFlash > 0) {
+        // Tints are stamped as silhouettes. source-atop cannot confine a fill to
+        // the sprite here: the canvas behind it is already opaque, so it paints
+        // the whole rectangle (the player's rim light had the same bug, R178).
+        const tint = (color, alpha) => {
             ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            const a = Math.min(1, this.hitFlash / 6);
-            ctx.globalAlpha = 0.6 * a;
-            ctx.fillStyle = '#ffffff';
-            ctx.beginPath();
-            // R240: flash clip rect tracks the shake offset so the white
-            // wash stays anchored to the shaking silhouette.
-            ctx.rect(dx + shakeDX - 1, dy + shakeDY - 1, dims.w + 2, dims.h + 2);
-            ctx.clip();
-            // Use source-atop relative to the sprite already drawn so the
-            // wash only paints onto its pixels. Switch to source-atop AFTER
-            // setting the clip, otherwise the lighter-mode fill would also
-            // affect the background within the clip rect.
-            ctx.globalCompositeOperation = 'source-atop';
-            ctx.fillRect(dx + shakeDX - 1, dy + shakeDY - 1, dims.w + 2, dims.h + 2);
+            ctx.globalAlpha = alpha;
+            sprites.drawSilhouette(ctx, useSprite, color, dx + shakeDX, dy + shakeDY, this.facing > 0);
             ctx.restore();
-        }
+        };
+        if (this.hitFlash > 0) tint('#ffffff', 0.6 * Math.min(1, this.hitFlash / 6));
         // R629: overheat glow — while the turret's barrel is hot (post-burst
         // punish window) wash it in a pulsing orange-red so the player reads
-        // "hit me now, from anywhere." Source-atop so it only paints the
-        // sprite's own pixels, like the hit-flash.
+        // "hit me now, from anywhere."
         if ((this._overheat || 0) > 0) {
-            ctx.save();
-            const pulse = reducedMotion ? 0.4 : 0.4 + Math.sin(this.timer * 0.5) * 0.25;
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = pulse;
-            ctx.beginPath();
-            ctx.rect(dx + shakeDX - 1, dy + shakeDY - 1, dims.w + 2, dims.h + 2);
-            ctx.clip();
-            ctx.globalCompositeOperation = 'source-atop';
-            ctx.fillStyle = '#ff5020';
-            ctx.fillRect(dx + shakeDX - 1, dy + shakeDY - 1, dims.w + 2, dims.h + 2);
-            ctx.restore();
+            tint('#ff5020', reducedMotion ? 0.4 : 0.4 + Math.sin(this.timer * 0.5) * 0.25);
             // Heat shimmer — a couple of rising sparks off the barrel top.
             if (this.timer % 4 === 0) {
                 particles.spawn(
@@ -1830,12 +1839,23 @@ class Boss extends Enemy {
         // suit a snappy track-the-player pursuit, some hop in place.
         // Encoded as a hint on the template (movement: 'sweep'|'pursue'|
         // 'hop'|'flyby'|'static'). Defaults to 'sweep' for legacy bosses.
+        this._landedAt = -Infinity;
+        this.artScale = 1;          // mini-bosses are painted smaller
         this._movement = tpl.movement || 'sweep';
         // Movement speed multiplier — phase 2 enrage doubles it.
         this._moveSpeed = tpl.moveSpeed || 0.5;
         this._artAttackVariant = null;
         this._artAttackPhase = 0;
         this._artAttackFacing = -1;
+    }
+
+    // The chopper's box is its whole 240px picture. Only the fuselage hurts to
+    // touch, not the empty air under its tail boom, ahead of its nose or below
+    // its skids.
+    intersects(box) {
+        if (this.kind !== 'HELICOPTER') return super.intersects(box);
+        return this.x + 80 < box.x + box.w && this.x + 210 > box.x &&
+               this.y < box.y + box.h && this.y + this.h - 6 > box.y;
     }
 
     _recordAttackArt(variant, targetX) {
@@ -1868,7 +1888,8 @@ class Boss extends Enemy {
         if (BOSS_TEMPLATES[this.kind].grounded) {
             this.vy += GAME.GRAVITY * 0.5;
             const yRes = level.moveY(this, this.vy, true, this.vy);
-            this.y = yRes.y; if (yRes.hit && yRes.landed) this.vy = 0;
+            this.y = yRes.y;
+            if (yRes.hit && yRes.landed) { this.vy = 0; this._landedAt = this.timer; }
         }
         // R232: PATROL MOVEMENT. Every boss visibly moves around its arena
         // anchor so the fight reads as dynamic. Camera does followBossArena
@@ -1898,8 +1919,12 @@ class Boss extends Enemy {
         } else if (this._movement === 'hop') {
             // Hops in place — when grounded, leap toward player, capped to
             // the patrol window. Adds vertical menace too.
+            // At rest, gravity only presses him into the floor every third frame
+            // or so. Waiting for that to fall on exactly frame 90 left him
+            // standing still for the rest of the fight after a hop or two.
             this._patrolPhase++;
-            if (this.vy === 0 && this._patrolPhase % 90 === 0) {
+            if (this._patrolPhase >= 90 && this.timer - this._landedAt < 6) {
+                this._patrolPhase = 0;
                 const target = Math.max(this._anchorX - PATROL_RANGE,
                                         Math.min(this._anchorX + PATROL_RANGE, playerCX));
                 this.vx = Math.sign(target - cx) * baseSpeed * 2.2;
@@ -1914,9 +1939,12 @@ class Boss extends Enemy {
             this._patrolPhase += 0.024 * speedMul;
             const target = this._anchorX + Math.sin(this._patrolPhase) * (PATROL_RANGE + 16);
             desiredVX = (target - cx) * 0.10;
-            // gentle vertical bob
+            // Gentle vertical bob, on its own clock so turning at a wall does
+            // not jerk it. It only rises from the seat it was given: dipping
+            // into the floor made every step sideways count as hitting a wall.
             const baseY = (this._anchorY ||= this.y);
-            this.y = baseY + Math.sin(this._patrolPhase * 1.4) * 8;
+            this._bobPhase = (this._bobPhase || 0) + 0.034 * speedMul;
+            this.y = baseY - 8 + Math.cos(this._bobPhase) * 8;
         } else if (this._movement === 'chase') {
             // R357: helicopter is CHASING the player — it sits BEHIND
             // by ~80 px (looming threat from over the shoulder) and
@@ -1932,11 +1960,12 @@ class Boss extends Enemy {
             const swooping = this._chaseCycle > 240;
             const lead = swooping ? +80 : -100;
             const desiredX = playerCX + lead;
-            // R361/R363: altitude target tracks the chopper size. At
-            // 200x96, target Y = player.y - 130 keeps the chopper
-            // silhouette sitting just above the player's head, dominating
-            // the upper half of the playfield SNES-Contra style.
-            const desiredY = (player.y - 130) + Math.sin(this._patrolPhase) * 18;
+            // R361/R363: the chopper sits just above the player's head,
+            // dominating the upper half of the playfield SNES-Contra style.
+            // The 34px under its belly was tuned at 96px tall; measured from
+            // the top edge, it was gone once the art grew to 128px. On the
+            // highest ledges the belly stops just below the HUD, in view.
+            const desiredY = Math.max(44, player.y - 34) - this.h + Math.sin(this._patrolPhase) * 18;
             desiredVX = (desiredX - cx) * (swooping ? 0.10 : 0.05);
             // Vertical lerp toward desiredY — no gravity (it flies)
             this.y += (desiredY - this.y) * 0.05;
@@ -1953,12 +1982,13 @@ class Boss extends Enemy {
         if (this._movement !== 'static' && this._movement !== 'hop') {
             const xRes = level.moveX(this, desiredVX);
             this.x = xRes.x;
-            if (xRes.hit) {
-                // Bounced off a wall — flip sweep direction so we don't
-                // grind against geometry forever.
-                if (this._movement === 'sweep' || this._movement === 'flyby') {
-                    this._patrolPhase += Math.PI;
-                }
+            // Turn a sweep round at the wall. Mirroring the phase reverses the
+            // target where it is; adding half a turn threw it across the arena
+            // and the boss leapt after it. Only while still heading outward: a
+            // boss waiting there for its target would be turned back for good.
+            if (xRes.hit && (this._movement === 'sweep' || this._movement === 'flyby')
+                && Math.cos(this._patrolPhase) * desiredVX > 0) {
+                this._patrolPhase = Math.PI - this._patrolPhase;
             }
         } else if (this._movement === 'hop') {
             const xRes = level.moveX(this, this.vx);
@@ -2926,6 +2956,7 @@ class Boss extends Enemy {
         const authoredKey = r723BossPose(this);
         const authoredData = authoredKey && sprites.has(authoredKey) ? R723_BOSS_DATA[authoredKey] : null;
         if (authoredData) spriteKey = authoredKey;
+        spriteKey = sprites.shrunk(spriteKey, this.artScale);
         if (sprites.has(spriteKey)) {
             // Use PNG, anchored to bottom-center of hitbox
             const dims = getSpriteDims(spriteKey);
@@ -2950,8 +2981,9 @@ class Boss extends Enemy {
                 ? ((this.timer & 1) ? 1 : -1)
                 : 0;
             const flipH = !!authoredData && this._artAttackFacing !== authoredData.facing;
-            const anchorX = authoredData ? (flipH ? dims.w - authoredData.anchorX : authoredData.anchorX) : dims.w / 2;
-            const footY = authoredData ? authoredData.footY : dims.h;
+            const authoredX = authoredData && authoredData.anchorX * this.artScale;
+            const anchorX = authoredData ? (flipH ? dims.w - authoredX : authoredX) : dims.w / 2;
+            const footY = authoredData ? authoredData.footY * this.artScale : dims.h;
             const dx = Math.round(this.x + this.w / 2 - anchorX - camera.viewX) + jitterX;
             const dy = Math.round(this.y + this.h - footY - camera.viewY + bobY + windupY);
             if (this.hitFlash > 0 && this.hitFlash % 2 === 0) {
@@ -3005,11 +3037,7 @@ class Boss extends Enemy {
                 ctx.save();
                 ctx.globalCompositeOperation = 'multiply';
                 ctx.globalAlpha = pulse;
-                if (authoredData) sprites.drawSilhouette(ctx, spriteKey, '#ff5040', dx, dy, flipH);
-                else {
-                    ctx.fillStyle = '#ff5040';
-                    ctx.fillRect(dx, dy, dims.w, dims.h);
-                }
+                sprites.drawSilhouette(ctx, spriteKey, '#ff5040', dx, dy, flipH);
                 ctx.restore();
             }
             // Mini-boss parry tell: a brief cyan pre-flash (12f) then a thick
@@ -3048,21 +3076,11 @@ class Boss extends Enemy {
             }
             // Attack telegraph — red wash on the boss silhouette in the 8
             // frames before each pattern fires. Sells the AI's wind-up and
-            // gives the player a fair-warning beat. Uses source-atop so the
-            // tint only paints onto existing sprite pixels.
+            // gives the player a fair-warning beat.
             if (this._telegraph > 0) {
                 ctx.save();
                 ctx.globalAlpha = 0.55 * this._telegraph;
-                const color = this.phase === 2 ? '#ff3030' : '#ff8030';
-                if (authoredData) sprites.drawSilhouette(ctx, spriteKey, color, dx, dy, flipH);
-                else {
-                    ctx.beginPath();
-                    ctx.rect(dx - 1, dy - 1, dims.w + 2, dims.h + 2);
-                    ctx.clip();
-                    ctx.globalCompositeOperation = 'source-atop';
-                    ctx.fillStyle = color;
-                    ctx.fillRect(dx - 1, dy - 1, dims.w + 2, dims.h + 2);
-                }
+                sprites.drawSilhouette(ctx, spriteKey, this.phase === 2 ? '#ff3030' : '#ff8030', dx, dy, flipH);
                 ctx.restore();
             }
             return;
@@ -3764,27 +3782,16 @@ export class EnemyManager {
                 particles.hitBurst?.(e.x + e.w / 2, e.y + e.h / 2, '#ffe070');
                 player.dmgDealt['MELEE'] = (player.dmgDealt['MELEE'] || 0) + 3;
                 if (killed) {
-                    player.kills++;
-                    player.tauntKill(e.maxHp >= 10);
-                    player.combo++;
-                    player.maxCombo = Math.max(player.maxCombo, player.combo);
-                    const points = 150 + player.combo * 10;
-                    player.score += points;
+                    player._creditKill(e, 150);
                     player.requestShake = Math.max(player.requestShake || 0, 2.5);
-                    // Score popup so the dash-attack kill reads — matches
-                    // the bullet-kill popup style, including tier-scaled size.
-                    const tier = player.combo >= 20 ? '#ff60ff'
-                               : player.combo >= 10 ? '#ff8050'
-                               : player.combo >= 5  ? '#ffe070' : '#fff';
-                    const popScale = player.combo >= 20 ? 2 : player.combo >= 10 ? 1.6 : player.combo >= 5 ? 1.3 : 1;
-                    const popLife = player.combo >= 20 ? 70 : player.combo >= 10 ? 60 : 45;
-                    particles.floatingText(e.x + e.w / 2, e.y - 2, '+' + points, tier, popLife, -0.8, popScale);
                 }
             }
         }
         if (!e.alive) return;
-        // Contact damage (skip during dash i-frames already handled by player.iFrames)
-        if (player.iFrames === 0 && e.intersects(player) && !player._chainsawGuards?.(e)) {
+        // Contact damage. I-frames cover the start of a knife dash; _dashGuards
+        // covers the rest of it for the enemy he cut.
+        if (player.iFrames === 0 && e.intersects(player) && !player._chainsawGuards?.(e)
+            && !player._dashGuards?.(e)) {
             player.hurt(e.contactDmg, e.x < player.x ? 1 : -1, e.x + e.w / 2, e.y + e.h / 2);
             // R220: mockHit bark — boss-only, 90f cooldown. If this
             // is a boss and they have a mockHit pool, float a random
@@ -3828,18 +3835,13 @@ export class EnemyManager {
                         e.x + e.w / 2, e.y - 6, 'RAGE!', '#ff5050', 30, -0.5, 1
                     );
                 }
-                if (killed) {
-                    player.kills++;
-                    player.combo++;
-                    player.maxCombo = Math.max(player.maxCombo, player.combo);
-                    const points = 150 + player.combo * 10;
-                    player.score += points;
-                }
+                if (killed) player._creditKill(e, 150);
             }
         }
 
         if (!e.alive) return;
         // Player bullets vs enemy
+        const hurt = e.hurtBox();
         for (let bi = player.bullets.length - 1; bi >= 0; bi--) {
             const b = player.bullets[bi];
             if (b.stuck || b._decorative) continue; // Visual remnants cannot hit or be reflected.
@@ -3866,7 +3868,7 @@ export class EnemyManager {
                     continue;
                 }
             }
-            if (b.x > e.x && b.x < e.x + e.w && b.y > e.y && b.y < e.y + e.h) {
+            if (b.x > hurt.x && b.x < hurt.x + hurt.w && b.y > hurt.y && b.y < hurt.y + hurt.h) {
                 // Mini-boss parry: if guardActive, deflect this bullet back
                 // toward the player instead of taking damage. Move it from
                 // player.bullets → this.bullets (enemy bullet list) so it
@@ -3907,7 +3909,7 @@ export class EnemyManager {
                 const opts = {};
                 if (b.weapon === 'SPREAD') opts.knockBack = 1.4;
                 if (b.weapon === 'THUNDER') opts.knockBack = 2.0;
-                if (b.weapon === 'FLAME')  { opts.burn = 90; opts.burnDPS = 0.08; }
+                if (b.weapon === 'FLAME')  { opts.burn = 90; opts.burnDPS = 0.08; opts.burnBy = player; }
                 const knockDir = b.vx > 0 ? 1 : (b.vx < 0 ? -1 : (e.x < player.x ? 1 : -1));
                 // R627: pass the shot's travel direction so directional
                 // weak points (turret blind side) can read it in hurt().

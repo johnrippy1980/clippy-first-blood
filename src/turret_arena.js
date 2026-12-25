@@ -89,7 +89,14 @@ const WAVES = [
 ];
 
 // R526: Voltron boss config
-const VOLTRON_HP = 60;
+// R728: was 60, four seconds of holding fire, so neither his second phase nor
+// the gun's heat ever mattered. Raised once his throws could be shot down.
+const VOLTRON_HP = 140;
+const GRENADE_BOSS_DAMAGE = 10;
+const BSOD_IMPACT = 30;     // ticks left on the wave when it hits
+// Ticks before that in which it can be stopped. At 30 nobody could: seeing it
+// takes about 15 and the five hits take 17 more, and a grenade flies for 36.
+const BSOD_CHARGE = 60;
 const VOLTRON_W = 64;
 const VOLTRON_H = 88;
 // Face expressions for the head CRT
@@ -150,6 +157,9 @@ function tracerEntry(x0, y0, x1, y1, x, y, w, h) {
 }
 
 export class TurretArena {
+    // Looked up per frame, not stored, so a late download can still appear.
+    get bgImg() { return sprites.images.get(this.data.bgKey) || null; }
+
     constructor(stageData, ctx, game) {
         this.game = game;
         this.ctx = ctx || game?.ctx;
@@ -208,7 +218,6 @@ export class TurretArena {
         this.phase = 'fight';
         this.clearT = 0;
 
-        this.bgImg = sprites.images.get(stageData?.bgKey) || null;
         this._introT = 90;
     }
 
@@ -427,16 +436,17 @@ export class TurretArena {
     _throwGrenade(p = this.player) {
         const startX = this._pivotXFor(p);
         const startY = TURRET_BASE_Y;
-        // Arc tossing toward the crosshair — fixed up-vertical, horizontal
-        // toward aim x
-        const dx = (p.aimX - startX) / 60;
+        // Lob it so it comes down on the crosshair after a fixed flight. Going
+        // off at the crosshair's height set it off on the first tick, because
+        // it is thrown from below that height.
+        const flight = 36, gravity = 0.12;
         this.grenadeProjectiles.push({
             x: startX,
             y: startY,
-            vx: dx,
-            vy: -2.6,
-            life: 80,
-            gravity: 0.12,
+            vx: (p.aimX - startX) / flight,
+            vy: (p.aimY - startY) / flight - gravity * (flight + 1) / 2,
+            life: flight,
+            gravity,
             // Detonate at depth that maps to aim Y
             detonateY: p.aimY,
             tumble: 0,
@@ -472,12 +482,26 @@ export class TurretArena {
                 consider(m, false, depthX(m.lane, m.t) - width / 2,
                     depthY(m.t) - height, width, height);
             }
+            // The rig cannot move, so shooting down what he throws is the defence.
+            // He stands right behind the gun and would soak up every shot, so one
+            // lined up on a thrown object flies past him.
+            let past = false;
+            for (const o of this.bossProjectiles) {
+                consider(o, false, o.x - 8, o.y - 8, 16, 16);
+                if (tracerEntry(b.x, b.y, b.ax, b.ay, o.x - 8, o.y - 8, 16, 16) != null) past = true;
+            }
             const v = this.voltron;
-            if (v && v.hp > 0) {
+            if (v && v.hp > 0 && !past) {
                 const width = VOLTRON_W * v.scale, height = VOLTRON_H * v.scale;
                 consider(v, true, v.x - width / 2, v.y - height, width, height);
             }
-            if (hit) {
+            if (hit && this.bossProjectiles.includes(hit.target)) {
+                this.bossProjectiles.splice(this.bossProjectiles.indexOf(hit.target), 1);
+                this.bullets.splice(i, 1);
+                this.explosions.push({ x: hit.target.x, y: hit.target.y,
+                    age: 0, maxAge: 12, color: '#ffe070' });
+                audio.sfx?.('hit');
+            } else if (hit) {
                 const target = hit.target;
                 const x = oldX + (b.x - oldX) * hit.entry;
                 const y = oldY + (b.y - oldY) * hit.entry;
@@ -490,6 +514,7 @@ export class TurretArena {
                     age: 0, maxAge: hit.isBoss ? 36 : 30, value: '1',
                     color: hit.isBoss && target.phase === 2 ? '#ff8060' : '#ffe070', big: hit.isBoss });
                 if (hit.isBoss) {
+                    this._breakBsodCharge();
                     target.face = FACE_HURT;
                     target.faceLockT = 10;
                     if (target.hp <= 0) this._triggerVoltronDeath(b._pIdx || 0);
@@ -511,7 +536,7 @@ export class TurretArena {
             g.y += g.vy;
             g.life--;
             g.tumble += 0.4;
-            if (g.life <= 0 || g.y >= g.detonateY) {
+            if (g.life <= 0) {
                 this._detonateGrenade(g);
                 this.grenadeProjectiles.splice(i, 1);
             }
@@ -535,6 +560,23 @@ export class TurretArena {
                 m.hp -= 4;
                 m.hitFlash = 8;
                 if (m.hp <= 0) this._killMonster(m, g._pIdx || 0);
+            }
+        }
+        // CRTRON and whatever he has thrown are hit too
+        this.bossProjectiles = this.bossProjectiles.filter(b =>
+            Math.hypot(b.x - g.x, b.y - g.detonateY) >= radius);
+        const v = this.voltron;
+        if (v && v.hp > 0) {
+            const dx = Math.max(0, Math.abs(v.x - g.x) - VOLTRON_W * v.scale / 2);
+            const dy = Math.max(0, v.y - VOLTRON_H * v.scale - g.detonateY);
+            if (Math.hypot(dx, dy) < radius) {
+                v.hp = Math.max(0, v.hp - GRENADE_BOSS_DAMAGE);
+                v.hitFlash = 12;
+                this._bsodHitsLeft = 0;     // one of these is enough to stop it
+                this._breakBsodCharge();
+                this.damageNumbers.push({ x: g.x, y: g.detonateY, vy: -1, age: 0, maxAge: 36,
+                    value: String(GRENADE_BOSS_DAMAGE), color: '#ffa030', big: true });
+                if (v.hp <= 0) this._triggerVoltronDeath(g._pIdx || 0);
             }
         }
         this.explosions.push({
@@ -600,6 +642,12 @@ export class TurretArena {
         const v = this.voltron;
         if (!v || v._deathTriggered) return;
         v._deathTriggered = true;
+        // The fight is won here. Anything still in the air used to kill a player
+        // on their last heart while the boss was already exploding.
+        this.bossProjectiles.length = 0;
+        this._bsodWaveT = 0;
+        this._bsodThunderPending = 0;
+        v._bsodCharge = 0;
         v.face = FACE_DEAD;
         v.faceLockT = 300;
         // R708: credit the killing shot's owner + stamp the boss-kill
@@ -649,6 +697,9 @@ export class TurretArena {
         if (v._throwingArmT > 0) v._throwingArmT--;
         // R529: tick down BSOD charge pulse
         if (v._bsodCharge > 0) v._bsodCharge--;
+        // No attacks during his death sequence. The timers above still have to
+        // run out, or the flash of the last hit covers all of it.
+        if (v.hp <= 0) return;
         // Stride for stomping
         v.stride += 0.06;
         // Phase transition at 50% HP
@@ -705,25 +756,23 @@ export class TurretArena {
 
     _voltronThrowMouse() {
         const v = this.voltron;
-        // R527: throw out from raised arm, slower trajectory so player can dodge
+        // R728: a high lob, over a second in the air. He stands right behind the
+        // rig, so the old throw arrived within ten frames and never missed.
         const armX = v.x + ((v.attackIdx % 2 === 0) ? -28 : 28) * v.scale;
         const armY = v.y - 38 * v.scale;
         const targetX = GAME.W / 2 + (Math.random() - 0.5) * 40;
         const targetY = TURRET_BASE_Y;
-        const dist = Math.hypot(targetX - armX, targetY - armY);
-        const speed = 1.4;                  // slower (was 2.2)
-        const t = dist / speed;
-        const vx = (targetX - armX) / t;
-        const vy = (targetY - armY) / t - 1.6;
+        const flight = 76, gravity = 0.08;
         this.bossProjectiles.push({
             x: armX,
             y: armY,
-            vx, vy,
+            vx: (targetX - armX) / flight,
+            vy: (targetY - armY) / flight - gravity * flight / 2,
             kind: 'mouse',
             rot: 0,
             rotSpeed: 0.18,
             life: 180,                      // longer (was 120)
-            gravity: 0.06,                  // gentler arc (was 0.08)
+            gravity,
             damage: 1,
         });
         // R527: arm "throw" telegraph — flash the throwing arm yellow briefly
@@ -736,21 +785,19 @@ export class TurretArena {
         const v = this.voltron;
         const armX = v.x + ((v.attackIdx % 2 === 0) ? 28 : -28) * v.scale;
         const armY = v.y - 38 * v.scale;
-        const targetX = GAME.W / 2 + (Math.random() - 0.5) * 60;
+        const targetX = GAME.W / 2 + (Math.random() - 0.5) * 40;
         const targetY = TURRET_BASE_Y - 4;
-        const dist = Math.hypot(targetX - armX, targetY - armY);
-        const speed = 1.8;                  // slower (was 2.8)
-        const t = dist / speed;
+        const flight = 60, gravity = 0.1;   // quicker than the mouse
         this.bossProjectiles.push({
             x: armX,
             y: armY,
-            vx: (targetX - armX) / t,
-            vy: (targetY - armY) / t - 0.8,
+            vx: (targetX - armX) / flight,
+            vy: (targetY - armY) / flight - gravity * flight / 2,
             kind: 'floppy',
             rot: 0,
             rotSpeed: 0.4,
             life: 180,
-            gravity: 0.04,
+            gravity,
             damage: 1,
         });
         v._throwingArm = (v.attackIdx % 2 === 0) ? 1 : -1;
@@ -758,20 +805,32 @@ export class TurretArena {
         audio.sfx?.('grenadeThrow');
     }
 
+    // A blast across the whole room cannot be dodged from a fixed gun, so it can
+    // be stopped: keep hitting him while his screen charges and it never comes.
+    _breakBsodCharge() {
+        if (!(this._bsodWaveT > BSOD_IMPACT) || --this._bsodHitsLeft > 0) return;
+        this._bsodWaveT = 0;
+        this._bsodThunderPending = 0;
+        this.voltron._bsodCharge = 0;
+        this.bossBark = { text: 'ABORT, RETRY, FAIL?', age: 0, maxAge: 90 };
+        audio.sfx?.('comboBreak');
+    }
+
     _voltronBsodWave() {
         // R529: BSOD wave telegraph — boss face goes to SCREAM, the head
         // pulses red, then the wave fires.
-        this._bsodWaveT = 60;
+        this._bsodWaveT = BSOD_IMPACT + BSOD_CHARGE;
+        this._bsodHitsLeft = 5;
         const v = this.voltron;
         if (v) {
             v.face = FACE_SCREAM;
             v.faceLockT = 60;
-            v._bsodCharge = 30;     // pre-wave red pulse on head
+            v._bsodCharge = BSOD_CHARGE;     // pre-wave red pulse on head
         }
         this.bossBark = { text: 'INITIALIZING BLUE SCREEN', age: 0, maxAge: 90 };
         audio.sfx?.('bossChargeTell');
         // Thunder fires on the actual wave-impact frame (handled in tick)
-        this._bsodThunderPending = 30;
+        this._bsodThunderPending = BSOD_CHARGE;
     }
 
     _tickBossProjectiles() {
@@ -796,7 +855,8 @@ export class TurretArena {
             // Check turret hit zone (around the turret head)
             const tx = GAME.W / 2;
             const ty = TURRET_BASE_Y - 8;
-            if (Math.abs(b.x - tx) < 18 && Math.abs(b.y - ty) < 16) {
+            // Only on the way down: they leave his hands right next to the rig
+            if (b.vy > 0 && Math.abs(b.x - tx) < 18 && Math.abs(b.y - ty) < 16) {
                 this._bossProjectileHit(b);
                 this.bossProjectiles.splice(i, 1);
             }
@@ -804,7 +864,7 @@ export class TurretArena {
         // BSOD wave tick
         if (this._bsodWaveT > 0) {
             this._bsodWaveT--;
-            if (this._bsodWaveT === 30 && this.player.iframes <= 0) {
+            if (this._bsodWaveT === BSOD_IMPACT && this.player.iframes <= 0) {
                 this.player.hp--;
                 // R706: report damage so the noDamage medal isn't free
                 if (this.game) this.game.stageStats.damageTaken += 1;
@@ -843,8 +903,8 @@ export class TurretArena {
         audio.sfx?.('playerDeath');
         achievements.countLifeDeath();   // R695: lifetime STATS counter
         const g = this.game;
+        if (g) g.totalDeaths++;
         if (this.duo && g) {
-            g.totalDeaths++;
             // CARRY ON parity: a rig down is the whole team down once
             if (g.coopStageStats) g.coopStageStats.partnerDeathsThisStage++;
             if (g.sharedLives > 0) {
@@ -1002,6 +1062,13 @@ export class TurretArena {
             p.heat = 0;
             p.overheated = false;
         }
+        // Each cleared wave also repairs a heart, and two before CRTRON: he now
+        // lasts long enough to fight back, and solo has one life for all of it.
+        // Not a gun the last monster just destroyed: at one heart it was alive
+        // again, and a duo with no lives left never got its game over.
+        const before = this.player.hp;
+        if (before > 0) this.player.hp = Math.min(this.player.maxHp, before + (bossNext ? 2 : 1));
+        this._repaired = this.player.hp - before;
         if (bossNext) {
             this._bossNameplateT = BOSS_APPROACH_FRAMES;
             audio.sfx?.('bossSpotted');
@@ -1967,7 +2034,7 @@ export class TurretArena {
         const headY = torsoY - headH;
         // R529: BSOD charge pulse — red radial glow behind head during windup
         if (v._bsodCharge > 0) {
-            const cT = (30 - v._bsodCharge) / 30;
+            const cT = (BSOD_CHARGE - v._bsodCharge) / BSOD_CHARGE;
             const cR = (headW * 0.7) + cT * 16;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
@@ -2072,19 +2139,21 @@ export class TurretArena {
         }
         // BSOD wave flash
         if (this._bsodWaveT > 0) {
-            const t = this._bsodWaveT;
-            // Pulse 3 times during the 60-frame window
-            const phase = Math.floor((60 - t) / 8);
-            if (phase < 6 && (phase & 1) === 0) {
+            const t = this._bsodWaveT, charging = t > BSOD_IMPACT;
+            // Pulse twice, slowly, while he charges and once more as it lands
+            const phase = Math.floor((60 - (charging ? BSOD_IMPACT + (t - BSOD_IMPACT) * 30 / BSOD_CHARGE : t)) / 8);
+            const pulse = phase < 6 && (phase & 1) === 0;
+            if (pulse) {
                 ctx.save();
                 ctx.globalAlpha = 0.5;
                 ctx.fillStyle = '#0040a0';
                 ctx.fillRect(0, 0, GAME.W, GAME.H);
                 ctx.restore();
-                if (t < 40) {
-                    drawTextOutlined(ctx, 'BLUE SCREEN', GAME.W / 2, GAME.H / 2 - 4,
-                                     '#ffffff', '#0040a0', 1, 'center');
-                }
+            }
+            // What to do stays up for as long as it can be done.
+            if (charging || pulse) {
+                drawTextOutlined(ctx, charging ? 'SHOOT HIM TO STOP IT' : 'BLUE SCREEN',
+                                 GAME.W / 2, GAME.H / 2 - 28, '#ffffff', '#0040a0', 1, 'center');
             }
         }
     }
@@ -2498,18 +2567,21 @@ export class TurretArena {
             ? this.players.reduce((s, pl) => s + pl.score, 0)
             : p.score;
         drawText(ctx, String(hudScore).padStart(6, '0'), GAME.W - 6, 18, '#ffe070', 1, 'right');
+        // The button that throws, by whatever name it has right now
+        const key = actionPrompt('grenade', { compact: true }), keyW = textWidth(key);
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        ctx.fillRect(4, 16, 30, 10);
+        ctx.fillRect(4, 16, 25 + keyW, 10);
         ctx.fillStyle = '#3a4a20';
         ctx.fillRect(7, 19, 4, 4);
-        drawText(ctx, 'V', 14, 18, '#a890b0', 1, 'left');
-        drawText(ctx, 'x' + p.grenades, 20, 18, '#ffcc80', 1, 'left');
+        drawText(ctx, key, 14, 18, '#a890b0', 1, 'left');
+        drawText(ctx, 'x' + p.grenades, 15 + keyW, 18, '#ffcc80', 1, 'left');
         // R708: P2's grenade count extends the same row in duo.
         if (this.duo && this.players[1]) {
+            const x2 = 31 + keyW;
             ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            ctx.fillRect(36, 16, 34, 10);
-            drawText(ctx, 'P2', 38, 18, '#c060ff', 1, 'left');
-            drawText(ctx, 'x' + this.players[1].grenades, 52, 18, '#ffcc80', 1, 'left');
+            ctx.fillRect(x2, 16, 34, 10);
+            drawText(ctx, 'P2', x2 + 2, 18, '#c060ff', 1, 'left');
+            drawText(ctx, 'x' + this.players[1].grenades, x2 + 16, 18, '#ffcc80', 1, 'left');
         }
         // R708: per-gunner overheat banners in duo; solo keeps the classic
         // single center line.
@@ -2547,7 +2619,8 @@ export class TurretArena {
         // empty arena. The shrinking rail shows exactly when action resumes.
         if (this.waveBreakT > 0 && this._introT <= 0 && !WAVES[this.waveIdx]?.isVoltron) {
             const seconds = Math.ceil(this.waveBreakT / 60);
-            const header = this._waveBreakCleared ? `WAVE ${this.waveIdx} CLEAR` : 'INCOMING';
+            const header = !this._waveBreakCleared ? 'INCOMING'
+                : `WAVE ${this.waveIdx} CLEAR${this._repaired ? `  +${this._repaired} HP` : ''}`;
             const detail = this._waveBreakCleared ? `COOLED - NEXT IN ${seconds}` : `WAVE 1 IN ${seconds}`;
             ctx.fillStyle = '#0a1216';
             ctx.fillRect(68, 38, 120, 26);
@@ -2591,7 +2664,8 @@ export class TurretArena {
             drawTextOutlined(ctx, 'CRTRON', GAME.W / 2, by + 13, '#ffe070', '#1a0000', 1, 'center');
             ctx.restore();
             if (this.waveBreakT > 0) {
-                drawTextOutlined(ctx, 'WEAPONS COOLED', GAME.W / 2, 68, '#7cf49a', '#0a1216', 1, 'center');
+                drawTextOutlined(ctx, 'WEAPONS COOLED' + (this._repaired ? `  +${this._repaired} HP` : ''),
+                                 GAME.W / 2, 68, '#7cf49a', '#0a1216', 1, 'center');
             }
         }
     }
@@ -2647,7 +2721,8 @@ export class TurretArena {
             }
             if (this.clearT > 90) {
                 const blink = (this.clearT >> 3) & 1;
-                if (blink) drawText(ctx, 'X TO CONTINUE', GAME.W / 2, GAME.H - 16, '#fff', 1, 'center');
+                if (blink) drawText(ctx, `${actionPrompt('shoot', { compact: true })} TO CONTINUE`,
+                                    GAME.W / 2, GAME.H - 16, '#fff', 1, 'center');
             }
             ctx.restore();
         }

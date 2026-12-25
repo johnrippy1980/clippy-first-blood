@@ -28,15 +28,24 @@ async function snap(label) {
     if (u) await fs.writeFile(`${OUT}/${label}.png`, Buffer.from(u.replace(/^data:image\/png;base64,/, ''), 'base64'));
 }
 
-// Force-set segment, refresh bg, snap
+// Force-set segment, check the picture follows, snap
+const fails = [];
 for (let seg = 0; seg < 4; seg++) {
     await page.evaluate((s) => {
         const a = window.__game._fpsArena;
-        if (a) { a.segment = s; a._refreshBg(); }
+        if (a) a.segment = s;
     }, seg);
     await page.waitForTimeout(200);
+    const right = await page.evaluate(async () => {
+        const { sprites } = await import('/src/sprites.js');
+        const a = window.__game._fpsArena;
+        return !!a?.bgImg && a.bgImg === sprites.images.get(a.bgKeys[Math.min(a.segment, a.bgKeys.length - 1)]);
+    });
+    console.log(`${right ? 'PASS' : 'FAIL'} segment ${seg} shows its own picture`);
+    if (!right) fails.push(seg);
     await snap(`segment_${seg}`);
 }
 
 console.log('done');
 await browser.close();
+process.exit(fails.length ? 1 : 0);

@@ -34,11 +34,13 @@ const TIME_MAX = 3 * 60 * 60 * 60;          // 648,000 frames
 // average anywhere near this over a whole run; a tiny-time/huge-score fake
 // blows past it. 1200 pts/frame ≈ 72,000 pts/sec.
 const MAX_SCORE_PER_FRAME = 1200;
-// Per-mode maximum stages a run can legitimately clear. Campaign is 13 main
-// stages; the post-game modes have their own fixed structures. Used to reject
-// inflated stagesCleared. Modes absent here fall back to a generous default.
+// Per-mode maximum stages a run can legitimately clear. The campaign is 13
+// numbered stages plus 3B (HOLD THE LINE) and 4B (BLOCK 11), which every run
+// passes through, plus the optional Recycle Bin: 16. The post-game modes have
+// their own fixed structures. Used to reject inflated stagesCleared. Modes
+// absent here fall back to a generous default.
 const MODE_MAX_STAGES = {
-    any: 13, hundred: 13, daily: 13, weekly: 13,
+    any: 16, hundred: 16, daily: 16, weekly: 16,
     bossRush: 13, timeTrial: 13,
     // R692: endless carries WAVES in stagesCleared. A wave cycle is ≥~400
     // frames (spawn drip + 150-frame breather), so TIME_MAX already bounds a
@@ -56,6 +58,28 @@ const MIN_CHECKPOINT_BUDGET = 8;            // floor so short runs aren't over-t
 // (rather than letting a >cap trail slip through to a confusing hash_mismatch)
 // keeps the failure legible. A full 13-stage run is well under this.
 const MAX_CHECKPOINTS = 64;
+
+// Shortest possible time in the timed modes, set to catch fakes and never an
+// honest record. An Endless wave ends with a 150-frame breather. The Time Trial
+// boss waits 1440px in, which alone is 12 seconds at a run.
+const MIN_FRAMES_PER_WAVE = 150;
+const MIN_TIME_TRIAL = 8 * 60;
+
+// Shape check for a parsed submission: returns an error code, or null if every
+// value can be stored. Whether the run is believable is validateRun's job.
+const INT_MAX = 2_147_483_647;               // Postgres INTEGER
+const CLEAN = /^[\w .:-]{1,64}$/;
+export function malformed(run) {
+    if (!MODES.has(run.mode)) return 'unknown_mode';
+    if (!CLEAN.test(run.runId)) return 'bad_run_id';
+    for (const n of [run.score, run.timeFrames, run.stagesCleared]) {
+        if (!Number.isInteger(n) || Math.abs(n) > INT_MAX) return 'out_of_range';
+    }
+    for (const c of run.checkpoints) {
+        if (!c || typeof c !== 'object' || !CLEAN.test(String(c.key)) || !Number.isFinite(c.frame)) return 'bad_checkpoint';
+    }
+    return null;
+}
 
 // Recompute the submission hash the same way the client does.
 export function computeHash({ runId, mode, score, timeFrames, stagesCleared, checkpoints }) {
@@ -126,6 +150,9 @@ export function validateRun(run) {
     if (score / timeFrames > MAX_SCORE_PER_FRAME) {
         return { verified: false, reason: 'score_rate_impossible' };
     }
+
+    if (mode === 'timeTrial' && timeFrames < MIN_TIME_TRIAL) return { verified: false, reason: 'impossible_speed' };
+    if (mode === 'endless' && timeFrames < stagesCleared * MIN_FRAMES_PER_WAVE) return { verified: false, reason: 'impossible_speed' };
 
     // Reject physically impossible speeds: a full Any% run touches every main
     // stage; fewer than ~30s total is not humanly plausible for a real clear.

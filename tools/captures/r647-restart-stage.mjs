@@ -52,6 +52,9 @@ await tap('ArrowDown'); await page.waitForTimeout(150);
 const idx = await page.evaluate(() => window.__game.pauseIndex);
 check('selection moved to index 1', idx === 1, 'idx=' + idx);
 await page.screenshot({ path: '/tmp/r647/01_pause.png' });
+await tap('x'); await page.waitForTimeout(200);
+const asked = await page.evaluate(() => ({ scene: window.__game.scene, armed: window.__game._pauseArmed }));
+check('the first press only asks', asked.scene === 'pause' && asked.armed === 'RESTART STAGE', JSON.stringify(asked));
 await tap('x'); // confirm RESTART STAGE
 await page.waitForTimeout(2000); // STAGE_INTRO/READY -> fresh stage
 

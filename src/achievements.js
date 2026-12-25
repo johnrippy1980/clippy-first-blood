@@ -16,7 +16,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'clear_stage_5', name: 'BOARDROOM BLOOD', desc: 'CLEAR STAGE 5',                          icon: '5',  gate: s => s.stagesCleared.has(5) },
     // R291: final stage (THE CLOUD) shifted from id 11 to id 13.
     { id: 'clear_game',    name: 'THE LIST IS DONE',desc: 'COMPLETE THE GAME',                      icon: '*',  gate: s => s.stagesCleared.has(13) },
-    { id: 'no_death_run',  name: 'UNTOUCHABLE',     desc: 'BEAT THE GAME WITH ZERO DEATHS',         icon: 'O',  gate: s => s.stagesCleared.has(13) && s.totalDeaths === 0 },
+    { id: 'no_death_run',  name: 'UNTOUCHABLE',     desc: 'BEAT THE GAME WITH ZERO DEATHS',         icon: 'O',  gate: s => s.stagesCleared.has(13) && s.totalDeaths === 0 && !s.runWarped },
     { id: 'no_dmg_stage',  name: 'GHOST',           desc: 'CLEAR A STAGE WITHOUT TAKING DAMAGE',    icon: 'G',  gate: s => s.noDamageStages >= 1 },
     { id: 'combo_5',       name: 'STREAK',          desc: 'CHAIN 5 KILLS',                          icon: '5',  gate: s => s.maxCombo >= 5,  progress: s => [Math.min(s.maxCombo || 0, 5),  5] },
     { id: 'combo_10',      name: 'RAMPAGE',         desc: 'CHAIN 10 KILLS',                         icon: 'X',  gate: s => s.maxCombo >= 10, progress: s => [Math.min(s.maxCombo || 0, 10), 10] },
@@ -24,7 +24,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'combo_30',      name: 'GOD-LIKE',        desc: 'CHAIN 30 KILLS',                         icon: '+',  gate: s => s.maxCombo >= 30, progress: s => [Math.min(s.maxCombo || 0, 30), 30] },
     { id: 'all_weapons',   name: 'ARSENAL',         desc: 'FIRE EVERY WEAPON TYPE',                 icon: 'W',  gate: s => Object.keys(s.weaponDamage || {}).filter(k => s.weaponDamage[k] > 0).length >= 6, progress: s => [Math.min(Object.keys(s.weaponDamage || {}).filter(k => s.weaponDamage[k] > 0).length, 6), 6] },
     // R291: speed_run final stage shifted 11→13; boss_rush gauntlet 10→12.
-    { id: 'speed_run',     name: 'SPEEDRUNNER',     desc: 'BEAT GAME UNDER 12 MINUTES',             icon: 'T',  gate: s => s.stagesCleared.has(13) && s.totalTime < 12 * 60 * 60 },
+    { id: 'speed_run',     name: 'SPEEDRUNNER',     desc: 'BEAT GAME UNDER 12 MINUTES',             icon: 'T',  gate: s => s.stagesCleared.has(13) && s.totalTime < 12 * 60 * 60 && !s.runWarped },
     { id: 'boss_rush',     name: 'GAUNTLET',        desc: 'BEAT THE BOSS RUSH STAGE',               icon: 'R',  gate: s => s.stagesCleared.has(12) },
     { id: 'secret_room',   name: 'OFF THE GRID',    desc: 'DISCOVER THE SECRET STAGE',              icon: 'S',  gate: s => s.secretStageDiscovered === true },
     { id: 'second_chance', name: 'CLOSE CALL',      desc: 'TRIGGER BULLET-TIME RESCUE',             icon: 'B',  gate: s => s.bulletTimeUses >= 1 },
@@ -39,13 +39,13 @@ export const ACHIEVEMENT_LIST = [
     { id: 'full_set',      name: 'FULL SET',        desc: 'COLLECT 7 CLIPPY TAGS',                  icon: 'P',  gate: s => (s.tagsFound || 0) >= 7, progress: s => [Math.min(s.tagsFound || 0, 7), 7] },
     // R359: post-game + Mecha-trilogy achievements. Each is single-clear
     // gated (set membership), so no per-run reset needed.
-    { id: 'clear_training',name: 'WARM-UP',         desc: 'CLEAR THE TRAINING GROUND',              icon: 'T',  gate: s => s.stagesCleared.has(15) },
+    { id: 'clear_training',name: 'WARM-UP',         desc: 'CLEAR THE TRAINING GROUND',              icon: 'T',  gate: s => s.lifeCleared.has(15) },
     // R470: boss-rush moved from stage 16 to stage 24 in R426. Updated.
-    { id: 'boss_rush_mode',name: 'GAUNTLET RIDER',  desc: 'CLEAR POST-GAME BOSS RUSH MODE',         icon: 'R',  gate: s => s.stagesCleared.has(24) },
-    { id: 'time_trial',    name: 'BEAT THE CLOCK',  desc: 'CLEAR TIME TRIAL',                       icon: 'C',  gate: s => s.stagesCleared.has(17) },
+    { id: 'boss_rush_mode',name: 'GAUNTLET RIDER',  desc: 'CLEAR POST-GAME BOSS RUSH MODE',         icon: 'R',  gate: s => s.lifeCleared.has(24) },
+    { id: 'time_trial',    name: 'BEAT THE CLOCK',  desc: 'CLEAR TIME TRIAL',                       icon: 'C',  gate: s => s.lifeCleared.has(17) },
     { id: 'jobs_down',     name: 'REALITY CHECK',   desc: 'DEFEAT STEVE JOBS',                      icon: 'J',  gate: s => s.stagesCleared.has(18) },
     { id: 'core_breach',   name: 'CORE BREACH',     desc: 'CLEAR THE CORE BREACH',                  icon: 'X',  gate: s => s.stagesCleared.has(19) },
-    { id: 'mecha_trilogy', name: 'NO PLACE TO HIDE',desc: 'CLEAR THE FULL MECHA TRILOGY',           icon: 'M',  gate: s => s.stagesCleared.has(20) && s.stagesCleared.has(21) && s.stagesCleared.has(22) },
+    { id: 'mecha_trilogy', name: 'NO PLACE TO HIDE',desc: 'CLEAR THE FULL MECHA TRILOGY',           icon: 'M',  gate: s => s.lifeCleared.has(20) && s.lifeCleared.has(21) && s.lifeCleared.has(22) },
     { id: 'helicopter',    name: 'CHOPPER DOWN',    desc: 'DEFEAT THE MECHA-CHOPPER',               icon: 'H',  gate: s => s.stagesCleared.has(21) },
     { id: 'mecha_gates',   name: 'THE LAST CLIPPY', desc: 'DEFEAT MECHA-GATES',                     icon: '#',  gate: s => s.stagesCleared.has(22) },
     // R470: Doom-mode achievements
@@ -53,7 +53,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'floor_11',      name: 'WHEELCHAIR DOWN', desc: 'DEFEAT SPINDLER WHEELCHAIR IN FLOOR 11', icon: 'F',  gate: s => s.stagesCleared.has(16) },
     { id: 'bfg_secret',    name: 'BIG GUN',         desc: 'FIND THE SECRET BFG IN FLOOR 11',         icon: 'G',  gate: s => (s.bfgFound || 0) >= 1 },
     { id: 'doom_combo_x4', name: 'CHAINSAW LOOP',   desc: 'REACH ×4 COMBO IN DOOM MODE',             icon: 'C',  gate: s => (s.doomMaxCombo || 0) >= 5 },
-    { id: 'spindler_arc',  name: 'NO MORE SAMPLES', desc: 'DEFEAT BOTH SPINDLER FORMS',              icon: 'S',  gate: s => s.stagesCleared.has(23) && s.stagesCleared.has(16) },
+    { id: 'spindler_arc',  name: 'NO MORE SAMPLES', desc: 'DEFEAT BOTH SPINDLER FORMS',              icon: 'S',  gate: s => s.lifeCleared.has(23) && s.lifeCleared.has(16) },
     // R565c: HOLD THE LINE turret stage achievement (R523-introduced).
     // No achievement existed for clearing CRTRON — fixed here.
     { id: 'crtron_down',   name: 'CRT NIGHTMARES OVER',desc: 'DEFEAT CRTRON IN HOLD THE LINE',       icon: 'C',  gate: s => s.stagesCleared.has(25) },
@@ -65,7 +65,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'coop_sync_hp',  name: 'SYNCED HEARTBEAT', desc: 'BOTH PLAYERS AT 1 HP, BOTH SURVIVE',    icon: 'V',  coopOnly: true, gate: s => (s.coopSyncedSurvives || 0) >= 1 },
     { id: 'coop_tag_boss', name: 'TAG TEAM CHAMPIONS', desc: 'CLEAR A BOSS WITH 4+ TAG SWAPS',      icon: 'T',  coopOnly: true, gate: s => (s.coopTagBossWins || 0) >= 1 },
     { id: 'coop_carry',    name: 'CARRY ON',         desc: 'CLEAR A STAGE AFTER 5+ PARTNER DEATHS', icon: 'C',  coopOnly: true, gate: s => (s.coopCarryClears || 0) >= 1 },
-    { id: 'coop_perfect',  name: 'PERFECT HANDOFF',  desc: 'CHAIN 5 TAGS WITHOUT MISSING DAMAGE',   icon: 'P',  coopOnly: true, gate: s => (s.coopMaxHandoffChain || 0) >= 5, progress: s => [Math.min(s.coopMaxHandoffChain || 0, 5), 5] },
+    { id: 'coop_perfect',  name: 'PERFECT HANDOFF',  desc: 'CHAIN 5 TAGS, EACH AFTER A HIT',        icon: 'P',  coopOnly: true, gate: s => (s.coopMaxHandoffChain || 0) >= 5, progress: s => [Math.min(s.coopMaxHandoffChain || 0, 5), 5] },
     { id: 'coop_ride_die', name: 'RIDE OR DIE',      desc: 'CLEAR ALL 25 STAGES, SAME CHAR EVERY BOSS', icon: 'R', coopOnly: true, gate: s => (s.coopSoloBossKills || 0) >= 25, progress: s => [Math.min(s.coopSoloBossKills || 0, 25), 25] },
     { id: 'coop_bonzi_solo', name: 'ANNOYING ASSISTANT', desc: 'CLEAR A STAGE WITH BONZI-ONLY KILLS', icon: 'B',  coopOnly: true, gate: s => (s.coopBonziSoloStages || 0) >= 1 },
     { id: 'coop_clippy_solo', name: 'CLIPS OVER GORILLAS', desc: 'CLEAR A STAGE WITH CLIPPY-ONLY KILLS', icon: 'X', coopOnly: true, gate: s => (s.coopClippySoloStages || 0) >= 1 },
@@ -116,6 +116,17 @@ class Achievements {
             maxCombo: 0,
             weaponDamage: {},
             totalTime: 0,
+            // Furthest campaign stage reached (1-13) and the medals earned on
+            // each stage. Both used to live only in memory, so closing the tab
+            // sent the player back to stage 1 with an empty medal board.
+            furthestStage: 1,
+            stageMedals: {},
+            // Every stage ever cleared, across runs and modes. `stagesCleared`
+            // is the current run only, so anything that spans several stages or
+            // is earned in a mode has to look here.
+            lifeCleared: new Set(),
+            // True when the current run started from Stage Select.
+            runWarped: false,
             secretStageDiscovered: false,
             bulletTimeUses: 0,
             bestScore: 0,
@@ -264,6 +275,24 @@ class Achievements {
             }
             if (data.stats) {
                 this.stats.bestScore = data.stats.bestScore || 0;
+                // Saves from before furthestStage existed still know which stages
+                // were played, which is enough to hand the progress back.
+                const played = Object.keys(data.stats.life?.stagePlays || {}).map(Number)
+                    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 13);
+                const furthest = Number(data.stats.furthestStage) || Math.max(1, ...played);
+                this.stats.furthestStage = Math.max(1, Math.min(13, Math.floor(furthest)));
+                if (data.stats.stageMedals && typeof data.stats.stageMedals === 'object') {
+                    for (const [n, m] of Object.entries(data.stats.stageMedals)) {
+                        if (m && typeof m === 'object') {
+                            this.stats.stageMedals[n] = {
+                                noDamage: m.noDamage === true, allKills: m.allKills === true, secret: m.secret === true,
+                            };
+                        }
+                    }
+                }
+                if (Array.isArray(data.stats.lifeCleared)) {
+                    this.stats.lifeCleared = new Set(data.stats.lifeCleared.filter(Number.isInteger));
+                }
                 this.stats.secretStageDiscovered = data.stats.secretStageDiscovered === true;
                 if (data.stats.stageBestScores && typeof data.stats.stageBestScores === 'object') {
                     this.stats.stageBestScores = { ...data.stats.stageBestScores };
@@ -277,7 +306,9 @@ class Achievements {
                 this.stats.dailyStreak = data.stats.dailyStreak || 0;
                 this.stats.dailyStreakBest = data.stats.dailyStreakBest || 0;
                 this.stats.lastDailyDay = data.stats.lastDailyDay || '';
-                this.stats.bestCampaignTime = data.stats.bestCampaignTime || 0;
+                // Before R728 the clock skipped the five engine stages, so an
+                // older best time could never be beaten. Let the next run set it.
+                this.stats.bestCampaignTime = sv >= 728 ? data.stats.bestCampaignTime || 0 : 0;
                 this.stats.bestCampaignRank = data.stats.bestCampaignRank || '';
                 // R279: konami unlock persists across sessions so the
                 // user doesn't have to re-enter the code every time.
@@ -344,12 +375,16 @@ class Achievements {
     _save() {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
-                // R705 adds the duo stat block — additive with zero/empty
-                // defaults, so no _load migration keys off this bump.
-                schemaVersion: 705,
+                // R705 added the duo stat block — additive with zero/empty
+                // defaults. R728 changed what bestCampaignTime measures, and
+                // _load drops the value from any save older than that.
+                schemaVersion: 728,
                 unlocked: Array.from(this.unlocked),
                 stats: {
                     bestScore: this.stats.bestScore,
+                    furthestStage: this.stats.furthestStage || 1,
+                    stageMedals: this.stats.stageMedals,
+                    lifeCleared: Array.from(this.stats.lifeCleared),
                     secretStageDiscovered: this.stats.secretStageDiscovered,
                     stageBestScores: this.stats.stageBestScores,
                     bestBossRushTime: this.stats.bestBossRushTime,
@@ -402,6 +437,13 @@ class Achievements {
     countLifeDeath() {
         this.stats.life.deaths++;
         this._save();
+    }
+
+    // Record a clear that outlives the run, then check what it unlocks.
+    creditClear(stage) {
+        this.stats.lifeCleared.add(stage);
+        this._save();
+        return this.update({});
     }
 
     // Update stats and check unlocks. Returns array of newly unlocked entries.

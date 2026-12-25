@@ -1,96 +1,82 @@
-// Asset manifest validator. Walks every MANIFEST in src/sprites.js and
-// asserts the named file exists on disk. Catches drift like "added a new
-// sprite key but forgot the file" or "renamed an asset on disk but not in
-// the manifest." Exits 1 if any file missing.
+// Asset check, run first by `npm test` because it is fast and needs no browser.
 //
-// This runs before the playwright smoke and is much faster (no browser).
-
-import { readFileSync, existsSync } from 'node:fs';
+// Loads the real manifests and stage lists instead of parsing their source, so
+// every picture counts, wherever its manifest lives. Fails if:
+//   - a picture or music track the game knows about is not on disk, including a
+//     difference in letter case (macOS forgives that, the web server does not)
+//   - a stage list in src/art.js names a picture that does not exist
+//   - a painting in sourceart/ has not been encoded for the web
+//   - index.html's module list no longer matches src/
+//   - the on-screen release stamp fell behind git history
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { preloadsCurrent } from './module-preloads.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, '..');
+const load = (file) => import(pathToFileURL(resolve(root, file)));
+const problems = [];
 
-// Parse src/sprites.js for `export const FOO_MANIFEST = { 'key': 'file.png', ... }`.
-// Cheaper than spinning a JS runtime to import the actual module.
-const src = readFileSync(resolve(root, 'src/sprites.js'), 'utf8');
-const MANIFEST_RX = /export const (\w+_MANIFEST)\s*=\s*\{([^}]+)\}/g;
-const ENTRY_RX = /'([^']+)'\s*:\s*'([^']+)'/g;
-
-// Manifest → base path on disk
-const BASE_DIRS = {
-    SCENE_MANIFEST:     'assets/scenes',
-    BG_MANIFEST:        'assets/bg',
-    CLIPPY_MANIFEST:    'assets/sprites',
-    ENEMY_MANIFEST:     'assets/sprites',
-    WEAPON_MANIFEST:    'assets/sprites',
-    BONZI_MANIFEST:     'assets/sprites',
-    PROJECTILE_MANIFEST: 'assets/sprites',
+// Every file under a folder, spelled exactly as it is on disk.
+function listing(dir, prefix = dir) {
+    return readdirSync(resolve(root, dir), { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? listing(`${dir}/${e.name}`, `${prefix}/${e.name}`) : [`${prefix}/${e.name}`]);
+}
+const onDisk = new Set(listing('assets'));
+const need = (path, who) => {
+    if (onDisk.has(path)) return;
+    const near = [...onDisk].find((f) => f.toLowerCase() === path.toLowerCase());
+    problems.push(`${who} -> ${path}${near ? `  (on disk as ${near}: letter case differs)` : '  (missing)'}`);
 };
 
-// Manifests whose files are expected-pending (designer hasn't delivered yet).
-// The bullet renderer gates every sprite branch behind `sprites.has(key)` and
-// falls through to procedural draw, so a missing file is a no-op. Report these
-// as a warning instead of a hard failure so CI stays green until art lands.
-const OPTIONAL_MANIFESTS = new Set(['PROJECTILE_MANIFEST']);
+// Pictures.
+const { sprites } = await load('src/sprites.js');
+const art = await load('src/art.js');
+art.registerArt();
+for (const name of sprites.names) need(sprites._files.get(name), `picture '${name}'`);
 
-const missing = [];
-const pending = [];
-const seen = [];
-let m;
-while ((m = MANIFEST_RX.exec(src))) {
-    const [, name, body] = m;
-    const baseDir = BASE_DIRS[name];
-    if (!baseDir) {
-        console.error(`Unknown manifest "${name}" — add to BASE_DIRS in validate-assets.mjs`);
-        process.exit(1);
-    }
-    let e;
-    ENTRY_RX.lastIndex = 0;
-    while ((e = ENTRY_RX.exec(body))) {
-        const [, key, file] = e;
-        const path = resolve(root, baseDir, file);
-        seen.push({ manifest: name, key, file });
-        if (!existsSync(path)) {
-            (OPTIONAL_MANIFESTS.has(name) ? pending : missing).push({ manifest: name, key, file, path });
-        }
-    }
+// Stage lists.
+const known = new Set(sprites.names);
+const { STAGES } = await load('src/constants.js');
+const lists = { title: art.TITLE_ART, story: art.STORY_ART, ending: art.ENDING_ART };
+for (let n = 1; n < STAGES.length; n++) {
+    lists[`stage ${n}`] = art.stageArt(n, { coop: true });
+    lists[`after stage ${n}`] = art.aheadArt(n);
+}
+for (const [who, names] of Object.entries(lists)) {
+    if (!names.length && !who.startsWith('after')) problems.push(`the ${who} art list is empty`);
+    for (const n of names) if (!known.has(n)) problems.push(`the ${who} art list names '${n}', which is in no manifest`);
 }
 
-// Audio: FILE_TRACKS in src/audio.js — uses bareword keys + repo-rooted paths.
-const audioSrc = readFileSync(resolve(root, 'src/audio.js'), 'utf8');
-const TRACKS_MATCH = audioSrc.match(/const FILE_TRACKS\s*=\s*\{([\s\S]+?)\}/);
-if (TRACKS_MATCH) {
-    const body = TRACKS_MATCH[1];
-    // Bareword key OR quoted key, then ': 'path/to/file''. Skip commented lines.
-    const TRACK_ENTRY = /^\s*(?:'([^']+)'|(\w+))\s*:\s*'([^']+)'/gm;
-    let e;
-    while ((e = TRACK_ENTRY.exec(body))) {
-        const key = e[1] || e[2];
-        const file = e[3];
-        const path = resolve(root, file);
-        seen.push({ manifest: 'FILE_TRACKS', key, file });
-        if (!existsSync(path)) missing.push({ manifest: 'FILE_TRACKS', key, file, path });
+// Music: FILE_TRACKS in src/audio.js. That module needs a browser, so read it.
+const tracks = readFileSync(resolve(root, 'src/audio.js'), 'utf8').match(/const FILE_TRACKS\s*=\s*\{([\s\S]+?)\}/)?.[1] || '';
+let trackCount = 0;
+for (const m of tracks.matchAll(/^\s*(?:'([^']+)'|(\w+))\s*:\s*'([^']+)'/gm)) {
+    trackCount++;
+    need(m[3], `track '${m[1] || m[2]}'`);
+}
+if (!trackCount) problems.push('found no FILE_TRACKS in src/audio.js');
+
+// Paintings: each master needs its encoded copy.
+if (existsSync(resolve(root, 'sourceart'))) {
+    for (const f of listing('sourceart', 'assets')) {
+        if (f.endsWith('.png') && !onDisk.has(f.replace(/\.png$/, '.webp'))) problems.push(`${f.replace('assets', 'sourceart')} is not encoded: run npm run art:encode`);
     }
 }
+if (!preloadsCurrent()) problems.push('index.html module list is out of date: run npm run preloads');
 
-console.log(`Checked ${seen.length} manifest entries across ${Object.keys(BASE_DIRS).length + 1} manifests.`);
-
-if (pending.length) {
-    console.warn(`\n⚠️  ${pending.length} optional sprites not yet on disk (procedural fallback active):`);
-    for (const p of pending) {
-        console.warn(`  [${p.manifest}] ${p.key} → ${p.file}`);
-    }
-}
-
-if (missing.length) {
-    console.error(`\n❌ ${missing.length} missing files:`);
-    for (const m of missing) {
-        console.error(`  [${m.manifest}] ${m.key} → ${m.file} (expected at ${m.path})`);
-    }
+if (problems.length) {
+    console.error(`❌ ${problems.length} asset problem${problems.length === 1 ? '' : 's'}:`);
+    for (const p of problems.slice(0, 40)) console.error(`  ${p}`);
     process.exit(1);
 }
+console.log(`Checked ${sprites.names.length} pictures, ${trackCount} tracks and ${Object.keys(lists).length} art lists.`);
+
+// Scripts that point at files nobody has. Not a failure, but worth seeing.
+const scripts = Object.values(JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts).join(' ');
+const absent = [...new Set(scripts.match(/tools\/[\w/.-]+\.mjs/g))].filter((f) => !existsSync(resolve(root, f)));
+if (absent.length) console.warn(`⚠️  ${absent.length} test files named in package.json do not exist, e.g. ${absent[0]}`);
 
 // R664: release-stamp drift check. The on-screen stamp (src/version.js
 // RELEASE) must not fall behind the newest R-tag in git history — the old
@@ -116,4 +102,4 @@ try {
     console.warn(`⚠️  Release-stamp check skipped: ${e.message}`);
 }
 
-console.log('✅ All required manifest entries resolve to files on disk.');
+console.log('✅ All assets accounted for.');

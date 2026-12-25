@@ -1,104 +1,77 @@
-// Run all per-round probes in tools/captures/ as a regression suite.
-// Each probe is a self-contained .mjs that exits 0 on pass, non-0 on fail.
-// Probes that require the dev server at :8765 are detected by trying to
-// fetch the homepage first; if it's down we skip rather than fail.
-
-import { readdir, readFile } from 'node:fs/promises';
+// Run the regression probes: every tools/captures/r<number>*.mjs and every
+// tools/probe-*.mjs. Each is its own program that exits 0 on pass.
+//
+//   npm run test:probes                    all of them
+//   npm run test:probes -- r728            only names containing "r728"
+//   npm run test:probes -- --jobs 2        fewer at a time (default: half the cores)
+//
+// Several run at once, longest first. Many measure real time, so a busy machine
+// can fail one that is fine: whatever fails is run again alone, and only a second
+// failure counts.
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ensureServer } from './serve.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const capturesDir = join(__dirname, 'captures');
+const tools = dirname(fileURLToPath(import.meta.url));
+const root = resolve(tools, '..');
+const quiet = pathToFileURL(join(tools, 'quiet-browser.mjs')).href;
+const args = process.argv.slice(2);
+const at = args.indexOf('--jobs');
+const jobs = Math.max(1, at >= 0 ? Number(args.splice(at, 2)[1]) || 1 : Math.floor(availableParallelism() / 2));
 
-// Default per-probe wall-clock budget. Most probes finish in a few seconds;
-// the long full-playthrough/audit probes legitimately run far longer and
-// declare their own budget with a `// @probe-timeout <ms>` directive on any
-// line of the file (read below). A single flat cap can't fit a suite that
-// mixes 3s unit probes with 90s campaign playthroughs — the flat 30s cap was
-// SIGKILLing the long ones and reporting them as failures under load.
-const DEFAULT_TIMEOUT_MS = 30000;
-const TIMEOUT_RX = /@probe-timeout\s+(\d+)/;
+// Opens the desktop app, so it has its own command: npm run test:desktop
+const APART = new Set(['probe-desktop-saves.mjs']);
+const found = [
+    ...(await readdir(join(tools, 'captures'))).filter((f) => /^r\d+.*\.mjs$/.test(f)).map((f) => join(tools, 'captures', f)),
+    ...(await readdir(tools)).filter((f) => /^probe-.*\.mjs$/.test(f) && !APART.has(f)).map((f) => join(tools, f)),
+].filter((f) => !args.length || args.some((a) => f.includes(a)));
 
-// Playwright teardown flake: under batch load the browser/context dies
-// mid-probe with this signature, but the same probe passes clean in
-// isolation (seen on r34-stun-stars and r415-depth in back-to-back suite
-// runs). One retry on a fresh browser separates that noise from real
-// failures — a probe that fails twice in a row is still reported.
-const FLAKE_RX = /Target page, context or browser has been closed|[Bb]rowser has been disconnected/;
+// Default per-probe limit. Long playthroughs declare their own with a
+// `// @probe-timeout <ms>` line; the limit is stretched while others run.
+const DEFAULT_LIMIT = 30000;
+const probes = await Promise.all(found.sort().map(async (file) => {
+    const own = (await readFile(file, 'utf8')).match(/@probe-timeout\s+(\d+)/);
+    return { file, limit: Math.max(DEFAULT_LIMIT, own ? Number(own[1]) : 0) };
+}));
 
-async function timeoutFor(file) {
-    try {
-        const src = await readFile(file, 'utf8');
-        const m = src.match(TIMEOUT_RX);
-        if (m) return Math.max(DEFAULT_TIMEOUT_MS, parseInt(m[1], 10));
-    } catch { /* fall through to default */ }
-    return DEFAULT_TIMEOUT_MS;
-}
-
-// Confirm dev server reachable — probes use playwright to hit localhost:8765.
-async function serverUp() {
-    try {
-        const res = await fetch('http://localhost:8765/', { signal: AbortSignal.timeout(2000) });
-        return res.ok;
-    } catch { return false; }
-}
-
-function runOne(file, timeoutMs) {
-    return new Promise(resolve => {
-        const p = spawn('node', [file], { stdio: ['ignore', 'pipe', 'pipe'] });
-        let out = '', err = '';
-        p.stdout.on('data', d => out += d);
-        p.stderr.on('data', d => err += d);
-        const t = setTimeout(() => {
-            p.kill('SIGKILL');
-            resolve({ code: 124, out, err: err + `\n[TIMEOUT ${Math.round(timeoutMs / 1000)}s]` });
-        }, timeoutMs);
-        p.on('close', code => { clearTimeout(t); resolve({ code, out, err }); });
+function run({ file, limit }, stretch) {
+    return new Promise((done) => {
+        const started = Date.now();
+        const p = spawn(process.execPath, ['--import', quiet, file], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        const keep = (d) => { out = (out + d).slice(-4000); };
+        p.stdout.on('data', keep);
+        p.stderr.on('data', keep);
+        const timer = setTimeout(() => { out += `\n[stopped after ${Math.round(limit * stretch / 1000)}s]`; p.kill('SIGKILL'); }, limit * stretch);
+        p.on('close', (code) => { clearTimeout(timer); done({ file, limit, ok: code === 0, code, out, ms: Date.now() - started }); });
     });
 }
 
-const up = await serverUp();
-if (!up) {
-    console.log('Dev server not running at :8765 — start it with `npm run dev` first.');
-    process.exit(0);  // skip, not fail
-}
-
-const all = (await readdir(capturesDir))
-    .filter(f => /^r\d+.*\.mjs$/.test(f))
-    .sort();
-
-let passed = 0, failed = 0;
-const failures = [];
-const flakeRetries = [];
-for (const f of all) {
-    const full = join(capturesDir, f);
-    const budget = await timeoutFor(full);
-    let { code, err } = await runOne(full, budget);
-    let retriedPass = false;
-    if (code !== 0 && FLAKE_RX.test(err)) {
-        ({ code, err } = await runOne(full, budget));
-        if (code === 0) { retriedPass = true; flakeRetries.push(f); }
+if (!probes.length) { console.error(`No probe matches ${args.join(' ')}`); process.exit(1); }
+const stop = await ensureServer();
+const t0 = Date.now();
+const queue = [...probes].sort((a, b) => b.limit - a.limit);
+const again = [];
+console.log(`${probes.length} probes, ${jobs} at a time`);
+await Promise.all(Array.from({ length: jobs }, async () => {
+    while (queue.length) {
+        const r = await run(queue.shift(), jobs > 1 ? 2 : 1);
+        process.stdout.write(r.ok ? '.' : 'r');
+        if (!r.ok) again.push(r);
     }
-    if (code === 0) {
-        passed++;
-        process.stdout.write(retriedPass ? 'r' : '.');
-    } else {
-        failed++;
-        process.stdout.write('F');
-        failures.push({ file: f, code, err: err.slice(0, 400) });
-    }
+}));
+const failed = [], flaky = [];
+for (const r of again) {
+    const second = await run(r, 1);
+    process.stdout.write(second.ok ? '.' : 'F');
+    (second.ok ? flaky : failed).push(second);
 }
-process.stdout.write('\n');
-console.log(`\n${passed} passed, ${failed} failed`);
-if (flakeRetries.length) {
-    console.log(`(${flakeRetries.length} teardown flake${flakeRetries.length === 1 ? '' : 's'} passed on retry: ${flakeRetries.join(', ')})`);
-}
-if (failures.length) {
-    console.log('\n=== FAILURES ===');
-    for (const f of failures) {
-        console.log(`\n${f.file} (exit ${f.code})`);
-        if (f.err.trim()) console.log(f.err);
-    }
-}
-process.exit(failed === 0 ? 0 : 1);
+stop();
+const name = (r) => relative(tools, r.file);
+console.log(`\n\n${probes.length - failed.length} passed, ${failed.length} failed in ${Math.round((Date.now() - t0) / 1000)}s`);
+if (flaky.length) console.log(`Passed only when run alone: ${flaky.map(name).join(', ')}`);
+for (const r of failed) console.log(`\n=== ${name(r)} (exit ${r.code})\n${r.out.trim().slice(-1200)}`);
+process.exit(failed.length ? 1 : 0);

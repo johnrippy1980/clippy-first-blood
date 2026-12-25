@@ -56,8 +56,18 @@ export function actionPrompt(action, settings = {}) {
         .replace(/≡/g, 'PAUSE').replace(/—/g, '-').replace(/[^\x20-\x7e]/g, '?').toUpperCase();
 }
 
-export function menuPrompt({ compact = false } = {}) {
-    if (input.activeDevice === 'touch') return compact ? 'TAP TO SELECT' : 'Tap a menu item · Select confirms · Back returns';
+export function menuPrompt({ compact = false, scene = null } = {}) {
+    const touch = input.activeDevice === 'touch';
+    // Scenes where "choose and confirm" would be wrong say what does work.
+    if (!compact && scene === 'title') return touch ? 'Tap to start' : `${actionPrompt('confirm')} to start`;
+    if (!compact && (scene === 'story' || scene === 'bonziDefeat')) {
+        return touch ? 'Tap to continue · Back skips the story' : `${actionPrompt('confirm')} continues · ${actionPrompt('back')} skips the story`;
+    }
+    if (scene === 'options' && !touch) {
+        const change = input.activeDevice === 'gamepad' ? 'D-PAD' : `${actionPrompt('left', { compact })}/${actionPrompt('right', { compact })}`;
+        return compact ? `${change} CHANGE  ${actionPrompt('back', { compact })} BACK` : `${change} change a setting · ${actionPrompt('back')} back`;
+    }
+    if (touch) return compact ? 'TAP TO SELECT' : 'Tap a menu item · Select confirms · Back returns';
     if (compact) {
         const choose = input.activeDevice === 'gamepad' ? 'D-PAD'
             : `${actionPrompt('up', {compact:true}).slice(0,4)}/${actionPrompt('down', {compact:true}).slice(0,4)}`;

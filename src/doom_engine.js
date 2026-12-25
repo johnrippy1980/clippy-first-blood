@@ -11,7 +11,8 @@ import { GAME } from './constants.js';
 import { input } from './input.js';
 import { audio } from './audio.js';
 import { sprites } from './sprites.js';
-import { drawText, drawTextOutlined } from './pixelfont.js';
+import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
+import { actionPrompt } from './control_prompts.js';
 import { achievements } from './achievements.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { doomProjectileAlive, drawDoomProjectile } from './r724-doom-projectiles.js';
@@ -29,6 +30,7 @@ const FOV = Math.PI / 3;            // 60° — matches Doom 1
 const MOVE_SPEED = 0.06;            // tiles per frame
 const STRAFE_SPEED = 0.05;
 const TURN_SPEED = 0.045;           // radians per frame
+const prompt = action => actionPrompt(action, { compact: true });
 // R723: art follows the shot, not its warning. This visual clock never
 // gates combat: six firing frames followed by six resting-body frames.
 const BOSS_FIRE_ART_FRAMES = 6;
@@ -61,9 +63,10 @@ const WALL_LIGHT = {
     12: { ns: '#c02020', ew: '#902020', kind: 'doorKey', key: 'red' },
     13: { ns: '#c0c020', ew: '#909020', kind: 'doorKey', key: 'yellow' },
     14: { ns: '#2080c0', ew: '#205090', kind: 'doorKey', key: 'blue' },
-    20: { ns: '#404068', ew: '#282844', kind: 'switch' },
+    20: { ns: '#4060c0', ew: '#283c80', kind: 'switch' },
     30: { ns: '#50ff70', ew: '#208040', kind: 'exit', soft: true },
 };
+const USABLE_FACE = { door: 'doom_wall_2', doorKey: 'doom_wall_15', switch: 'doom_wall_9' };
 // Soft = walk-through (non-solid). Exit pad qualifies; doors don't.
 function isSolidTile(id, openedDoors) {
     if (!id) return false;
@@ -128,7 +131,7 @@ export class DoomEngine {
         this.player = {
             x: startX,
             y: startY,
-            angle: 0,
+            angle: stageData.doomStart?.angle || 0,
             hp: this._playerMaxHp,
             maxHp: this._playerMaxHp,
             lives: 3,
@@ -228,6 +231,7 @@ export class DoomEngine {
             if (this._slowMoSkip) return;
         }
         this.t++;
+        if (this._toasts) this._toasts = this._toasts.filter(m => --m.life > 0);
         this.hitMasks.prepare(sprites.images);
         // R530: tick deferred floaters (replaces setTimeout from R437)
         if (this._deferredFloats && this._deferredFloats.length) {
@@ -320,17 +324,21 @@ export class DoomEngine {
         // R453: gamepad right-stick X for yaw
         const padTurn = input.getGamepadTurn?.() || 0;
         if (Math.abs(padTurn) > 0.1) p.angle += padTurn * 0.04 * rageMul;
-        // The touch d-pad has no separate look stick. Left/right turns the
-        // view there; keyboard and controller movement retain their strafe.
-        const touchTurn = input.activeDevice === 'touch';
-        if (touchTurn && Math.abs(ax.x) > 0.1) p.angle += ax.x * 0.04 * rageMul;
+        // Left/right turns the view unless something else does: mouse look or a
+        // right stick. Without this a keyboard player faced one way all level.
+        // Holding the aim-lock key sidesteps, the old "strafe on" habit.
+        const keysTurn = input.activeDevice === 'touch' || (input.activeDevice === 'keyboard'
+            && !input.pointerLocked && !input.isHeld('aimlock'));
+        // The first frames turn slowly, so a tap is fine enough to aim with.
+        this._turnHeld = keysTurn && ax.x ? (this._turnHeld || 0) + 1 : 0;
+        if (this._turnHeld) p.angle += ax.x * (this._turnHeld < 8 ? 0.016 : TURN_SPEED) * rageMul;
         // Forward/back (along view vector)
         if (Math.abs(ax.y) > 0.1) {
             const sp = MOVE_SPEED * rageMul * (ax.y < 0 ? 1 : -0.7);
             this._moveBy(Math.cos(p.angle) * sp, Math.sin(p.angle) * sp);
         }
         // Strafe (perpendicular to view vector)
-        if (!touchTurn && Math.abs(ax.x) > 0.1) {
+        if (!keysTurn && Math.abs(ax.x) > 0.1) {
             const sp = STRAFE_SPEED * rageMul * (ax.x > 0 ? 1 : -1);
             // Right perpendicular = (cos(a+90°), sin(a+90°)) = (-sin a, cos a)
             this._moveBy(-Math.sin(p.angle) * sp, Math.cos(p.angle) * sp);
@@ -386,8 +394,9 @@ export class DoomEngine {
         } else if (!input.isHeld?.('jump')) {
             this._useEdge = false;
         }
-        // R436: automap toggle on Tab/Q
-        if (input.isPressed?.('cycle')) {
+        // R436: automap toggle. On the shield button, which does nothing else
+        // here; sharing the swap button blacked out the fight at every swap.
+        if (input.isPressed?.('shield')) {
             this._automapOpen = !this._automapOpen;
             audio.sfx?.('select');
         }
@@ -426,7 +435,7 @@ export class DoomEngine {
             const d = Math.hypot(this._exitTilePos.x - p.x, this._exitTilePos.y - p.y);
             if (d < 4 && !this._exitHintFired) {
                 this._exitHintFired = true;
-                this._floatText('STEP ON GREEN PAD', this._exitTilePos.x, this._exitTilePos.y - 0.6);
+                this._toast('STEP INTO THE GREEN LIGHT');
             }
         }
         if (this._onExitPad() && !this._levelCleared) {
@@ -532,7 +541,7 @@ export class DoomEngine {
         if (e.kind === 'key') {
             this.keys.add(e.color);
             audio.sfx?.('powerup');
-            this._floatText(`+ ${e.color.toUpperCase()} KEYCARD`, p.x, p.y);
+            this._toast(`+ ${e.color.toUpperCase()} KEYCARD`);
             // R448: key pickup flash in the key color
             const col = e.color === 'red' ? '#ff5050' : e.color === 'yellow' ? '#ffff60' : '#5090ff';
             game?.triggerScreenFlash?.(8, col, 0.3);
@@ -544,7 +553,7 @@ export class DoomEngine {
             // R566h: dedicated health pickup — organic sine pulse + whoosh,
             // no chime. Reads as resource absorbed, not menu confirm.
             audio.sfx?.('pickup_health');
-            this._floatText(`+${e.amount || 2} HP`, p.x, p.y);
+            this._toast(`+${e.amount || 2} HP`);
             // R448: green pulse flash on health pickup
             game?.triggerScreenFlash?.(6, '#50ff70', 0.25);
         } else if (e.kind === 'ammo') {
@@ -554,7 +563,7 @@ export class DoomEngine {
                 w.ammo = (w.ammo === Infinity ? Infinity : (w.ammo || 0) + (e.amount || 8));
                 // R566h: ammo gets click+magazine slap — mechanical, not chime.
                 audio.sfx?.('pickup_ammo');
-                this._floatText(`+${e.amount || 8} ${target.toUpperCase()}`, p.x, p.y);
+                this._toast(`+${e.amount || 8} ${target.toUpperCase()}`);
                 // R448: yellow pulse flash on ammo pickup
                 game?.triggerScreenFlash?.(4, '#ffe070', 0.18);
             }
@@ -571,7 +580,7 @@ export class DoomEngine {
                 // hints at its character (MG=chunk, shotgun=shell-rack,
                 // chainsaw=sputter, BFG=hum-charge). Was generic powerup.
                 audio.sfx?.('pickup_' + target);
-                this._floatText(`GOT ${w.name}!`, p.x, p.y);
+                this._toast(`GOT ${w.name}!`);
                 // Big screen flash for weapon pickup
                 const game = (typeof window !== 'undefined') ? window.__game : null;
                 game?.triggerScreenFlash?.(10, '#ffe070', 0.45);
@@ -579,7 +588,7 @@ export class DoomEngine {
                 if (target === 'bfg') {
                     audio.sfx?.('secretFound');
                     game?.triggerScreenFlash?.(20, '#50ff80', 0.6);
-                    this._floatText('SECRET FOUND!', p.x, p.y);
+                    this._toast('SECRET FOUND!');
                     // R470: stat bump for the 'bfg_secret' achievement
                     achievements.update?.({ bfgFound: 1 });
                 }
@@ -591,12 +600,13 @@ export class DoomEngine {
         const p = this.player;
         const isBoss = e.kind === 'boss';
         if (isBoss && e._attackArtT > 0) e._attackArtT--;
-        // R439: boss HP scaled per kind. UZIS = 40, WHEELCHAIR = 70 (tougher).
+        // R439: boss HP scaled per kind. UZIS = 120, WHEELCHAIR = 200 (tougher).
+        // They were 40 and 70, under five seconds of the starting gun.
         // R690: campaign difficulty folds in — same Math.ceil formula as the
         // platformer's spawn path, bosses at the half-strength rate.
         if (e.hp == null) {
             if (isBoss) {
-                const base = (this.bossKind === 'SPINDLER_WHEELCHAIR') ? 70 : 40;
+                const base = (this.bossKind === 'SPINDLER_WHEELCHAIR') ? 200 : 120;
                 e.hp = Math.max(1, Math.ceil(base * this._diffBossHp));
             } else {
                 e.hp = Math.max(1, Math.ceil(4 * this._diffEnemyHp));
@@ -606,6 +616,9 @@ export class DoomEngine {
         if (e.fireCD == null) e.fireCD = 60 + (Math.random() * 60) | 0;
         if (e.hitFlash == null) e.hitFlash = 0;
         if (e.hitFlash > 0) e.hitFlash--;
+        // He waits where the map put him until they have met. Walking at the
+        // player through the walls, he ended up right behind his own door.
+        if (isBoss && !this._bossIntroFired) return;
         const dx = p.x - e.x;
         const dy = p.y - e.y;
         const dist = Math.hypot(dx, dy);
@@ -673,7 +686,7 @@ export class DoomEngine {
                 this._enemyAttack(e, dx, dy, dist, phase2);
                 e._attackArtT = BOSS_FIRE_ART_FRAMES + BOSS_RECOVERY_ART_FRAMES;
                 e.hitFlash = 0;
-                e.fireCD = phase2 ? 22 : 36;
+                e.fireCD = phase2 ? 30 : 44;
             }
         }
         return;   // skip legacy single-bullet code below
@@ -714,12 +727,13 @@ export class DoomEngine {
             audio.sfx?.('spread');
             return;
         }
-        // BOSS attack patterns
+        // BOSS attack patterns. One heart a bullet: he lives long enough now to
+        // land them, and two at a time skipped the last heart that sets off RAGE.
         if (this.bossKind === 'SPINDLER_UZIS') {
             // Dual Uzis = 3-bullet burst with slight spread
             const spread = 0.10;
             for (let i = -1; i <= 1; i++) {
-                spawnB(baseAng + i * spread, 2);
+                spawnB(baseAng + i * spread, 1);
             }
             audio.sfx?.('mg');
             return;
@@ -729,7 +743,7 @@ export class DoomEngine {
                 // Phase 2: 5-bullet minigun fan
                 const spread = 0.08;
                 for (let i = -2; i <= 2; i++) {
-                    spawnB(baseAng + i * spread, 2);
+                    spawnB(baseAng + i * spread, 1);
                 }
                 audio.sfx?.('mg');
                 // Occasional CHARGE RUSH — 1-in-3 chance to dash 2 tiles toward player
@@ -746,7 +760,7 @@ export class DoomEngine {
                 // Phase 1: 3-bullet burst
                 const spread = 0.12;
                 for (let i = -1; i <= 1; i++) {
-                    spawnB(baseAng + i * spread, 2);
+                    spawnB(baseAng + i * spread, 1);
                 }
                 audio.sfx?.('mg');
             }
@@ -872,7 +886,9 @@ export class DoomEngine {
                             // an attack-noise crack so it doesn't blur with the
                             // gunshot that caused it.
                             audio.sfx?.('enemyPain');
-                            e.fireCD = Math.max(e.fireCD || 0, 24);
+                            // Clones flinch. A boss that did never fired a shot
+                            // at anyone holding the trigger.
+                            if (e.kind !== 'boss') e.fireCD = Math.max(e.fireCD || 0, 24);
                             // R444: any hit alerts the enemy (if not already)
                             e._alerted = true;
                         }
@@ -912,6 +928,11 @@ export class DoomEngine {
         audio.sfx?.('hurt');
         // R438: arm damage indicator timer (30f visible)
         this._damageIndicatorT = 30;
+        // The first hit is when a keyboard player wants to know how to dodge.
+        if (!this._sidestepTold && input.activeDevice === 'keyboard' && !input.pointerLocked) {
+            this._sidestepTold = true;
+            this._toast(`HOLD ${prompt('aimlock')} TO SIDESTEP`);
+        }
         if (p.hp <= 0) this._onPlayerDeath();
         else if (p.hp <= 1 && !p.rageUsedThisStage) this._triggerRage();
     }
@@ -922,13 +943,14 @@ export class DoomEngine {
         p.rageUsedThisStage = true;
         audio.sfx?.('powerup');
         audio.sfx?.('explode');
-        this._floatText('RAGE!!', p.x, p.y);
+        this._toast('RAGE!!');
     }
 
     _onPlayerDeath() {
         const p = this.player;
         p.lives--;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
+        if (this.game) this.game.totalDeaths++;   // and the run's own count
         if (p.lives < 0) {
             const game = (typeof window !== 'undefined') ? window.__game : null;
             game?._fadeTo?.('gameOver');
@@ -937,6 +959,7 @@ export class DoomEngine {
         // Respawn at start
         p.x = this.data.doomStart?.x || 2.5;
         p.y = this.data.doomStart?.y || 2.5;
+        p.angle = this.data.doomStart?.angle || 0;
         p.hp = p.maxHp;
         p.iframes = 120;
         // R449: clear stale per-life state so respawn is fresh
@@ -1024,7 +1047,7 @@ export class DoomEngine {
         this.player.kills = (this.player.kills || 0) + 1;
         // Show combo toast when ×2 or higher
         if (multiplier > 1 && !isBoss) {
-            this._floatText(`COMBO ×${multiplier}!`, e.x, e.y - 0.4);
+            this._floatText(`COMBO x${multiplier}!`, e.x, e.y - 0.4);
             audio.sfx?.('combo' + Math.min(4, multiplier - 1));
         }
         return this._continueKill(e, isBoss);
@@ -1277,19 +1300,22 @@ export class DoomEngine {
         return true;
     }
 
+    // The closed door, switch or exit one tile in front of the player, if any.
+    _tileAhead() {
+        const p = this.player;
+        const reach = 1.0;
+        const mx = Math.floor(p.x + Math.cos(p.angle) * reach);
+        const my = Math.floor(p.y + Math.sin(p.angle) * reach);
+        const info = WALL_LIGHT[this.map[my]?.[mx]];
+        return info?.kind && !this.doorsOpened.has(`${mx},${my}`) ? { mx, my, info } : null;
+    }
+
     // R423e: USE — try to open a door in front of the player. Range = 1 tile.
     // Plain doors open immediately; keyed doors need the matching key.
     _tryUse() {
-        const p = this.player;
-        const reach = 1.0;
-        const tx = p.x + Math.cos(p.angle) * reach;
-        const ty = p.y + Math.sin(p.angle) * reach;
-        const mx = Math.floor(tx);
-        const my = Math.floor(ty);
-        if (mx < 0 || my < 0 || mx >= this.mapW || my >= this.mapH) return;
-        const id = this.map[my][mx];
-        const info = WALL_LIGHT[id];
-        if (!info) return;
+        const ahead = this._tileAhead();
+        if (!ahead) return;
+        const { mx, my, info } = ahead;
         if (info.kind === 'door') {
             this.doorsOpened.add(`${mx},${my}`);
             // R566h: was `select` (UI menu blip). Now `doorSlide` —
@@ -1300,11 +1326,11 @@ export class DoomEngine {
                 this.doorsOpened.add(`${mx},${my}`);
                 // R566h: same swap — keyed doors slide too, not chime.
                 audio.sfx?.('doorSlide');
-                this._floatText(`${info.key.toUpperCase()} DOOR UNLOCKED`, p.x, p.y);
+                this._toast(`${info.key.toUpperCase()} DOOR UNLOCKED`);
             } else {
                 // R427: denial click for locked doors
                 audio.sfx?.('pause');
-                this._floatText(`NEED ${info.key.toUpperCase()} KEYCARD`, p.x, p.y);
+                this._toast(`NEED ${info.key.toUpperCase()} KEYCARD`);
             }
         } else if (info.kind === 'switch') {
             // Open all switch-flagged doors in the level (simple toggle —
@@ -1322,9 +1348,15 @@ export class DoomEngine {
                     }
                 }
                 audio.sfx?.('powerup');
-                this._floatText('SWITCH ACTIVATED', p.x, p.y);
+                this._toast('SWITCH ACTIVATED');
             }
         }
+    }
+
+    // A message about the player goes on the screen, not in the world: placed at
+    // his own position it is inside the camera and was never drawn.
+    _toast(text) {
+        this._toasts = [...(this._toasts || []).slice(-2), { text, life: 110 }];
     }
 
     // Spawn an on-screen world-space text via the game's particles system.
@@ -1373,7 +1405,32 @@ export class DoomEngine {
         this._drawRadar();
         // R423e: pickup/key floating text overlays — drawn world-space
         this._drawFloaters();
-        // R436: full-screen automap overlay if Tab toggled on. Draws over
+        // Say what the thing in front of you wants. Doors are the only way
+        // through these maps, and nothing else tells a new player how they open.
+        const ahead = this._introT > 0 || this._automapOpen ? null : this._tileAhead();
+        if (ahead) {
+            const { info, mx, my } = ahead;
+            const locked = info.kind === 'doorKey' && !this.keys.has(info.key);
+            const used = info.kind === 'switch' && this.doorsOpened.has(`switch_${mx},${my}`);
+            if (info.kind !== 'exit' && !used) {
+                drawTextOutlined(ctx, locked ? `${info.key} KEYCARD DOOR`
+                    : `${prompt('jump')} TO ${info.kind === 'switch' ? 'USE SWITCH' : 'OPEN'}`,
+                    W / 2, 120, locked ? '#ffffff' : '#a0c0ff', '#000000', 1, 'center');
+            }
+        }
+        // His health, once you have met: the fight now lasts long enough to need it.
+        const boss = this._bossIntroFired && this.entities.find(e => e.alive && e.kind === 'boss' && e.maxHp);
+        if (boss) {
+            const bw = 100, bx = 88;
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(bx - 3, 3, bw + 6, 18);
+            drawText(ctx, 'DR. SPINDLER', bx + bw / 2, 5, '#ff5050', 1, 'center');
+            ctx.fillStyle = '#3a1a1a';
+            ctx.fillRect(bx, 14, bw, 4);
+            ctx.fillStyle = boss.hp < boss.maxHp / 2 ? '#ff4040' : '#ffa030';
+            ctx.fillRect(bx, 14, Math.ceil(bw * Math.max(0, boss.hp) / boss.maxHp), 4);
+        }
+        // R436: full-screen automap overlay if toggled on. Draws over
         // everything else.
         if (this._automapOpen) this._drawAutomap();
         // R443: stage-clear celebration overlay while waiting for fade
@@ -1401,21 +1458,23 @@ export class DoomEngine {
             drawTextOutlined(ctx, `SECRET ${hasBfg ? 'FOUND' : 'MISSED'}`, W / 2, startY + 36, hasBfg ? '#50ff80' : '#a0a0b0', '#000000', 1, 'center');
             ctx.restore();
         }
-        // R458: TAB-FOR-MAP hint — visible for the first 4 seconds AFTER the
-        // intro fly-through ends. Subtle top-right blink so player knows
-        // they can press Tab for the map (since we removed the always-on mini).
-        if (this._introT <= 0 && this.t < 480 && !this._automapOpen) {
+        // R458/R728: how to play, for the first eight seconds after the spin.
+        // Nothing before this stage teaches turning, doors or the map, and the
+        // page's own tip is hidden on narrow screens and in fullscreen.
+        if (this._introT <= 0 && this.t < 570 && !this._automapOpen) {
+            const lines = [];
+            if (input.activeDevice === 'gamepad') lines.push(`${prompt('aim')} TO TURN`);
+            else if (input.activeDevice === 'touch') lines.push('ARROWS WALK AND TURN');
+            else if (input.pointerLocked) lines.push('MOUSE TO TURN');
+            else lines.push(`${prompt('left')} ${prompt('right')} TO TURN`, 'OR CLICK FOR MOUSE LOOK');
+            lines.push(`${prompt('jump')} OPENS DOORS`, `${prompt('shield')} FOR THE MAP`);
             const ctx = this.ctx;
-            const phase = (this.t / 30) | 0;
-            if (phase % 2 === 0) {
-                ctx.save();
-                const fade = Math.max(0, 1 - (this.t - 240) / 240);
-                ctx.globalAlpha = fade;
-                // R498: position TAB hint BELOW the radar (which now lives
-                // top-right at y=4..54) so they don't overlap.
-                drawTextOutlined(ctx, 'TAB FOR MAP', W - 6, 60, '#a0c0ff', '#000000', 1, 'right');
-                ctx.restore();
-            }
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, (570 - this.t) / 60);
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+            ctx.fillRect(4, 4, Math.max(...lines.map(l => textWidth(l))) + 8, lines.length * 10 + 4);
+            lines.forEach((l, i) => drawText(ctx, l, 8, 8 + i * 10, '#a0c0ff', 1, 'left'));
+            ctx.restore();
         }
         // R442: intro overlay — stage name banner over fly-through
         if (this._introT > 0) {
@@ -1438,7 +1497,7 @@ export class DoomEngine {
             // Skip hint
             const skipAlpha = (this.t % 60 < 30) ? 1 : 0.4;
             ctx.globalAlpha = skipAlpha;
-            drawText(ctx, 'PRESS X TO SKIP', W / 2, VIEW_H - 10, '#a0a0b0', 1, 'center');
+            drawText(ctx, `PRESS ${prompt('shoot')} TO SKIP`, W / 2, VIEW_H - 10, '#a0a0b0', 1, 'center');
             ctx.restore();
         }
         // R437: exit-pad direction chevron — when the exit pad is active
@@ -1800,7 +1859,9 @@ export class DoomEngine {
         if (e.kind === 'key') return sprites.images.get(`doom_key_${e.color}`);
         if (e.kind === 'health') return sprites.images.get('doom_health');
         if (e.kind === 'ammo') return sprites.images.get('doom_ammo');
-        if (e.kind === 'weapon') return sprites.images.get(`doom_pickup_${e.weapon}`);
+        // This stage's own weapon icons are plain colored squares. Use the painted
+        // ones from the platform stages where there is one (all but the BFG).
+        if (e.kind === 'weapon') return sprites.images.get(`pickup_${e.weapon}`) || sprites.images.get(`doom_pickup_${e.weapon}`);
         return null;
     }
 
@@ -1812,6 +1873,13 @@ export class DoomEngine {
     _drawFloaters() {
         const ctx = this.ctx;
         const p = this.player;
+        // Newest at the bottom, above the gun
+        (this._toasts || []).forEach((m, i, all) => {
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, m.life / 30);
+            drawTextOutlined(ctx, m.text, W / 2, 104 - (all.length - 1 - i) * 11, '#ffe070', '#000000', 1, 'center');
+            ctx.restore();
+        });
         for (const e of this.entities) {
             if (!e.alive || e.kind !== 'floater') continue;
             // Project floater position to screen X (same as sprite)
@@ -2176,7 +2244,8 @@ export class DoomEngine {
                 else               { sideY += deltaY; mapY += stepY; side = 1; }
                 if (mapX < 0 || mapY < 0 || mapX >= this.mapW || mapY >= this.mapH) { hit = 1; cell = 1; break; }
                 cell = this.map[mapY][mapX] || 0;
-                if (cell > 0) { hit = 1; break; }
+                // An open door is a hole, and the exit is a light, not a block.
+                if (cell > 0 && !WALL_LIGHT[cell]?.soft && !this.doorsOpened.has(`${mapX},${mapY}`)) { hit = 1; break; }
             }
             if (!hit) { this.zbuffer[col] = 999; continue; }
             // Perpendicular distance (avoids fisheye)
@@ -2192,9 +2261,15 @@ export class DoomEngine {
             const drawEnd = Math.min(VIEW_H - 1, (VIEW_H + lineH) / 2 | 0);
             // R423e: try painted texture first. Each wall id 1..5 has a
             // doom_wall_N.png; if loaded, sample the column from it.
-            // Doors (10,12,13,14) and switches/exit fall back to flat color.
+            // Doors share ids with wall faces added later, so the things a player
+            // can use name their own painting: wood for a plain door, steel in the
+            // key's color for a locked one, a blue-lit rack for the switch.
             let tex = null;
-            if (cell >= 1 && cell <= 15) {
+            const usable = USABLE_FACE[WALL_LIGHT[cell]?.kind] ? WALL_LIGHT[cell] : null;
+            if (usable) {
+                tex = sprites.images?.get(USABLE_FACE[usable.kind]);
+                if (tex && (!tex.complete || tex.naturalWidth === 0)) tex = null;
+            } else if (cell >= 1 && cell <= 15) {
                 // R537/R538b: procedural wall-texture variation. Map data
                 // uses mostly tile id 1 (cubicle). Hash (mapX,mapY) and
                 // substitute textures 2-11. Floor 11 corridors now have
@@ -2205,7 +2280,8 @@ export class DoomEngine {
                 if (cell === 1) {
                     const phash = ((mapX * 2654435761) ^ (mapY * 40503) ^ 0xDEADBEEF) >>> 0;
                     const r = phash % 100;
-                    if (r < 8)       effectiveCell = 2;  // wood door (8%)
+                    // Faces 2 and 15 look like doors and are kept for real ones.
+                    if (r < 8)       effectiveCell = 1;
                     else if (r < 14) effectiveCell = 3;  // glass+racks (6%)
                     else if (r < 19) effectiveCell = 4;  // bathroom tile (5%)
                     else if (r < 22) effectiveCell = 5;  // vending machine (3%)
@@ -2219,8 +2295,7 @@ export class DoomEngine {
                     else if (r < 58) effectiveCell = 12; // whiteboard (5%)
                     else if (r < 63) effectiveCell = 13; // window blinds (5%)
                     else if (r < 68) effectiveCell = 14; // corkboard (5%)
-                    else if (r < 72) effectiveCell = 15; // elevator doors (4%)
-                    // else stays as 1 (cubicle baseline ~28%)
+                    // else stays as 1 (cubicle baseline ~40%)
 
                     // R591: the substitution pool is all OFFICE art. In the
                     // sewer theme (BLOCK 11) the recognizable framed posters
@@ -2236,7 +2311,6 @@ export class DoomEngine {
                         else if (effectiveCell === 14) effectiveCell = 8;  // corkboard → extinguisher
                         else if (effectiveCell === 11) effectiveCell = 9;  // sticky-notes → server rack
                         else if (effectiveCell === 13) effectiveCell = 4;  // blinds → tile
-                        else if (effectiveCell === 15) effectiveCell = 3;  // elevator → glass+racks
                     }
                 }
                 tex = sprites.images?.get(`doom_wall_${effectiveCell}`);
@@ -2259,7 +2333,7 @@ export class DoomEngine {
                 // repeated poster wall. Three permutations: identity,
                 // horizontal mirror, half-width offset.
                 const hash = ((mapX * 73856093) ^ (mapY * 19349663)) >>> 0;
-                const variant = hash % 3;
+                const variant = usable ? 0 : hash % 3;   // a door keeps its shape
                 if (variant === 1) texX = tex.width - texX - 1;          // mirror
                 else if (variant === 2) texX = (texX + (tex.width / 2)) % tex.width | 0;   // offset
                 // Distance fade: darken further-away walls by clipping alpha
@@ -2270,6 +2344,11 @@ export class DoomEngine {
                 ctx.drawImage(tex,
                     texX, 0, 1, tex.height,
                     col, drawStart, 1, drawEnd - drawStart);
+                if (usable && usable.kind !== 'door') {
+                    ctx.globalAlpha = 0.55;
+                    ctx.fillStyle = usable.ns;
+                    ctx.fillRect(col, drawStart, 1, drawEnd - drawStart);
+                }
                 // N/S walls slightly darker via overlay (Doom side shading)
                 if (side === 1) {
                     ctx.globalAlpha = 0.35;
@@ -2342,18 +2421,18 @@ export class DoomEngine {
         drawText(ctx, 'HEALTH', leftX + 4, y + 4, '#a0a0b0', 1, 'left');
         // HP bar — bigger chunks, brighter
         const hpBarY = y + 13;
-        // R690: easy difficulty runs 12 cells — tighten the pitch so they
-        // still fit the 86px left panel (9 is the max at the 8px pitch).
-        const pitch = p.maxHp > 9 ? 6 : 8;
-        const cellW = pitch - 2;
+        // R690: easy difficulty runs 12 cells. Two rows of six, because the ammo
+        // count starts right after the sixth.
+        const cellH = p.maxHp > 6 ? 4 : 10;
         for (let i = 0; i < p.maxHp; i++) {
             const filled = i < p.hp;
+            const cx = leftX + 4 + (i % 6) * 8, cy = hpBarY + ((i / 6) | 0) * 6;
             ctx.fillStyle = filled ? '#ff4040' : '#400808';
-            ctx.fillRect(leftX + 4 + i * pitch, hpBarY, cellW, 10);
+            ctx.fillRect(cx, cy, 6, cellH);
             // Top highlight on filled cells
             if (filled) {
                 ctx.fillStyle = '#ff8080';
-                ctx.fillRect(leftX + 4 + i * pitch, hpBarY, cellW, 1);
+                ctx.fillRect(cx, cy, 6, 1);
             }
         }
         // Heart icon + numeric HP for instant read
@@ -2500,7 +2579,7 @@ export class DoomEngine {
                 const fade = 1 - (since / 240);
                 ctx.save();
                 ctx.globalAlpha = fade;
-                const txt = `×${this._comboCount}`;
+                const txt = `x${this._comboCount}`;
                 const col = this._comboCount >= 5 ? '#ff80ff' :
                             this._comboCount >= 4 ? '#ff8050' :
                             this._comboCount >= 3 ? '#ffe070' : '#80ff80';
@@ -2549,7 +2628,7 @@ export class DoomEngine {
                 if (!cell || this.doorsOpened.has(`${mx},${my}`)) continue;
                 const rx = ox + (mx - p.x + RADAR_TILES) * pxPerTile;
                 const ry = oy + (my - p.y + RADAR_TILES) * pxPerTile;
-                ctx.fillStyle = '#506060';
+                ctx.fillStyle = WALL_LIGHT[cell]?.soft ? '#50ff80' : '#506060';
                 ctx.fillRect(rx | 0, ry | 0, Math.max(1, pxPerTile | 0), Math.max(1, pxPerTile | 0));
             }
         }
@@ -2663,7 +2742,7 @@ export class DoomEngine {
         const oy = padT + (availH - mapPxH) / 2 | 0;
         // Title
         drawText(ctx, 'AUTOMAP', W / 2, 4, '#ffe070', 1, 'center');
-        drawText(ctx, 'TAB TO CLOSE', W / 2, H - HUD_H - 6, '#a0a0b0', 1, 'center');
+        drawText(ctx, `${prompt('shield')} TO CLOSE`, W / 2, H - HUD_H - 6, '#a0a0b0', 1, 'center');
         // Walls — DOOM-style outlines instead of fill blocks so adjacent
         // walls don't merge into a solid blob. Draw each wall tile's
         // exposed edges (any edge adjacent to an empty tile gets a line).
@@ -2702,8 +2781,9 @@ export class DoomEngine {
                 const cell = this.map[my][mx];
                 if (this.doorsOpened.has(`${mx},${my}`)) continue;
                 const info = WALL_LIGHT[cell];
-                if (!info || (info.kind !== 'door' && info.kind !== 'doorKey' && info.kind !== 'switch')) continue;
+                if (!info?.kind) continue;
                 const col = info.kind === 'switch' ? '#80a0ff' :
+                            info.kind === 'exit' ? '#50ff80' :
                             info.kind === 'door' ? '#806040' :
                             info.key === 'red' ? '#ff4040' :
                             info.key === 'yellow' ? '#ffff40' :

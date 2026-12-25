@@ -15,17 +15,84 @@ import { R725_HAZARD_MANIFEST } from './r725-hazard-art.js';
 import { R725_DOOM_DEFEAT_MANIFEST } from './r725-doom-defeat-data.js';
 import { R722_ENEMY_DEFEAT_MANIFEST } from './r722-enemy-defeat.js';
 
+// How pictures download. Enough lanes to fill a fast connection, few enough
+// that one file is never stuck behind a hundred others on a slow one. Art that
+// is only fetched ahead of time gets a few lanes of its own and gives way.
+const LANES = 32;
+const IDLE_LANES = 6;
+const LATER_LANES = 2;      // art for much later must not starve the music
+const ATTEMPTS = 4;
+const STALL_MS = 25000;
+
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// One try at one picture. Resolves to a decoded image, or null.
+function fetchImage(url, { idle = false, later = false } = {}) {
+    return new Promise((resolve) => {
+        const img = new Image();
+        const finish = (ok) => {
+            clearTimeout(timer);
+            img.onload = img.onerror = null;
+            resolve(ok ? img : null);
+        };
+        // A request that never answers must not hold a stage back forever.
+        let timer = setTimeout(() => { finish(false); img.src = ''; }, STALL_MS);
+        img.onload = () => {
+            // It is here, so from now on it cannot fail. Unpacking it off the main
+            // thread spares the first frame that draws a big painting a stall, but
+            // it is only a head start: a tab in the background may not unpack
+            // anything until someone looks at it. Art for much later skips it.
+            clearTimeout(timer);
+            if (later || !img.decode || document.hidden) { finish(true); return; }
+            timer = setTimeout(() => finish(true), 2000);
+            img.decode().then(() => finish(true), () => finish(true));
+        };
+        img.onerror = () => finish(false);
+        if (idle) img.fetchPriority = 'low';
+        img.src = url;
+    });
+}
+
+// A Map of loaded pictures that notices when the game asks for one it does not
+// have yet, so nothing can stay missing just because no list mentioned it.
+class LoadedImages extends Map {
+    constructor(onMiss) { super(); this._onMiss = onMiss; }
+    get(name) {
+        const img = super.get(name);
+        if (!img) this._onMiss(name);
+        return img;
+    }
+    has(name) {
+        if (super.has(name)) return true;
+        this._onMiss(name);
+        return false;
+    }
+    loaded(name) { return super.has(name); }   // ask without triggering a download
+}
+
 class SpriteSet {
     constructor() {
-        this.images = new Map();     // frameName -> HTMLImageElement
+        // name -> URL for every picture in the manifests, loaded or not.
+        this._files = new Map();
+        this._jobs = new Map();      // name -> download in progress or queued
+        this._failed = new Set();    // names that used up their attempts
+        this._queue = [];            // needed now
+        this._idleQueue = [];        // fetched ahead of time
+        this._active = 0;
+        this._activeIdle = 0;
+        this.images = new LoadedImages((name) => this._miss(name));   // frameName -> HTMLImageElement
         this.dims = new Map();       // frameName -> {w, h}
         // frameName -> body-core horizontal offset (logical px) measured from
         // the sprite's bbox center. Positive = core sits RIGHT of bbox center.
         // Used to anchor the 12px hitbox on the torso, not the geometric box
         // center, so wide firing/crawl frames (gun/limbs overhang one side)
         // don't pull the body off the hitbox and create unfair hits. Computed
-        // from real pixels at load time so it self-corrects for any new art.
+        // from real pixels on first use so it self-corrects for any new art.
         this.anchorX = new Map();
+        // frameName -> the painted (opaque) part of the PNG, in its own pixels:
+        // {x, y, w, h}. Some sheets carry wide transparent margins, so the file
+        // size says little about how big a creature looks.
+        this.bounds = new Map();
         // Silhouette canvas cache — keyed by `${name}::${color}`. Built on
         // first request (lazy), reused forever. Replaces the old per-frame
         // ctx.filter='brightness(0)' / 'invert(1)' draw path, which forces a
@@ -33,8 +100,8 @@ class SpriteSet {
         // 240 filter changes/sec for just Clippy). Pre-baked silhouettes
         // blit as plain images — ~10x cheaper on low-end GPUs and Safari.
         this._silhouettes = new Map();
-        // Aggregate loading counters across all loadAll() calls. Boot screen
-        // reads these for a progress bar. settled = loaded+failed.
+        // How many downloads have been asked for and how many have finished
+        // (loaded or failed). The boot screen's progress bar reads these.
         this.totalAssets = 0;
         this.settledAssets = 0;
     }
@@ -92,16 +159,99 @@ class SpriteSet {
         return true;
     }
 
-    async loadAll(manifest, basePath) {
-        const entries = Object.entries(manifest);
-        this.totalAssets += entries.length;
-        const promises = [];
-        for (const [name, file] of entries) {
-            promises.push(this._loadOne(name, `${basePath}/${file}`).finally(() => {
-                this.settledAssets++;
-            }));
+    // Make pictures known without downloading them.
+    register(manifest, basePath) {
+        for (const [name, file] of Object.entries(manifest)) this._files.set(name, `${basePath}/${file}`);
+    }
+
+    get names() { return [...this._files.keys()]; }
+
+    // Fetch pictures by name; already loaded ones cost nothing. Resolves when
+    // each has loaded or used up its attempts. `idle` marks art that is only
+    // being fetched ahead of time, `later` art that is not needed for a while.
+    load(names, { idle = false, later = false } = {}) {
+        return Promise.all([...new Set(names)].map((name) => {
+            this._failed.delete(name);       // asking again is a fresh start
+            return this._fetch(name, idle || later, later);
+        }));
+    }
+
+    loadAll(manifest, basePath) {
+        this.register(manifest, basePath);
+        return this.load(Object.keys(manifest));
+    }
+
+    // Nothing left to wait for: every name is loaded, failed or unknown.
+    settled(names) {
+        return names.every((n) => this.images.loaded(n) || this._failed.has(n) || !this._files.has(n));
+    }
+
+    // 0 to 1, for progress bars.
+    progress(names) {
+        if (!names.length) return 1;
+        return names.filter((n) => this.images.loaded(n) || this._failed.has(n) || !this._files.has(n)).length / names.length;
+    }
+
+    // Something looked up a known picture that is not here yet. If it is waiting
+    // among the art for later, this moves it to the front.
+    _miss(name) {
+        if (this._files.has(name) && !this._failed.has(name)) this._fetch(name);
+    }
+
+    _fetch(name, idle = false, later = false) {
+        if (this.images.loaded(name)) {
+            // Fetched long ago and needed now: unpack it before it is drawn.
+            if (!idle) this.images.get(name).decode?.().catch(() => {});
+            return Promise.resolve(true);
         }
-        await Promise.allSettled(promises);
+        const src = this._files.get(name);
+        if (!src) return Promise.resolve(false);
+        let job = this._jobs.get(name);
+        if (job && !later) job.later = false;
+        if (!job) {
+            job = { name, src, idle, later };
+            job.promise = new Promise((resolve) => { job.done = resolve; });
+            this._jobs.set(name, job);
+            this.totalAssets++;
+            (idle ? this._idleQueue : this._queue).push(job);
+            this._pump();
+        } else if (job.idle && !idle) {
+            // Fetched ahead of time, needed now: move it to the front lanes.
+            job.idle = false;
+            const at = this._idleQueue.indexOf(job);
+            if (at >= 0) { this._idleQueue.splice(at, 1); this._queue.push(job); this._pump(); }
+        }
+        return job.promise;
+    }
+
+    _pump() {
+        while (this._active < LANES && this._queue.length) this._run(this._queue.shift());
+        // Ahead of time: the next stage before the ones after it.
+        while (!this._queue.length && this._idleQueue.length) {
+            const soon = this._idleQueue.findIndex((j) => !j.later);
+            if (this._activeIdle >= (soon < 0 ? LATER_LANES : IDLE_LANES)) break;
+            this._run(this._idleQueue.splice(Math.max(0, soon), 1)[0]);
+        }
+    }
+
+    async _run(job) {
+        const lane = job.idle ? '_activeIdle' : '_active';
+        this[lane]++;
+        const ok = await this._loadOne(job);
+        this[lane]--;
+        this._jobs.delete(job.name);
+        this.settledAssets++;
+        if (ok) this._failed.delete(job.name);
+        else this._failed.add(job.name);
+        job.done(ok);
+        this._pump();
+    }
+
+    // Give everything that failed another chance, once the network is back.
+    retryFailed() {
+        const names = [...this._failed];
+        this._failed.clear();
+        return this.load(names, { idle: true });
     }
 
     // Measure where the body-core sits horizontally so the hitbox can anchor
@@ -112,7 +262,7 @@ class SpriteSet {
     // body. Returns the core's x-offset from bbox center, in logical pixels
     // (sprite is right-facing; sign flips with facing at draw time). Falls back
     // to 0 (geometric center) if the read fails (e.g. tainted canvas).
-    _computeAnchorX(img) {
+    _computeAnchorX(img, name = null) {
         try {
             const w = img.width, h = img.height;
             if (!w || !h) return 0;
@@ -125,14 +275,20 @@ class SpriteSet {
             // Per-column opaque mass, and the silhouette's vertical extent so we
             // can restrict the centroid to the upper torso band.
             const colMass = new Float64Array(w);
-            let minY = h, maxY = -1;
+            let minY = h, maxY = -1, minX = w, maxX = -1;
             for (let y = 0; y < h; y++) {
                 for (let x = 0; x < w; x++) {
                     const a = data[(y * w + x) * 4 + 3];
-                    if (a > 24) { if (y < minY) minY = y; if (y > maxY) maxY = y; }
+                    if (a > 24) {
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                    }
                 }
             }
             if (maxY < 0) return 0;
+            if (name) this.bounds.set(name, { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 });
             // Upper 62% of the silhouette = torso/head core. Weight those rows
             // fully; ignore the lower band (legs/gun-drop/trailing limbs).
             const coreBottom = minY + (maxY - minY) * 0.62;
@@ -153,21 +309,64 @@ class SpriteSet {
         }
     }
 
-    _loadOne(name, src) {
-        return new Promise(resolve => {
-            const img = new Image();
-            img.onload = () => {
+    async _loadOne(job) {
+        const { name, src } = job;
+        for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+            if (attempt) {
+                await wait(500 * 2 ** (attempt - 1));
+                // No point spending retries while the connection is down. The first
+                // try always goes out: the desktop app and the browser's own cache
+                // need no connection.
+                for (let s = 0; s < 60 && navigator.onLine === false; s++) await wait(500);
+            }
+            // A new address on retries steps around a "not found" the browser
+            // may have cached from an earlier visit.
+            const img = await fetchImage(attempt ? `${src}?retry=${attempt}` : src, job);
+            if (img) {
                 this.images.set(name, img);
                 this.dims.set(name, { w: img.width, h: img.height });
-                this.anchorX.set(name, this._computeAnchorX(img));
-                resolve(true);
-            };
-            img.onerror = () => {
-                // Non-fatal: procedural renderer will take over for this frame.
-                resolve(false);
-            };
-            img.src = src;
-        });
+                return true;
+            }
+        }
+        // Non-fatal: the procedural renderer covers for this frame.
+        console.warn(`could not load ${src}`);
+        return false;
+    }
+
+    // Both of these need every pixel of the picture, so they are worked out the
+    // first time someone asks and then kept. Doing it for all art while loading
+    // cost half a second on a fast machine, nearly all of it on backdrops that
+    // never use the answer.
+    anchorOf(name) {
+        if (!this.anchorX.has(name) && this.images.loaded(name)) this.anchorX.set(name, this._computeAnchorX(this.images.get(name), name));
+        return this.anchorX.get(name) || 0;
+    }
+
+    // The painted part of a sprite, or null if it is not loaded.
+    boundsOf(name) {
+        if (!this.bounds.has(name) && this.images.loaded(name)) this._computeAnchorX(this.images.get(name), name);
+        return this.bounds.get(name) || null;
+    }
+
+    // A smaller copy of a loaded picture. It gets a name of its own, so drawing,
+    // tinting, sizes and outlines all work on it as on any other. Until the
+    // picture has loaded this is just its own name.
+    shrunk(name, factor) {
+        if (factor === 1) return name;
+        const small = `${name}@${factor}`;
+        if (!this.images.loaded(small)) {
+            const img = this.images.get(name);
+            if (!img) return name;
+            const copy = document.createElement('canvas');
+            copy.width = Math.round(img.width * factor);
+            copy.height = Math.round(img.height * factor);
+            const c = copy.getContext('2d');
+            c.imageSmoothingQuality = 'high';
+            c.drawImage(img, 0, 0, copy.width, copy.height);
+            this.images.set(small, copy);
+            this.dims.set(small, { w: copy.width, h: copy.height });
+        }
+        return small;
     }
 
     has(name) { return this.images.has(name); }
@@ -203,38 +402,38 @@ export const sprites = new SpriteSet();
 // Scene backgrounds — big painted scenes (256x144 region) for the title screen
 // and story pages. Loaded lazily, drawn full-width with letterboxing.
 export const SCENE_MANIFEST = {
-    'title_bg':     'scene_title.png',
-    'story_fired':  'scene_story_fired.png',
-    'story_home':   'scene_story_1_home.png',
-    'story_bomb':   'scene_story_2_bomb.png',
-    'story_boardroom': 'scene_story_boardroom.png',
-    'story_hill':   'scene_story_3_hill.png',
-    'story_list':   'scene_story_4_list.png',
-    'ending':       'scene_ending.png',
+    'title_bg':     'scene_title.webp',
+    'story_fired':  'scene_story_fired.webp',
+    'story_home':   'scene_story_1_home.webp',
+    'story_bomb':   'scene_story_2_bomb.webp',
+    'story_boardroom': 'scene_story_boardroom.webp',
+    'story_hill':   'scene_story_3_hill.webp',
+    'story_list':   'scene_story_4_list.webp',
+    'ending':       'scene_ending.webp',
     // R568m: post-Bonzi-defeat forced-alliance cinematic backdrops.
-    'story_bonzi_realize': 'scene_bonzi_realize.png',
-    'story_bonzi_teamup':  'scene_bonzi_teamup.png',
+    'story_bonzi_realize': 'scene_bonzi_realize.webp',
+    'story_bonzi_teamup':  'scene_bonzi_teamup.webp',
     // Per-stage entrance cinematic cards — displayed between stage clear and
     // the next stage intro. Each shows Clippy arriving at the next location.
     // R226: card filenames retain their pre-renumber number-prefix for git
     // history; mapping by key (game.js STAGE_CARDS) is what shifts.
     // R292: new story slide — Clippy on the hilltop overlooking Microsoft.
-    'story_tower':     'scene_story_tower.png',
+    'story_tower':     'scene_story_tower.webp',
     // R293: Spindler FPS lab reveal card (stage 19 CORE BREACH).
-    'card_spindler_lab': 'card_spindler_lab.png',
+    'card_spindler_lab': 'card_spindler_lab.webp',
     // R301: Mecha-Gates reveal card — towering mech over apocalyptic ruins.
-    'card_mecha_reveal': 'card_mecha_reveal.png',
+    'card_mecha_reveal': 'card_mecha_reveal.webp',
     // R306: Mecha Approach beat-em-up street-card.
-    'card_mecha_approach': 'card_mecha_approach.png',
-    'card_breakroom':  'card_stage2_breakroom.png',
-    'card_serverroom': 'card_stage3_serverroom.png',
-    'card_pipeline':   'card_stage4_pipeline.png',
-    'card_boardroom':  'card_stage4_boardroom.png',
-    'card_keynote':    'card_stage5_keynote.png',
-    'card_founder':    'card_stage6_founder.png',
-    'card_bossrush':   'card_stage7_bossrush.png',
-    'card_cloud':      'card_stage8_cloud.png',
-    'card_recyclebin': 'card_stage9_recyclebin.png',
+    'card_mecha_approach': 'card_mecha_approach.webp',
+    'card_breakroom':  'card_stage2_breakroom.webp',
+    'card_serverroom': 'card_stage3_serverroom.webp',
+    'card_pipeline':   'card_stage4_pipeline.webp',
+    'card_boardroom':  'card_stage4_boardroom.webp',
+    'card_keynote':    'card_stage5_keynote.webp',
+    'card_founder':    'card_stage6_founder.webp',
+    'card_bossrush':   'card_stage7_bossrush.webp',
+    'card_cloud':      'card_stage8_cloud.webp',
+    'card_recyclebin': 'card_stage9_recyclebin.webp',
     // R400: dedicated painted cards for stages 11, 12, 13, 14 + a brand-new
     // stage 18 reality-distortion card. Previously stage 10 reused
     // card_gates_arena (Keynote setting — fine), 11 reused card_founder
@@ -243,190 +442,190 @@ export const SCENE_MANIFEST = {
     // cloud variant — wrong art), 14 reused card_recyclebin (existing
     // stage 9 art). These v2 variants are NEW painted scenes that
     // match each stage's actual setting.
-    'card_gates_arena_2026':  'card_stage10_gates_arena.png',
-    'card_founder_2026':      'card_stage11_founder.png',
-    'card_bossrush_2026':     'card_stage12_bossrush.png',
-    'card_cloud_2026':        'card_stage13_cloud.png',
-    'card_recyclebin_2026':   'card_stage14_recyclebin.png',
-    'card_reality_2026':      'card_stage18_reality.png',
+    'card_gates_arena_2026':  'card_stage10_gates_arena.webp',
+    'card_founder_2026':      'card_stage11_founder.webp',
+    'card_bossrush_2026':     'card_stage12_bossrush.webp',
+    'card_cloud_2026':        'card_stage13_cloud.webp',
+    'card_recyclebin_2026':   'card_stage14_recyclebin.webp',
+    'card_reality_2026':      'card_stage18_reality.webp',
     // R424: Doom-stage cinematic cards. block11 = sewer clone-tank lab,
     // floor11 = burning corporate hallway with wheelchair silhouette.
-    'card_doom_block11':      'card_doom_block11.png',
+    'card_doom_block11':      'card_doom_block11.webp',
     // R567l: bespoke HOLD THE LINE thumbnail — replaces the
     // card_serverroom reuse from R523.
-    'card_holdtheline':       'card_holdtheline.png',
+    'card_holdtheline':       'card_holdtheline.webp',
     // R567m: 4 more bespoke stage cards filling gaps that were
     // either missing (stage 1) or sharing thumbnails with other stages
     // (9 shared 8, 22 shared 21, 24 shared 12).
-    'card_jungle_2026':         'card_jungle_2026.png',
-    'card_keynote_corridor':    'card_keynote_corridor.png',
-    'card_mecha_gates_final':   'card_mecha_gates_final.png',
-    'card_bossrush_arena':      'card_bossrush_arena.png',
-    'card_doom_floor11':      'card_doom_floor11.png',
+    'card_jungle_2026':         'card_jungle_2026.webp',
+    'card_keynote_corridor':    'card_keynote_corridor.webp',
+    'card_mecha_gates_final':   'card_mecha_gates_final.webp',
+    'card_bossrush_arena':      'card_bossrush_arena.webp',
+    'card_doom_floor11':      'card_doom_floor11.webp',
     // R462: Doom arc bookends — intro before BLOCK 11, outro after FLOOR 11.
-    'card_doom_arc_intro':    'card_doom_arc_intro.png',
-    'card_doom_arc_outro':    'card_doom_arc_outro.png',
+    'card_doom_arc_intro':    'card_doom_arc_intro.webp',
+    'card_doom_arc_outro':    'card_doom_arc_outro.webp',
     // R281: Ballmer mini-arc cards — office approach, escape cinematic,
     // and arena boss-reveal. Used by STAGE_CARDS (game.js) for stages 6-7
     // and the boss-escapes cinematic between stage 5 and 6.
-    'card_ballmer_office':  'card_ballmer_office.png',
-    'card_ballmer_escapes': 'card_ballmer_escapes.png',
-    'card_ballmer_arena':   'card_ballmer_arena.png',
+    'card_ballmer_office':  'card_ballmer_office.webp',
+    'card_ballmer_escapes': 'card_ballmer_escapes.webp',
+    'card_ballmer_arena':   'card_ballmer_arena.webp',
     // R291: Gates mini-arc cards — keynote corridor + escape + arena.
-    'card_gates_escapes':   'card_gates_escapes.png',
-    'card_gates_arena':     'card_gates_arena.png',
+    'card_gates_escapes':   'card_gates_escapes.webp',
+    'card_gates_arena':     'card_gates_arena.webp',
     // R357: Mecha trilogy cinematic cards — chopper appears over the
     // horizon between stage 20 and 21, then crashes between 21 and 22
     // (Mecha-Gates emerges from the wreckage).
-    'card_chopper_horizon': 'card_chopper_horizon.png',
-    'card_chopper_crash':   'card_chopper_crash.png',
+    'card_chopper_horizon': 'card_chopper_horizon.webp',
+    'card_chopper_crash':   'card_chopper_crash.webp',
     // R374: Mecha-Gates victory cinematic — painted scene of wrecked
     // mech with defeated Bill Gates pilot half-emerging, Clippy
     // triumphant on the rubble pile, burning skyline behind. Fires
     // between Mecha-Gates kill and the GAME_COMPLETE finale.
-    'card_mecha_victory':   'card_mecha_victory.png',
+    'card_mecha_victory':   'card_mecha_victory.webp',
     // Boss intro cinematic backgrounds — painted villain stages shown
     // during the BOSS_INTRO scene. Keyed by boss code so _drawBossIntro
     // can look up the matching backdrop. Falls back to dim _drawPlay when
     // the asset is missing.
-    'boss_intro_COPIER_3000':  'boss_intros/boss_intro_copier.png',
-    'boss_intro_SHREDDER':     'boss_intros/boss_intro_shredder.png',
-    'boss_intro_CTRL_ALT_DEL': 'boss_intros/boss_intro_bsod.png',
-    'boss_intro_BALLMER':      'boss_intros/boss_intro_boardroom.png',
+    'boss_intro_COPIER_3000':  'boss_intros/boss_intro_copier.webp',
+    'boss_intro_SHREDDER':     'boss_intros/boss_intro_shredder.webp',
+    'boss_intro_CTRL_ALT_DEL': 'boss_intros/boss_intro_bsod.webp',
+    'boss_intro_BALLMER':      'boss_intros/boss_intro_boardroom.webp',
     // R197: GATES was mapped to founder.png, but GATES is stage 5 = KEYNOTE
     // theme. Each boss should get its own painted plate, so route GATES to
     // the keynote one and leave CLIPPY_2 on founder (its actual stage theme).
-    'boss_intro_GATES':        'boss_intros/boss_intro_keynote.png',
-    'boss_intro_CLIPPY_2':     'boss_intros/boss_intro_founder.png',
-    'boss_intro_GAUNTLET':     'boss_intros/boss_intro_bossrush.png',
-    'boss_intro_ALGORITHM':    'boss_intros/boss_intro_algorithm.png',
+    'boss_intro_GATES':        'boss_intros/boss_intro_keynote.webp',
+    'boss_intro_CLIPPY_2':     'boss_intros/boss_intro_founder.webp',
+    'boss_intro_GAUNTLET':     'boss_intros/boss_intro_bossrush.webp',
+    'boss_intro_ALGORITHM':    'boss_intros/boss_intro_algorithm.webp',
     // R177: Steve Jobs as the after-credits secret boss for the future
     // "Reality Distortion Field" stage. Painted portrait used for the
     // boss-intro cinematic + the scene-gallery thumbnail.
-    'boss_intro_JOBS':         'boss_intros/boss_intro_jobs.png',
+    'boss_intro_JOBS':         'boss_intros/boss_intro_jobs.webp',
     // R226: Dr. Spindler boss-intro plate. Re-uses the cinematic portrait
     // from boss_spindler_portrait.png (lab backdrop already baked in).
-    'boss_intro_SPINDLER':     'boss_intros/boss_intro_spindler.png',
+    'boss_intro_SPINDLER':     'boss_intros/boss_intro_spindler.webp',
     // R566f: CRTRON cinematic plate — stage 25 HOLD THE LINE boss.
     // Generated via Local Howl (gemini-pro) — drops the temporary
     // CTRL_ALT_DEL fallback that was used since R523.
-    'boss_intro_SERVER_TOWER': 'boss_intros/boss_intro_server_tower.png',
+    'boss_intro_SERVER_TOWER': 'boss_intros/boss_intro_server_tower.webp',
     // R359: post-game boss intros. R401: HELICOPTER + MECHA_GATES now
     // get dedicated painted boss-portrait plates (close-up Hind + the
     // Bill-Gates-piloted battle mech) instead of reusing the wide
     // cinematic-transition cards. GAUNTLET_FULL still reuses bossrush.
-    'boss_intro_HELICOPTER':     'boss_intros/boss_intro_helicopter.png',
-    'boss_intro_MECHA_GATES':    'boss_intros/boss_intro_mecha_gates.png',
-    'boss_intro_GAUNTLET_FULL':  'boss_intros/boss_intro_bossrush.png',
+    'boss_intro_HELICOPTER':     'boss_intros/boss_intro_helicopter.webp',
+    'boss_intro_MECHA_GATES':    'boss_intros/boss_intro_mecha_gates.webp',
+    'boss_intro_GAUNTLET_FULL':  'boss_intros/boss_intro_bossrush.webp',
     // R424: Doom-mode boss intros — Spindler mini-boss (stage 23) and
     // post-game wheelchair final form (stage 16).
-    'boss_intro_SPINDLER_UZIS':       'boss_intros/boss_intro_spindler_uzis.png',
-    'boss_intro_SPINDLER_WHEELCHAIR': 'boss_intros/boss_intro_spindler_wheelchair.png',
+    'boss_intro_SPINDLER_UZIS':       'boss_intros/boss_intro_spindler_uzis.webp',
+    'boss_intro_SPINDLER_WHEELCHAIR': 'boss_intros/boss_intro_spindler_wheelchair.webp',
     // R177: post-game epilogue beats. Clippy's redemption arc shown after
     // the main ending: laughing-stock → memes → 2026 comeback → wonders
     // about Siri. Cinematic plays only after the player has beaten the
     // game once (gated by achievements.unlocked has 'clear_game').
-    'epi_laughingstock': 'scene_epi_1_laughingstock.png',
-    'epi_memes':         'scene_epi_2_memes.png',
-    'epi_comeback':      'scene_epi_3_comeback.png',
-    'epi_mac_siri':      'scene_epi_4_mac_siri.png',
+    'epi_laughingstock': 'scene_epi_1_laughingstock.webp',
+    'epi_memes':         'scene_epi_2_memes.webp',
+    'epi_comeback':      'scene_epi_3_comeback.webp',
+    'epi_mac_siri':      'scene_epi_4_mac_siri.webp',
 };
 
 // Painted parallax backgrounds, one per stage theme. Loaded from assets/bg/.
 // These are wide bitmap plates from gpt-image-2 — the parallax renderer scrolls
 // them horizontally as the camera moves and tiles them seamlessly.
 export const BG_MANIFEST = {
-    'bg_jungle':       'bg_jungle.png',
+    'bg_jungle':       'bg_jungle.webp',
     // R374: painted boss-arena backdrops — distinct rooms swapped in
     // by the parallax engine while the BossLair is active. Reads as
     // "the boss has its own place", not "same stage with a wall".
-    'bg_arena_copier':    'bg_arena_copier.png',
-    'bg_arena_shredder':  'bg_arena_shredder.png',
-    'bg_arena_cad':       'bg_arena_cad.png',
-    'bg_arena_boardroom': 'bg_arena_boardroom.png',
-    'bg_arena_keynote':   'bg_arena_keynote.png',
-    'bg_arena_founder':   'bg_arena_founder.png',
-    'bg_arena_spindler':  'bg_arena_spindler.png',
-    'bg_arena_algorithm': 'bg_arena_algorithm.png',
-    'bg_arena_jobs':      'bg_arena_jobs.png',
-    'bg_breakroom':    'bg_breakroom.png',
-    'bg_serverroom':   'bg_serverroom.png',
-    'bg_boardroom':    'bg_boardroom.png',
-    'bg_keynote':      'bg_keynote.png',
-    'bg_founder':      'bg_founder.png',
-    'bg_cloud':        'bg_cloud.png',
+    'bg_arena_copier':    'bg_arena_copier.webp',
+    'bg_arena_shredder':  'bg_arena_shredder.webp',
+    'bg_arena_cad':       'bg_arena_cad.webp',
+    'bg_arena_boardroom': 'bg_arena_boardroom.webp',
+    'bg_arena_keynote':   'bg_arena_keynote.webp',
+    'bg_arena_founder':   'bg_arena_founder.webp',
+    'bg_arena_spindler':  'bg_arena_spindler.webp',
+    'bg_arena_algorithm': 'bg_arena_algorithm.webp',
+    'bg_arena_jobs':      'bg_arena_jobs.webp',
+    'bg_breakroom':    'bg_breakroom.webp',
+    'bg_serverroom':   'bg_serverroom.webp',
+    'bg_boardroom':    'bg_boardroom.webp',
+    'bg_keynote':      'bg_keynote.webp',
+    'bg_founder':      'bg_founder.webp',
+    'bg_cloud':        'bg_cloud.webp',
     // R362: dark companions for the warm-lit themes (founder lair has
     // braziers, breakroom has fluorescents). Parallax engine auto
     // cross-fades when present — flickers the actual painted lights.
-    'bg_founder_dark':   'bg_founder_dark.png',
-    'bg_breakroom_dark': 'bg_breakroom_dark.png',
+    'bg_founder_dark':   'bg_founder_dark.webp',
+    'bg_breakroom_dark': 'bg_breakroom_dark.webp',
     // R402: dark companions for the remaining 5 themes. Derived
     // algorithmically from each painted bg (process-r362-dark-bg.py
     // detects warm window/fire pixels + dims them). Parallax engine
     // auto-picks <key>_dark variants when present.
-    'bg_jungle_dark':     'bg_jungle_dark.png',
-    'bg_serverroom_dark': 'bg_serverroom_dark.png',
-    'bg_boardroom_dark':  'bg_boardroom_dark.png',
-    'bg_keynote_dark':    'bg_keynote_dark.png',
-    'bg_cloud_dark':      'bg_cloud_dark.png',
+    'bg_jungle_dark':     'bg_jungle_dark.webp',
+    'bg_serverroom_dark': 'bg_serverroom_dark.webp',
+    'bg_boardroom_dark':  'bg_boardroom_dark.webp',
+    'bg_keynote_dark':    'bg_keynote_dark.webp',
+    'bg_cloud_dark':      'bg_cloud_dark.webp',
     // R407: differentiated stage 22 bg — helicopter-crash crater scene
     // with crashed Hind wreckage, ruined Microsoft tower with a crashed
     // jet liner sticking out, lightning sky. Distinct from the cleaner
     // stage 20 bg_apocalypse_street.
-    'bg_apocalypse_crater': 'bg_apocalypse_crater.png',
+    'bg_apocalypse_crater': 'bg_apocalypse_crater.webp',
     // R190: Stage 13 (Reality Distortion Field) — painted keynote-auditorium
     // backdrop with floating bondi-blue cube iMacs. Falls back to the
     // procedural REALITY palette if the asset isn't loaded.
-    'bg_reality':    'bg_reality_distortion.png',
+    'bg_reality':    'bg_reality_distortion.webp',
     // R226: THE PIPELINE (stage 4). Two painted plates — sewer descent for
     // the first half, lab interior for the second. Parallax draws bg_sewer
     // by default; the lab swap happens partway through (see Level setup).
-    'bg_sewer':      'bg_sewer.png',
-    'bg_sewer_lab':  'bg_sewer_lab.png',
+    'bg_sewer':      'bg_sewer.webp',
+    'bg_sewer_lab':  'bg_sewer_lab.webp',
     // R472: FPS-stage 19 segment-3/4 backdrop — deep clone-grow corridor
-    'bg_spindler_core_lab': 'bg_spindler_core_lab.png',
+    'bg_spindler_core_lab': 'bg_spindler_core_lab.webp',
     // Ground tile bitmaps — used by level.js to texture solid blocks. Sampled.
-    'ground_jungle':     'ground_jungle.png',
-    'ground_breakroom':  'ground_breakroom.png',
-    'ground_serverroom': 'ground_serverroom.png',
-    'ground_boardroom':  'ground_boardroom.png',
-    'ground_keynote':    'ground_keynote.png',
-    'ground_founder':    'ground_founder.png',
-    'ground_cloud':      'ground_cloud.png',
+    'ground_jungle':     'ground_jungle.webp',
+    'ground_breakroom':  'ground_breakroom.webp',
+    'ground_serverroom': 'ground_serverroom.webp',
+    'ground_boardroom':  'ground_boardroom.webp',
+    'ground_keynote':    'ground_keynote.webp',
+    'ground_founder':    'ground_founder.webp',
+    'ground_cloud':      'ground_cloud.webp',
     // R311: painted ground tilesets for previously-procedural themes
-    'ground_sewer':      'ground_sewer.png',
-    'ground_reality':    'ground_reality.png',
-    'ground_apocalypse': 'ground_apocalypse.png',
+    'ground_sewer':      'ground_sewer.webp',
+    'ground_reality':    'ground_reality.webp',
+    'ground_apocalypse': 'ground_apocalypse.webp',
     // R311: painted platform tile strips (top-of-strip = playable surface)
-    'plat_jungle':       'plat_jungle.png',
-    'plat_sewer':        'plat_sewer.png',
-    'plat_founder':      'plat_founder.png',
-    'plat_keynote':      'plat_keynote.png',
+    'plat_jungle':       'plat_jungle.webp',
+    'plat_sewer':        'plat_sewer.webp',
+    'plat_founder':      'plat_founder.webp',
+    'plat_keynote':      'plat_keynote.webp',
     // R320: remaining platform strips. Every theme now painted.
-    'plat_breakroom':    'plat_breakroom.png',
-    'plat_serverroom':   'plat_serverroom.png',
-    'plat_boardroom':    'plat_boardroom.png',
-    'plat_cloud':        'plat_cloud.png',
-    'plat_reality':      'plat_reality.png',
+    'plat_breakroom':    'plat_breakroom.webp',
+    'plat_serverroom':   'plat_serverroom.webp',
+    'plat_boardroom':    'plat_boardroom.webp',
+    'plat_cloud':        'plat_cloud.webp',
+    'plat_reality':      'plat_reality.webp',
     // r108 universal tile sprites — painted via Local Howl, processed
     // through process-v2-sprites.py. Render branches in level.js prefer
     // these when loaded and fall back to the procedural fillRect path
     // otherwise, so missing assets are non-fatal during boot.
-    'tile_ladder':       'tile_ladder.png',
-    'tile_spike':        'tile_spike.png',
-    'tile_crate':        'tile_crate.png',
-    'tile_door':         'tile_door.png',
+    'tile_ladder':       'tile_ladder.webp',
+    'tile_spike':        'tile_spike.webp',
+    'tile_crate':        'tile_crate.webp',
+    'tile_door':         'tile_door.webp',
     // R652: auto-lower lift — the moving deck car + the tileable shaft rail it
     // descends along. Painted via Local Howl (Lift-STL), keyed white→alpha by
     // tools/process-r652-lift.py. level.js draws the rail down the shaft span
     // and the car at its live (moving) y.
-    'tile_lift':         'tile_lift.png',
-    'tile_lift_rail':    'tile_lift_rail.png',
+    'tile_lift':         'tile_lift.webp',
+    'tile_lift_rail':    'tile_lift_rail.webp',
     // R653: painted EXIT doorway. Replaces the generic "glowing slot" exit
     // render so the way to the next stage reads as a real door/portal, not a
     // glowing spot. Painted via Local Howl (Lift-STL), keyed white→alpha by
     // tools/process-r653-exit.py. level.js base-anchors it on the EXIT tile.
-    'tile_exit':         'tile_exit.png',
+    'tile_exit':         'tile_exit.webp',
 };
 
 // Manifest: what we expect on disk. Missing files are non-fatal.
@@ -486,23 +685,23 @@ export const CLIPPY_MANIFEST = {
     'office_grunt':      'office_grunt.png',      // suit grunt w/ floppy disk
     'office_drone':      'office_drone.png',      // desk-lamp shield drone
     'boss_ballmer_fps':  'boss_ballmer_fps.png',  // Ballmer w/ chair (core boss)
-    'bg_office':         'bg_office.png',         // corridor backdrop
+    'bg_office':         'bg_office.webp',         // corridor backdrop
     // R472: FPS-stage 6 segment-2 backdrop — exec wing corridor
-    'bg_office_exec_floor': 'bg_office_exec_floor.png',
+    'bg_office_exec_floor': 'bg_office_exec_floor.webp',
     // R291: Gates FPS arc — keynote auditorium theme.
-    'bg_keynote_corridor':      'bg_keynote_corridor.png',
-    'bg_keynote_corridor_dark': 'bg_keynote_corridor_dark.png',
+    'bg_keynote_corridor':      'bg_keynote_corridor.webp',
+    'bg_keynote_corridor_dark': 'bg_keynote_corridor_dark.webp',
     // R472: FPS-stage 9 segment-3 backdrop — backstage dark theater
-    'bg_keynote_backstage':     'bg_keynote_backstage.png',
+    'bg_keynote_backstage':     'bg_keynote_backstage.webp',
     'keynote_turret':      'keynote_turret.png',
     'keynote_grunt':       'keynote_grunt.png',
     'keynote_drone':       'keynote_drone.png',
     'boss_gates_fps':      'boss_gates_fps.png',
     // R301: super-secret Mecha-Gates stage — post-apocalypse final boss.
-    'bg_apocalypse':            'bg_apocalypse.png',
+    'bg_apocalypse':            'bg_apocalypse.webp',
     // R362: dark companion for the apocalypse rubble bg (stage 21
     // helicopter chase). Same cross-fade model as bg_apocalypse_street.
-    'bg_apocalypse_dark':       'bg_apocalypse_dark.png',
+    'bg_apocalypse_dark':       'bg_apocalypse_dark.webp',
     'boss_mecha_gates':    'boss_mecha_gates.png',
     // R366: painted multi-frame sprite sheets for beat-em-up enemies.
     // Generated via Local Howl gpt-image-2 + sliced to individual
@@ -511,12 +710,12 @@ export const CLIPPY_MANIFEST = {
     'boss_mecha_gates_2':  'boss_mecha_gates_2.png',
     'boss_mecha_gates_3':  'boss_mecha_gates_3.png',
     // R306: beat-em-up Mecha Approach enemy sprites + street backdrop.
-    'bg_apocalypse_street':      'bg_apocalypse_street.png',
+    'bg_apocalypse_street':      'bg_apocalypse_street.webp',
     // R362: dark-variant — same composition, lit windows dimmed + fires
     // muted. Cross-faded with the bright version in the beat-em-up
     // renderer so windows flicker + fires pulse on the ACTUAL painted
     // pixel positions (not random vector overlays).
-    'bg_apocalypse_street_dark': 'bg_apocalypse_street_dark.png',
+    'bg_apocalypse_street_dark': 'bg_apocalypse_street_dark.webp',
     'scavenger':            'scavenger.png',
     'scavenger_1':          'scavenger_1.png',
     'scavenger_2':          'scavenger_2.png',
@@ -549,8 +748,8 @@ export const CLIPPY_MANIFEST = {
     'chair_3':           'chair_3.png',
     'chair_4':           'chair_4.png',
     // R272: Microsoft HQ exterior — stage-intro backdrop for stage 16.
-    'bg_microsoft_hq':      'bg_microsoft_hq.png',
-    'bg_microsoft_hq_dark': 'bg_microsoft_hq_dark.png',
+    'bg_microsoft_hq':      'bg_microsoft_hq.webp',
+    'bg_microsoft_hq_dark': 'bg_microsoft_hq_dark.webp',
     // R202: per-weapon painted Clippy poses (single static frame each).
     // _frameForState routes RUN/idle to the right one when this.weapon !== 'MG'.
     // R689: repointed at grafts of the friend/ (Milos-style) firing_1 body
@@ -1014,7 +1213,7 @@ export const ENEMY_MANIFEST = {
     'boss_SPINDLER_fire':    'boss_spindler_fire.png',
     'boss_SPINDLER_hurt':    'boss_spindler_hurt.png',
     'boss_SPINDLER_death':   'boss_spindler_death.png',
-    'boss_SPINDLER_portrait':'boss_spindler_portrait.png',
+    'boss_SPINDLER_portrait':'boss_spindler_portrait.webp',
     // R312: painted cover-tile props per theme (tree / vending machine /
     // server rack / podium / lava boulder / sewer pipe junction). Loaded
     // alongside enemies because they live in assets/sprites/. level.js
@@ -1391,12 +1590,13 @@ export function drawClippyFrame(ctx, frameName, x, y, flipH = false, scale = 1, 
 export function getSpriteDims(frameName) {
     const d = sprites.dims.get(frameName);
     if (d) return { w: d.w, h: d.h };
+    sprites._miss(frameName);
     const frame = CLIPPY_FRAMES[frameName] || CLIPPY_FRAMES.idle;
     return { w: frame[0]?.length || 24, h: frame.length || 32 };
 }
 
 // Body-core x-offset (logical px) from the sprite's bbox center, measured from
-// real pixels at load. Lets the player anchor its hitbox to the torso so wide
+// real pixels on first use. Lets the player anchor its hitbox to the torso so wide
 // firing/crawl frames don't shove the body off the hitbox. 0 for procedural
 // frames (geometric center is fine for those).
 export function getFrameAnchorX(frameName) {
@@ -1405,7 +1605,7 @@ export function getFrameAnchorX(frameName) {
     // The generated saw poses share a measured torso anchor. The raised
     // blade must not drag the body sideways as the animation changes frame.
     if (frameName.startsWith('chainsaw_attack_') && sprites.has(frameName)) return 26 - 40;
-    return sprites.anchorX.get(frameName) || 0;
+    return sprites.anchorOf(frameName);
 }
 
 // R718: barrel lips measured in the current right-facing PNGs, before any

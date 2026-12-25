@@ -98,14 +98,19 @@ if (spawned) {
   const b = await page.evaluate(() => {
     const g = window.__game; const boss = g.enemies.activeBoss(); const lvl = g.level;
     const feetY = boss.y + boss.h;
-    const surfaceY = g._bossFloorY(boss.x + boss.w / 2);
+    // R728: judge the spot it is posted at, not wherever it is 400ms later. It
+    // patrols out past both ends of the exit block, over the void.
+    const post = [-1, 0, 1].map(side => boss._anchorX + side * boss.w / 2);
+    const surfaceY = Math.min(...post.map(x => g._bossFloorY(x)));
     return {
       kind: boss.kind, feetY: Math.round(feetY), surfaceY,
-      // first solid tile below the boss center (the floor it stands over)
+      // a solid tile below its post (the floor it stands over)
       hasFloorBelow: (() => {
-        const T = 16; const bx = boss.x + boss.w / 2;
-        for (let ty = Math.floor(feetY / T); ty < lvl.height / T + 2; ty++) {
-          if (lvl.isSolid(bx, ty*T + 1)) return true;
+        const T = 16;
+        for (const bx of post) {
+          for (let ty = Math.floor(feetY / T); ty < lvl.height / T + 2; ty++) {
+            if (lvl.isSolid(bx, ty*T + 1)) return true;
+          }
         }
         return false;
       })(),

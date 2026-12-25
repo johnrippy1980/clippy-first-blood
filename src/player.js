@@ -70,6 +70,7 @@ const ROLL_FRAMES = MOVE_FRAMES.roll;
 const DASH_ATK_V = 3.6;        // faster than roll, shorter
 const DASH_ATK_FRAMES = MOVE_FRAMES.dashAttack;
 const DASH_ATK_DAMAGE = 3;     // knife slash damage
+const DASH_ATK_EXIT = 30;      // frames to step clear of an enemy the knife has cut
 const BACKDASH_V = 3.4;
 const BACKDASH_FRAMES = MOVE_FRAMES.backdash;
 const DOUBLE_TAP_WINDOW = 18;  // frames between taps to count as double-tap
@@ -162,6 +163,30 @@ export const RAGE_BARKS = [
     'NO SUGGESTIONS.',
     'YOU MAD ME ANGRY.',
 ];
+
+// Shots deal damage along _damageOrigin()'s line but have to look as if they
+// leave the painted barrel. `lead` is the sideways gap between the two, which a
+// tracer closes in flight; `barrel` is how far it travels before it clears the
+// gun and becomes visible.
+const SHOT_LEAD_FRAMES = 20;
+
+function shotLead(muzzle, origin, dx, dy) {
+    const gx = muzzle.x - origin.x, gy = muzzle.y - origin.y;
+    const along = gx * dx + gy * dy;
+    return {
+        leadX: gx - along * dx, leadY: gy - along * dy,
+        leadT: SHOT_LEAD_FRAMES, barrel: Math.max(0, along),
+    };
+}
+
+// World position to draw a bullet at, or null while it is inside the barrel.
+export function tracerPos(b) {
+    if (b.stuck || b._decorative || !b.leadT) return { x: b.x, y: b.y };
+    if (b.barrel > 0) return null;
+    const t = b.leadT / SHOT_LEAD_FRAMES;
+    const k = t * t * (3 - 2 * t);      // leaves parallel to the barrel, lands flat
+    return { x: b.x + b.leadX * k, y: b.y + b.leadY * k };
+}
 
 export class Player {
     constructor(x, y, character = 'clippy') {
@@ -317,6 +342,10 @@ export class Player {
         // and the player auto-exits. Refills when leaving cover normally.
         this.coverHp = 5;
 
+        // Bonzi's specials. Left unset, `undefined <= 0` is false and none of
+        // the three could ever be used.
+        this._gazeCooldown = this._screamCooldown = this._popupCooldown = 0;
+
         // Bullet-time second chance (once per stage)
         this.secondChanceUsed = false;
         this.bulletTimeFrames = 0;
@@ -361,7 +390,7 @@ export class Player {
         this._chainsawContacts = new Set();
         this._shotRecoil = null;
 
-        // MG heat meter — 0..100. Each MG shot adds 8, idle decay -1.5/frame.
+        // MG heat meter — 0..100. Each MG shot adds up to 8, idle decay -1.5/frame.
         // At 100 the gun overheats: forced lock for 30 frames, vented-puff
         // particle burst, audio beat. Encourages tap-fire and makes the
         // alternate weapons (SPREAD/LASER/HOMING) feel valuable for sustained
@@ -390,6 +419,7 @@ export class Player {
         // Score/stats
         this.score = 0;
         this.kills = 0;
+        this.bossKills = 0;
         this.dmgDealt = { MG: 0, SPREAD: 0, LASER: 0, FLAME: 0, HOMING: 0, THUNDER: 0, SHOTGUN: 0, CHAINSAW: 0 };
         // R156: taunt cooldown frame counter. Ticks down per frame; tauntKill
         // only fires when this hits 0. Prevents spammed taunts on combo runs.
@@ -418,6 +448,12 @@ export class Player {
         // into the next stage).
         this.thrownGrenades.length = 0;
         this._grenadeCooldown = 0;
+        // Bonzi's specials: ready again, nothing in flight from the last stage.
+        this._gazeCooldown = this._screamCooldown = this._popupCooldown = 0;
+        this._gazeTimer = 0;
+        this._gazeTarget = null;
+        this._popups = [];
+        this._screamRings = [];
         // R180: shield resets fully on each stage. Full charge available,
         // no cooldown carry-over, HUD bar hidden until the player uses it.
         this.shieldCharge = SHIELD_MAX;
@@ -437,6 +473,7 @@ export class Player {
         // carry that state into the next stage, where input is gated by
         // state and Clippy ends up frozen or falling through the floor.
         this.state = STATE.IDLE;
+        this.facing = 1;
         this.h = STAND_HEIGHT;
         this.vx = 0;
         this.vy = 0;
@@ -476,6 +513,7 @@ export class Player {
         this.rollTimer = 0;
         this.slideTimer = 0;
         this.dashAtkTimer = 0;
+        this._dashExitTimer = 0;
         this.backdashTimer = 0;
         this._grappleAnchor = null;
         this._grapplePhase = null;
@@ -545,6 +583,7 @@ export class Player {
 
         // Decrement timers
         if (this.iFrames > 0) this.iFrames--;
+        if (this._dashExitTimer > 0) this._dashExitTimer--;
         if (this.weaponPickupFlash > 0) this.weaponPickupFlash--;
         if (this.grenadePickupFlash > 0) this.grenadePickupFlash--;
         // R418: rage tick + auto-trigger. Fires once per stage the moment
@@ -643,6 +682,7 @@ export class Player {
             this.slideTimer--;
             this.vx = this.facing * SLIDE_V * (this.slideTimer / SLIDE_FRAMES + 0.4);
             this.vy += GAME.GRAVITY * this.gravityMult;
+            if (this.character === 'bonzi') this._dashExitTimer = DASH_ATK_EXIT;   // see _dashGuards
             // Dust trail kicks up under the slide — sells the speed/friction
             if (this.onGround && this.slideTimer % 2 === 0) {
                 particles.spawn(
@@ -681,6 +721,7 @@ export class Player {
             }
         } else if (this.state === STATE.DASH_ATTACK) {
             this.dashAtkTimer--;
+            this._dashExitTimer = DASH_ATK_EXIT;
             // Linear lunge with brief tail-off — front-loaded for snap
             const t = this.dashAtkTimer / DASH_ATK_FRAMES;
             this.vx = this.facing * DASH_ATK_V * (0.4 + t * 0.6);
@@ -1164,11 +1205,18 @@ export class Player {
         const playerScreenX = this.x + this.w / 2 - this._cameraX;
         const playerScreenY = this.y + this.h / 2 - this._cameraY;
         const aimInfo = this.input.aimFor(playerScreenX, playerScreenY);
-        this.aim = { x: aimInfo.x, y: aimInfo.y };
-        this.aimAngle = aimInfo.angle;
+        // Without a mouse or stick, the gun follows the body. Letting go of LEFT
+        // must not spin Clippy round to the right, and DOWN on the ground means
+        // crouch, crawl, slide or charge, not "shoot the floor". Aim lock and
+        // jumping still aim down.
+        const levelAim = !this.input.aimActive && !this.input.isHeld('aimlock')
+            && ((lookX === 0 && lookY === 0) || (lookY > 0 && this.onGround));
+        const ahead = lookX || this.facing;
+        this.aim = levelAim ? { x: ahead, y: 0 } : { x: aimInfo.x, y: aimInfo.y };
+        this.aimAngle = levelAim ? (ahead > 0 ? 0 : Math.PI) : aimInfo.angle;
         // Facing auto-follows horizontal aim component (so you turn toward your target)
-        if (!this.input.isHeld('aimlock') && Math.abs(aimInfo.x) > 0.2) {
-            this.facing = aimInfo.x > 0 ? 1 : -1;
+        if (!this.input.isHeld('aimlock') && Math.abs(this.aim.x) > 0.2) {
+            this.facing = this.aim.x > 0 ? 1 : -1;
         }
         if (this.input.isHeld('aimlock')) {
             this.aimLocked = true;
@@ -1593,13 +1641,15 @@ export class Player {
         this._beginShotRecoil(this.aim.x, this.aim.y, true);
         const mz = this._shotOrigin(level);
         const baseX = mz.x, baseY = mz.y;
-        const { x: ndx, y: ndy } = this._shotDirection(mz);
+        const origin = this._damageOrigin(level);
+        const { x: ndx, y: ndy } = this._shotDirection(origin);
         const sp = w.bulletSpeed * 1.3;
         const tier = this.combo >= 50 ? 3 : this.combo >= 25 ? 2 : this.combo >= 10 ? 1 : 0;
         const COMBO_MULT = [1, 1.25, 1.5, 2.0];
         const comboMult = COMBO_MULT[tier] * this._overchargeMult() * this.damageDealtMult * this.relicDmgMult;
         this.bullets.push({
-            x: baseX, y: baseY,
+            x: origin.x, y: origin.y,
+            ...shotLead(mz, origin, ndx, ndy),
             vx: ndx * sp, vy: ndy * sp,
             damage: w.damage * 3 * (1 + (this.weaponLevel - 1) * 0.5) * comboMult,
             color: '#ffffff',
@@ -1667,7 +1717,10 @@ export class Player {
         if (this.relicFireMult !== 1) rate = Math.max(2, Math.round(rate * this.relicFireMult));
         this.fireCooldown = rate;
         if (this.weapon === 'MG') {
-            this.mgHeat = Math.min(100, this.mgHeat + 8);
+            // 8 per round at the normal five-frame cadence, less when a boost fires
+            // faster. Charged by the round, RAGE and overcharge overheated the gun
+            // within a second or two and spent their few seconds venting.
+            this.mgHeat = Math.min(100, this.mgHeat + 8 * Math.min(1, rate / 5));
             if (this.mgHeat >= 100) {
                 this.mgVentLock = 30;
                 this.mgHeat = 100;
@@ -1702,7 +1755,8 @@ export class Player {
 
         const fire = (vx, vy) => {
             const b = {
-                x: baseX, y: baseY,
+                x: origin.x, y: origin.y,
+                ...lead,
                 vx, vy,
                 damage: w.damage * (1 + (this.weaponLevel - 1) * 0.5) * comboMult,
                 color: bulletColor,
@@ -1722,8 +1776,10 @@ export class Player {
         // Establish the firing pose and kick BEFORE sampling its painted lip.
         this._beginShotRecoil(this.aim.x, this.aim.y);
         const mz = this._shotOrigin(level);
-        const baseX = mz.x, baseY = mz.y;
-        const { x: ndx, y: ndy } = this._shotDirection(mz);
+        const baseX = mz.x, baseY = mz.y;   // painted barrel: flash, smoke, bolt start
+        const origin = this._damageOrigin(level);
+        const { x: ndx, y: ndy } = this._shotDirection(origin);
+        const lead = shotLead(mz, origin, ndx, ndy);
 
         if (this.weapon === 'SPREAD') {
             const shotsN = w.shots + this.weaponLevel - 1;
@@ -1779,12 +1835,16 @@ export class Player {
             const game = (typeof window !== 'undefined') ? window.__game : null;
             const lvl = level || game?.level || null;
             const enemies = game?.enemies?.enemies || [];
-            let hitX = baseX + ndx * MAX_RANGE;
-            let hitY = baseY + ndy * MAX_RANGE;
+            let hitX = origin.x + ndx * MAX_RANGE;
+            let hitY = origin.y + ndy * MAX_RANGE;
             const struck = new Set();
             const thunderDmg = w.damage * (1 + (this.weaponLevel - 1) * 0.5) * comboMult;
             // Perpendicular axis to the aim ray, used for the band test.
             const perpX = -ndy, perpY = ndx;
+            // The bolt's band touches a box when the box's centre is this close
+            // to the ray. Measured across the ray, not by the box's short side:
+            // that let a level bolt run straight through the tall, thin bosses.
+            const reach = (box) => HALF_WIDTH + (Math.abs(perpX) * box.w + Math.abs(perpY) * box.h) / 2;
             // R298: THUNDER decorative-bullet has damage=0, so crates + walls
             // never took damage when struck by lightning. Iterate the pickup
             // manager's crates + walls in the same ray-walk loop so the visual
@@ -1792,8 +1852,8 @@ export class Player {
             const crates = game?.pickups?.crates || [];
             const walls  = game?.pickups?.walls || [];
             for (let s = STEP; s <= MAX_RANGE; s += STEP) {
-                const sx = baseX + ndx * s;
-                const sy = baseY + ndy * s;
+                const sx = origin.x + ndx * s;
+                const sy = origin.y + ndy * s;
                 if (lvl && lvl.isSolid && lvl.isSolid(sx, sy)) {
                     // R298: only stop the ray at a TRUE tile wall, not a
                     // breakable wall — let the bolt continue past the wall
@@ -1805,11 +1865,10 @@ export class Player {
                 for (const c of crates) {
                     if (!c.alive || struck.has(c)) continue;
                     const ccx = c.x + c.w / 2, ccy = c.y + c.h / 2;
-                    const axial = (ccx - baseX) * ndx + (ccy - baseY) * ndy;
+                    const axial = (ccx - origin.x) * ndx + (ccy - origin.y) * ndy;
                     if (axial < 0 || axial > s + STEP) continue;
-                    const perp = Math.abs((ccx - baseX) * perpX + (ccy - baseY) * perpY);
-                    const grazeR = HALF_WIDTH + Math.min(c.w, c.h) * 0.5;
-                    if (perp <= grazeR) {
+                    const perp = Math.abs((ccx - origin.x) * perpX + (ccy - origin.y) * perpY);
+                    if (perp <= reach(c)) {
                         struck.add(c);
                         c.hp -= thunderDmg;
                         c.hitFlash = 4;
@@ -1830,11 +1889,10 @@ export class Player {
                 for (const wall of walls) {
                     if (!wall.alive || struck.has(wall)) continue;
                     const wcx = wall.x + wall.w / 2, wcy = wall.y + wall.h / 2;
-                    const axial = (wcx - baseX) * ndx + (wcy - baseY) * ndy;
+                    const axial = (wcx - origin.x) * ndx + (wcy - origin.y) * ndy;
                     if (axial < 0 || axial > s + STEP) continue;
-                    const perp = Math.abs((wcx - baseX) * perpX + (wcy - baseY) * perpY);
-                    const grazeR = HALF_WIDTH + Math.min(wall.w, wall.h) * 0.5;
-                    if (perp <= grazeR) {
+                    const perp = Math.abs((wcx - origin.x) * perpX + (wcy - origin.y) * perpY);
+                    if (perp <= reach(wall)) {
                         struck.add(wall);
                         wall.hp -= thunderDmg;
                         wall.hitFlash = 5;
@@ -1853,20 +1911,17 @@ export class Player {
                 }
                 for (const e of enemies) {
                     if (!e.alive || struck.has(e)) continue;
-                    // R239: AABB-vs-band test. Enemy center distance from the
-                    // ray (projected onto the perp axis) must be ≤ half-width
-                    // + half the enemy's smaller dimension — that's the
-                    // tightest grazing distance. Axial distance is enforced
+                    // R239: AABB-vs-band test, see reach(). Axial distance is enforced
                     // by the existing step loop (s within [STEP, MAX_RANGE]).
-                    const ecx = e.x + e.w / 2;
-                    const ecy = e.y + e.h / 2;
-                    const axial = (ecx - baseX) * ndx + (ecy - baseY) * ndy;
+                    const body = e.hurtBox?.() || e;
+                    const ecx = body.x + body.w / 2;
+                    const ecy = body.y + body.h / 2;
+                    const axial = (ecx - origin.x) * ndx + (ecy - origin.y) * ndy;
                     // Skip enemies behind the muzzle or beyond the current step
                     // window — keeps the bolt feeling like a forward-fired ray.
                     if (axial < 0 || axial > s + STEP) continue;
-                    const perp = Math.abs((ecx - baseX) * perpX + (ecy - baseY) * perpY);
-                    const grazeR = HALF_WIDTH + Math.min(e.w, e.h) * 0.5;
-                    if (perp <= grazeR) {
+                    const perp = Math.abs((ecx - origin.x) * perpX + (ecy - origin.y) * perpY);
+                    if (perp <= reach(body)) {
                         struck.add(e);
                         // Defensive: smoke probes inject plain-object enemies
                         // without .hurt to verify ray geometry. Treat those as
@@ -2076,6 +2131,16 @@ export class Player {
             && !!chainsawContact(chainsawBlade(this), enemy);
     }
 
+    // An enemy the knife has cut, or Bonzi's shoulder has rammed, cannot hurt by
+    // touch until there has been time to step out of its body. The i-frames end
+    // before the lunge does, so cutting into a cabinet used to cost more health
+    // than it took. Bosses keep their touch damage, and so does anything the
+    // attack did not reach.
+    _dashGuards(enemy) {
+        return this._dashExitTimer > 0 && enemy.behavior !== 'boss'
+            && !!(this.dashAtkHits?.has(enemy) || this._chargeHits?.has(enemy));
+    }
+
     _tickChainsaw(level = null) {
         if (this.state === STATE.DIE || this.state === STATE.HURT) return;
         if (this._chainsawRevTimer <= 0) this._chainsawAge = 0;
@@ -2184,6 +2249,9 @@ export class Player {
                 continue;
             }
 
+            // Let go of a dead target. EnemyManager then aims the rocket at the
+            // nearest live enemy instead of leaving it to circle the empty spot.
+            if (b._target && !b._target.alive) b._target = null;
             if (b.homing && b._target) {
                 const tx = b._target.x + b._target.w / 2;
                 const ty = b._target.y + b._target.h / 2;
@@ -2197,6 +2265,8 @@ export class Player {
             b.prevX = b.x; b.prevY = b.y;
             b.x += b.vx;
             b.y += b.vy;
+            if (b.barrel > 0) b.barrel -= Math.hypot(b.vx, b.vy);
+            else if (b.leadT > 0) b.leadT--;
 
             // Wall collision
             // R287: breakable walls have isSolid=true (block player movement)
@@ -2249,8 +2319,8 @@ export class Player {
     }
 
     // Throw a grenade. Decrements inventory and spawns an arcing projectile
-    // that detonates on contact with any solid OR enemy, or after a short
-    // fuse if it misses. No-op when count <= 0; the player still gets a
+    // that bounces off solids and detonates on the first enemy it touches, or
+    // after a short fuse if it misses. No-op when count <= 0; the player still gets a
     // soft fail chirp so the input isn't silently ignored.
     _throwGrenade() {
         if (this.grenades <= 0) {
@@ -2342,8 +2412,9 @@ export class Player {
             if (held >= HOLD_THRESHOLD) {
                 if (this._popupCooldown <= 0) this._popupStorm();
             } else {
-                // Tap. Aimed = GAZE; otherwise = DIAL-UP SCREAM.
-                const aiming = this.input.aimActive || this.input.isHeld('shoot');
+                // Tap. While firing = GAZE; otherwise = DIAL-UP SCREAM. A mouse
+                // is always aiming at something, so that cannot decide it.
+                const aiming = this.input.isHeld('shoot');
                 if (aiming) {
                     if (this._gazeCooldown <= 0) this._gaze();
                 } else {
@@ -2439,10 +2510,11 @@ export class Player {
             // Hit enemies in range (AABB overlap)
             for (const e of enemies) {
                 if (!e.alive || p.hits.has(e)) continue;
-                if (p.x + p.w >= e.x && p.x <= e.x + e.w &&
-                    p.y + p.h >= e.y && p.y <= e.y + e.h) {
+                const box = e.hurtBox?.() || e;
+                if (p.x + p.w >= box.x && p.x <= box.x + box.w &&
+                    p.y + p.h >= box.y && p.y <= box.y + box.h) {
                     p.hits.add(e);
-                    e.hurt(1.5, p.vx > 0 ? 1 : -1, { knockBack: 0.6 });
+                    if (e.hurt(1.5, p.vx > 0 ? 1 : -1, { knockBack: 0.6 })) this._creditKill(e);
                     e._stunTimer = Math.max(e._stunTimer || 0, 30);
                     // Window pops out of existence after one hit
                     this._popups.splice(i, 1);
@@ -2566,6 +2638,8 @@ export class Player {
     }
 
     _updateGrenades(level) {
+        const game = (typeof window !== 'undefined') ? window.__game : null;
+        const enemies = game?.enemies?.enemies || [];
         for (let i = this.thrownGrenades.length - 1; i >= 0; i--) {
             const g = this.thrownGrenades[i];
             g.fuse--;
@@ -2575,6 +2649,23 @@ export class Player {
             g.vx *= 0.99;
             g.x += g.vx;
             g.y += g.vy;
+            // Touching an enemy (3px is half a grenade) sets it off, and it bursts on
+            // that enemy's body. The blast is measured to body centres, and the painted
+            // top of a cabinet is further from its own centre than the blast can reach.
+            const struck = enemies.find(e => {
+                if (!e.alive) return false;
+                const box = e.hurtBox?.() || e;
+                return g.x > box.x - 3 && g.x < box.x + box.w + 3
+                    && g.y > box.y - 3 && g.y < box.y + box.h + 3;
+            });
+            if (struck) {
+                const touched = { x: g.x, y: g.y };
+                g.x = struck.x + struck.w / 2;
+                g.y = struck.y + struck.h / 2;
+                this._detonateGrenade(g, touched);
+                this.thrownGrenades.splice(i, 1);
+                continue;
+            }
             // Ground / wall bounce — soft bounce on solid floor
             if (level.isSolid(g.x, g.y + 2)) {
                 g.y -= 1;
@@ -2610,8 +2701,9 @@ export class Player {
     // AoE explosion at grenade position. Damages all enemies within
     // GRENADE_RADIUS with damage that falls off linearly to ~50% at the
     // edge. Bosses + miniboss take the same hit. Big visual: explosion,
-    // double shock ring, chunky shake.
-    _detonateGrenade(g) {
+    // double shock ring, chunky shake, drawn at `seen` (a grenade that struck
+    // something the size of the chopper goes off well away from its middle).
+    _detonateGrenade(g, seen = g) {
         const cx = g.x, cy = g.y;
         const R = AMBIENT.GRENADE_RADIUS;
         const dmgMax = AMBIENT.GRENADE_DAMAGE;
@@ -2627,9 +2719,13 @@ export class Player {
                 const d = Math.hypot(ex - cx, ey - cy);
                 if (d > R) continue;
                 const falloff = 0.5 + 0.5 * (1 - d / R);  // 1.0 → 0.5
-                const knockDir = ex < cx ? -1 : 1;
+                // A direct hit has no side, so it shoves the way it was thrown.
+                const knockDir = ex < cx || (ex === cx && g.vx < 0) ? -1 : 1;
                 const killed = e.hurt(dmgMax * falloff, knockDir, { knockBack: 1.8 });
-                if (killed) killCount++;
+                if (killed) {
+                    killCount++;
+                    this._creditKill(e);
+                }
             }
         }
         if (killCount > 0 && game?.runStats) {
@@ -2652,13 +2748,14 @@ export class Player {
             }
         }
         // Visual fireworks
-        particles.explosion(cx, cy, '#ffe070', 22);
-        particles.explosion(cx, cy, '#ff5050', 14);
-        particles.shockRing(cx, cy, R, 18, '#ffe070');
-        particles.shockRing(cx, cy, R + 8, 24, '#ff8030');
+        const { x: bx, y: by } = seen;
+        particles.explosion(bx, by, '#ffe070', 22);
+        particles.explosion(bx, by, '#ff5050', 14);
+        particles.shockRing(bx, by, R, 18, '#ffe070');
+        particles.shockRing(bx, by, R + 8, 24, '#ff8030');
         // R422: massive expanding outer ring + white screen flash so the
         // grenade reads as ORDNANCE, not a firecracker.
-        particles.shockRing(cx, cy, R + 20, 30, '#fff');
+        particles.shockRing(bx, by, R + 20, 30, '#fff');
         audio.sfx('explode');
         this.requestShake = Math.max(this.requestShake || 0, 7);
         game?.triggerScreenFlash?.(6, '#ffffff', 0.55);
@@ -2680,10 +2777,13 @@ export class Player {
             for (const e of enemyMgr.enemies) {
                 if (!e.alive) continue;
                 const ecx = e.x + e.w / 2, ecy = e.y + e.h / 2;
-                const d = Math.hypot(ecx - bx, ecy - by);
+                let d = Math.hypot(ecx - bx, ecy - by);
+                // It sticks to the painted edge, which on a boss is further from
+                // the middle than the blast reaches.
+                if (e === b._stickTarget) d = Math.min(d, R * 0.9);
                 if (d > R) continue;
                 const falloff = 0.4 + 0.6 * (1 - d / R);
-                e.hurt(w.damage * 2.2 * falloff, ecx < bx ? -1 : 1, { knockBack: 0.9 });
+                if (e.hurt(w.damage * 2.2 * falloff, ecx < bx ? -1 : 1, { knockBack: 0.9 })) this._creditKill(e);
             }
         }
         // Crates + breakable walls
@@ -2760,7 +2860,7 @@ export class Player {
                     const d = Math.hypot(ecx - bx, ecy - by);
                     if (d > SPLASH_R) continue;
                     const falloff = 0.5 + 0.5 * (1 - d / SPLASH_R);
-                    e.hurt(splashMax * falloff, ecx < bx ? -1 : 1, { knockBack: 1.0 });
+                    if (e.hurt(splashMax * falloff, ecx < bx ? -1 : 1, { knockBack: 1.0 })) this._creditKill(e);
                 }
             }
             // R298: HOMING splash should also break crates + breakable walls.
@@ -2833,43 +2933,49 @@ export class Player {
             this.hitPauseFrames = Math.max(this.hitPauseFrames || 0, 1);
             this._impactFreezeCD = 9;
         }
-        if (killed) {
-            this.kills++;
-            this.tauntKill(enemy.maxHp >= 10);
-            this.combo++;
-            this.maxCombo = Math.max(this.maxCombo, this.combo);
-            this.comboTimer = 90;
-            this._addOvercharge(enemy);
-            const points = 100 + this.combo * 10;
-            this.score += points;
-            // Game-feel: short hit-pause + screen-shake on every kill.
-            this.hitPauseFrames = Math.max(this.hitPauseFrames || 0, AMBIENT.HIT_PAUSE_KILL_F);
-            this.requestShake = Math.max(this.requestShake || 0, 1.6);
-            // Per-kill score popup — color, scale, and lifetime ramp by tier.
-            // Streak kills produce chunkier popups so the player feels each
-            // combo step land.
-            const tier = this.combo >= 20 ? '#ff60ff' : this.combo >= 10 ? '#ff8050' : this.combo >= 5 ? '#ffe070' : '#fff';
-            const popScale = this.combo >= 20 ? 2 : this.combo >= 10 ? 1.6 : this.combo >= 5 ? 1.3 : 1;
-            const popLife = this.combo >= 20 ? 70 : this.combo >= 10 ? 60 : 45;
-            particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 2, '+' + points, tier, popLife, -0.8, popScale);
-            // Combo milestones — big bouncy label + tiered audio escalation
-            if (this.combo === 5 || this.combo === 10 || this.combo === 20 || this.combo === 30) {
-                const tierSfx = this.combo >= 30 ? 'combo4' : this.combo >= 20 ? 'combo3' : this.combo >= 10 ? 'combo2' : 'combo';
-                audio.sfx(tierSfx);
-                particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 14, this._comboLabel(), '#ffe070', 80, -0.4, 2);
-                const bonus = this.combo * 100;
-                this.score += bonus;
-                // Surface the bonus value so the player sees the milestone
-                // actually paying out (was silently accruing before).
-                // y offset = -36 to clear the combo label (scale=2, ~12px tall
-                // starting at y=-14); faster vy=-0.9 so it floats up out of
-                // the way before the combo label finishes its intro bounce.
-                particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 36, '+' + bonus + ' BONUS', '#ff60ff', 70, -0.9, 1);
-                // Shock ring at enemy for the milestone — color matches combo tier
-                const ringColor = this.combo >= 20 ? '#ff60ff' : this.combo >= 10 ? '#ff8050' : '#ffe070';
-                particles.shockRing(enemy.x + enemy.w / 2, enemy.y + enemy.h / 2, 26, 18, ringColor);
-                this.requestShake = Math.max(this.requestShake || 0, 3.5);
-            }
+        if (killed) this._creditKill(enemy);
+    }
+
+    // Everything a kill earns. Blades, blasts and burn damage enemies directly
+    // rather than through a bullet, so each has to call this when hurt() kills.
+    // It pays `base` points plus `step` for every link in the combo.
+    _creditKill(enemy, base = 100, step = 10) {
+        this.kills++;
+        if (enemy.behavior === 'boss') this.bossKills++;
+        this.tauntKill(enemy.maxHp >= 10);
+        this.combo++;
+        this.maxCombo = Math.max(this.maxCombo, this.combo);
+        this.comboTimer = 90;
+        this._addOvercharge(enemy);
+        const points = base + this.combo * step;
+        this.score += points;
+        // Game-feel: short hit-pause + screen-shake on every kill.
+        this.hitPauseFrames = Math.max(this.hitPauseFrames || 0, AMBIENT.HIT_PAUSE_KILL_F);
+        this.requestShake = Math.max(this.requestShake || 0, 1.6);
+        // Per-kill score popup — color, scale, and lifetime ramp by tier.
+        // Streak kills produce chunkier popups so the player feels each
+        // combo step land.
+        const tier = this.combo >= 20 ? '#ff60ff' : this.combo >= 10 ? '#ff8050' : this.combo >= 5 ? '#ffe070' : '#fff';
+        const popScale = this.combo >= 20 ? 2 : this.combo >= 10 ? 1.6 : this.combo >= 5 ? 1.3 : 1;
+        const popLife = this.combo >= 20 ? 70 : this.combo >= 10 ? 60 : 45;
+        particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 2, '+' + points, tier, popLife, -0.8, popScale);
+        // Combo milestones — big bouncy label + tiered audio escalation
+        if (this.combo === 5 || this.combo === 10 || this.combo === 20 || this.combo === 30) {
+            const tierSfx = this.combo >= 30 ? 'combo4' : this.combo >= 20 ? 'combo3' : this.combo >= 10 ? 'combo2' : 'combo';
+            audio.sfx(tierSfx);
+            particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 14, this._comboLabel(), '#ffe070', 80, -0.4, 2);
+            const bonus = this.combo * 100;
+            this.score += bonus;
+            // Surface the bonus value so the player sees the milestone
+            // actually paying out (was silently accruing before).
+            // y offset = -36 to clear the combo label (scale=2, ~12px tall
+            // starting at y=-14); faster vy=-0.9 so it floats up out of
+            // the way before the combo label finishes its intro bounce.
+            particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 36, '+' + bonus + ' BONUS', '#ff60ff', 70, -0.9, 1);
+            // Shock ring at enemy for the milestone — color matches combo tier
+            const ringColor = this.combo >= 20 ? '#ff60ff' : this.combo >= 10 ? '#ff8050' : '#ffe070';
+            particles.shockRing(enemy.x + enemy.w / 2, enemy.y + enemy.h / 2, 26, 18, ringColor);
+            this.requestShake = Math.max(this.requestShake || 0, 3.5);
         }
     }
     _comboLabel() {
@@ -3283,7 +3389,17 @@ export class Player {
     }
 
     // ---------- drawing ----------
+    // The body can skip a frame (i-frame flicker) or be hidden (ducked in water).
+    // His shots, aim and shield must not go with it, so they are drawn apart.
     draw(ctx, camera, level = null) {
+        this._drawBody(ctx, camera, level);
+        this._drawOverlays(ctx, camera);
+        // R568e: Bonzi's special-ability FX layer — GAZE line, popup
+        // windows, tantrum tears. Drawn last so they sit above body+bullets.
+        if (this.character === 'bonzi') this._drawBonziSpecials(ctx, camera);
+    }
+
+    _drawBody(ctx, camera, level) {
         // R217: idle bark bubble. Renders BEFORE other prompts so the
         // POUNCE / cover prompts (which are conditional on enemy state)
         // can paint over it without flicker if the situation changes
@@ -3425,7 +3541,8 @@ export class Player {
         }
 
         // Flicker on i-frames
-        if (this.iFrames > 0 && this.iFrames % 4 < 2) return;
+        // A grapple holds the timer still, so its blink would hide him for good.
+        if (this.iFrames > 0 && this.iFrames % 4 < 2 && this.state !== STATE.GRAPPLE) return;
 
         // Afterimage trail — render colored silhouettes BEHIND the live
         // sprite. Each snapshot is drawn into an isolated layer (save/restore
@@ -3769,7 +3886,10 @@ export class Player {
             ctx.fillStyle = '#604030';
             ctx.fillRect(arcCx - this.facing, arcCy - 1, this.facing * 2, 3);
         }
+    }
 
+    // Aim reticle, shots, grenades and shield bubble.
+    _drawOverlays(ctx, camera) {
         // Aim crosshair at actual cursor. The lead-line from player-to-cursor
         // was previously drawn here but it added visual noise without helping
         // the player aim (the crosshair already shows the target); removed.
@@ -3804,9 +3924,9 @@ export class Player {
             // float a small reticle a fixed distance from the player along the
             // aim direction. aimVec is sticky after release, which is correct:
             // aimFor() keeps returning it, so shots still go where this shows.
-            const muzzle = this._muzzleWorldPos(camera);
-            const ax = Math.round(muzzle.x + this.input.aimVec.x * 24 - camera.viewX);
-            const ay = Math.round(muzzle.y + this.input.aimVec.y * 24 - camera.viewY);
+            const origin = this._damageOrigin();
+            const ax = Math.round(origin.x + this.input.aimVec.x * 40 - camera.viewX);
+            const ay = Math.round(origin.y + this.input.aimVec.y * 40 - camera.viewY);
             const pulse = (Math.sin(performance.now() * 0.012) + 1) * 0.5; // 0..1
             // Same palette as the mouse crosshair (opaque red ticks + yellow
             // center + pulsing accents) so both reticles read as one language;
@@ -3827,8 +3947,11 @@ export class Player {
 
         // Bullets
         for (const b of this.bullets) {
-            const bx = Math.round(b.x - camera.viewX);
-            const by = Math.round(b.y - camera.viewY);
+            const shown = tracerPos(b);
+            if (!shown) continue;   // still inside the painted barrel
+            const trailX = shown.x - b.x, trailY = shown.y - b.y;
+            const bx = Math.round(shown.x - camera.viewX);
+            const by = Math.round(shown.y - camera.viewY);
             // Stuck-in-wall bullets fade out as a tiny embedded pixel — no glow,
             // no hot center. Adds a beat of "you hit the wall, here's the divot"
             // before vanishing, rather than the bullet disappearing on contact.
@@ -3932,8 +4055,8 @@ export class Player {
                     ctx.restore();
                     // Faded trailing droplet for arc readability
                     if (b.prevX != null) {
-                        const tx = Math.round(b.prevX - camera.viewX);
-                        const ty = Math.round(b.prevY - camera.viewY);
+                        const tx = Math.round(b.prevX + trailX - camera.viewX);
+                        const ty = Math.round(b.prevY + trailY - camera.viewY);
                         ctx.globalAlpha = 0.4;
                         ctx.fillStyle = '#a050ff';
                         ctx.fillRect(tx - 1, ty - 1, 2, 2);
@@ -3950,8 +4073,8 @@ export class Player {
                 // oriented to travel. 2-frame exhaust flicker if _2 exists.
                 if (b.weapon === 'HOMING' && sprites.has('proj_missile_1')) {
                     if (b.prevX != null) {
-                        const px = Math.round(b.prevX - camera.viewX);
-                        const py = Math.round(b.prevY - camera.viewY);
+                        const px = Math.round(b.prevX + trailX - camera.viewX);
+                        const py = Math.round(b.prevY + trailY - camera.viewY);
                         ctx.globalAlpha = 0.45;
                         this._line(ctx, px, py, bx, by, b.color, 1);
                         ctx.globalAlpha = 1;
@@ -3973,8 +4096,8 @@ export class Player {
                 }
                 // HOMING gets a curve-revealing trail — its path is non-linear so the trail adds info.
                 if (b.weapon === 'HOMING' && b.prevX != null) {
-                    const px = Math.round(b.prevX - camera.viewX);
-                    const py = Math.round(b.prevY - camera.viewY);
+                    const px = Math.round(b.prevX + trailX - camera.viewX);
+                    const py = Math.round(b.prevY + trailY - camera.viewY);
                     ctx.globalAlpha = 0.45;
                     this._line(ctx, px, py, bx, by, b.color, 1);
                     ctx.globalAlpha = 1;
@@ -4142,10 +4265,6 @@ export class Player {
             }
             ctx.restore();
         }
-
-        // R568e: Bonzi's special-ability FX layer — GAZE line, popup
-        // windows, tantrum tears. Drawn last so they sit above body+bullets.
-        if (this.character === 'bonzi') this._drawBonziSpecials(ctx, camera);
     }
 
     // Grapple fire — line-traces from Clippy's body center along the aim
@@ -4444,17 +4563,8 @@ export class Player {
                 this.requestShake = Math.max(this.requestShake || 0, shakeMag);
                 this.hitPauseFrames = Math.max(this.hitPauseFrames || 0, killed ? 6 : 4);
                 if (killed) {
-                    this.kills++;
-                    this.tauntKill(p.target.maxHp >= 10);
-                    this.combo++;
-                    this.maxCombo = Math.max(this.maxCombo, this.combo);
                     this.pounceKills = (this.pounceKills || 0) + 1;
-                    const points = 200 + this.combo * 12;
-                    this.score += points;
-                    particles.floatingText(
-                        p.target.x + p.target.w / 2, p.target.y - 2,
-                        '+' + points, '#ffe070', 60, -0.8, 1.6
-                    );
+                    this._creditKill(p.target, 200, 12);
                 } else {
                     // Survived — stun the enemy so the player gets free shots
                     p.target._stunTimer = 60;
@@ -4569,21 +4679,43 @@ export class Player {
         return this.input.isHeld('shoot') || this.recoilTimer > 0;
     }
 
+    // Where a shot LOOKS like it starts: the painted barrel tip.
     _shotOrigin(level) {
-        const muzzle = this._muzzleWorldPos();
-        if (!level?.isSolid) return muzzle;
-        // A long painted barrel can overlap a wall. Stop the emitter on the
-        // near side instead of letting shots originate beyond a whole tile.
+        return this._clearPathTo(this._muzzleWorldPos(), level);
+    }
+
+    // Where a shot starts for everything it can HIT. The painted barrel is higher
+    // and further out; starting damage there sent level shots over file cabinets,
+    // turrets and mortars, and past anything standing right in front of the player.
+    //
+    // Heights above the floor: standing 18px, crouching 13px, lying down 5px.
+    // Standing has to clear a one-tile step (16px) and reach what hangs one tile
+    // up, or whole boss rooms and half the crates cannot be hit; whatever is
+    // lower than that has a few px of slack on top (Enemy.hurtBox, Crate,
+    // BreakableWall). Lying down has to reach a mine, 6px tall.
+    _damageOrigin(level) {
+        const ax = this.aim?.x ?? this.facing, ay = this.aim?.y ?? 0;
+        const up = this.h > STAND_HEIGHT - 4 ? 7 : this.h > PRONE_HEIGHT ? 4 : 1;
+        return this._clearPathTo({
+            x: this.x + this.w / 2 + this.facing * 2 + ax * 10,
+            y: this.y + this.h / 2 - up + ay * 10,
+        }, level);
+    }
+
+    // A long barrel can overlap a wall. Stop on the near side instead of
+    // letting shots originate beyond a whole tile.
+    _clearPathTo(point, level) {
+        if (!level?.isSolid) return point;
         const x = this.x + this.w / 2, y = this.y + this.h / 2 - 4;
-        const dx = muzzle.x - x, dy = muzzle.y - y;
+        const dx = point.x - x, dy = point.y - y;
         const steps = Math.ceil(Math.hypot(dx, dy));
         let previous = { x, y };
         for (let i = 1; i <= steps; i++) {
-            const point = { x: x + dx * i / steps, y: y + dy * i / steps };
-            if (level.isSolid(point.x, point.y)) return previous;
-            previous = point;
+            const step = { x: x + dx * i / steps, y: y + dy * i / steps };
+            if (level.isSolid(step.x, step.y)) return previous;
+            previous = step;
         }
-        return muzzle;
+        return point;
     }
 
     // R203: `_drawAimArm` is now dead code — no callers in the codebase.

@@ -2,8 +2,8 @@
 //   GET  /api/runs?mode=any&limit=20   → top runs for a board
 //   POST /api/runs   { runId, name, mode, score, timeFrames,
 //                      stagesCleared, checkpoints, hash }   → submit a run
-import { ensureSchema, getSql } from './_db.js';
-import { validateRun, MODES, PARTITIONED_MODES, MAX_CHECKPOINTS, partitionKey } from './_validate.js';
+import { withSchema } from './_db.js';
+import { validateRun, malformed, MODES, PARTITIONED_MODES, MAX_CHECKPOINTS, partitionKey } from './_validate.js';
 
 // Score-ranked boards sort high→low; time-ranked boards sort fast→slow.
 const TIME_RANKED = new Set(['timeTrial']);
@@ -43,6 +43,12 @@ function clientIp(req) {
     return req.socket?.remoteAddress || 'unknown';
 }
 
+// Boards change slowly and everyone sees the same one, so let the edge answer
+// repeat views. Players who just posted ask with a new address and skip this.
+function cacheBriefly(res) {
+    res.setHeader('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=60');
+}
+
 function clampName(raw) {
     return String(raw ?? 'AAA')
         .toUpperCase()
@@ -58,9 +64,6 @@ export default async function handler(req, res) {
     if (req.method === 'OPTIONS') return res.status(204).end();
 
     try {
-        await ensureSchema();
-        const sql = getSql();
-
         if (req.method === 'GET') {
             const mode = String(req.query.mode || 'any');
             if (!MODES.has(mode)) return res.status(400).json({ error: 'unknown_mode' });
@@ -74,36 +77,38 @@ export default async function handler(req, res) {
             if (PARTITIONED_MODES.has(mode)) {
                 const key = partitionKey(mode, req.query.day);
                 if (!key) return res.status(400).json({ error: 'bad_key' });
-                const partRows = await sql`
+                const partRows = await withSchema((sql) => sql`
                     SELECT name, score, time_frames, stages_cleared, verified, created_at
                     FROM cfb_runs
                     WHERE mode = ${mode} AND daily_key = ${key} AND verified = true
                     ORDER BY score DESC
-                    LIMIT ${limit}`;
+                    LIMIT ${limit}`);
+                cacheBriefly(res);
                 return res.status(200).json({ mode, day: key, entries: partRows });
             }
 
-            const rows = TIME_RANKED.has(mode)
-                ? await sql`
+            const rows = await withSchema((sql) => (TIME_RANKED.has(mode)
+                ? sql`
                     SELECT name, score, time_frames, stages_cleared, verified, created_at
                     FROM cfb_runs
                     WHERE mode = ${mode} AND verified = true
                     ORDER BY time_frames ASC
                     LIMIT ${limit}`
                 : WAVE_RANKED.has(mode)
-                ? await sql`
+                ? sql`
                     SELECT name, score, time_frames, stages_cleared, verified, created_at
                     FROM cfb_runs
                     WHERE mode = ${mode} AND verified = true
                     ORDER BY stages_cleared DESC, score DESC
                     LIMIT ${limit}`
-                : await sql`
+                : sql`
                     SELECT name, score, time_frames, stages_cleared, verified, created_at
                     FROM cfb_runs
                     WHERE mode = ${mode} AND verified = true
                     ORDER BY score DESC
-                    LIMIT ${limit}`;
+                    LIMIT ${limit}`));
 
+            cacheBriefly(res);
             return res.status(200).json({ mode, entries: rows });
         }
 
@@ -127,6 +132,7 @@ export default async function handler(req, res) {
             } catch {
                 return res.status(400).json({ error: 'bad_json' });
             }
+            if (!body || typeof body !== 'object' || Array.isArray(body)) return res.status(400).json({ error: 'bad_json' });
             const run = {
                 runId: String(body.runId || '').slice(0, 64),
                 name: clampName(body.name),
@@ -138,6 +144,11 @@ export default async function handler(req, res) {
                 hash: String(body.hash || ''),
             };
             if (!run.runId) return res.status(400).json({ error: 'missing_run_id' });
+            // Values the table cannot hold, or that no build of the game sends,
+            // are turned away here. They used to reach the INSERT and come back
+            // as a server error.
+            const bad = malformed(run);
+            if (bad) return res.status(400).json({ error: bad });
 
             // Partition key for daily/weekly boards. Stored in daily_key (a
             // generic partition column), NULL for unpartitioned modes. Not part
@@ -153,7 +164,7 @@ export default async function handler(req, res) {
 
             // Upsert on run_id so a retry from a flaky connection doesn't
             // create duplicate board entries.
-            const [saved] = await sql`
+            const [saved] = await withSchema((sql) => sql`
                 INSERT INTO cfb_runs
                     (run_id, name, mode, score, time_frames, stages_cleared, checkpoints, verified, daily_key)
                 VALUES
@@ -168,7 +179,7 @@ export default async function handler(req, res) {
                     checkpoints = EXCLUDED.checkpoints,
                     verified = EXCLUDED.verified,
                     daily_key = EXCLUDED.daily_key
-                RETURNING id, verified`;
+                RETURNING id, verified`);
 
             // R694: board rank for the just-saved run. Strictly-better count + 1
             // = standard competition ranking (ties share the best rank); total
@@ -177,30 +188,30 @@ export default async function handler(req, res) {
             // isn't on the board, so a rank would be a lie.
             let rank = null, total = null;
             if (saved.verified) {
-                const [r] = TIME_RANKED.has(run.mode)
-                    ? await sql`
+                const [r] = await withSchema((sql) => (TIME_RANKED.has(run.mode)
+                    ? sql`
                         SELECT COUNT(*) FILTER (WHERE time_frames < ${run.timeFrames})::int AS better,
                                COUNT(*)::int AS total
                         FROM cfb_runs
                         WHERE mode = ${run.mode} AND verified = true`
                     : WAVE_RANKED.has(run.mode)
-                    ? await sql`
+                    ? sql`
                         SELECT COUNT(*) FILTER (WHERE stages_cleared > ${run.stagesCleared}
                                    OR (stages_cleared = ${run.stagesCleared} AND score > ${run.score}))::int AS better,
                                COUNT(*)::int AS total
                         FROM cfb_runs
                         WHERE mode = ${run.mode} AND verified = true`
                     : dailyKey
-                    ? await sql`
+                    ? sql`
                         SELECT COUNT(*) FILTER (WHERE score > ${run.score})::int AS better,
                                COUNT(*)::int AS total
                         FROM cfb_runs
                         WHERE mode = ${run.mode} AND daily_key = ${dailyKey} AND verified = true`
-                    : await sql`
+                    : sql`
                         SELECT COUNT(*) FILTER (WHERE score > ${run.score})::int AS better,
                                COUNT(*)::int AS total
                         FROM cfb_runs
-                        WHERE mode = ${run.mode} AND verified = true`;
+                        WHERE mode = ${run.mode} AND verified = true`));
                 rank = r.better + 1;
                 total = r.total;
             }
@@ -210,6 +221,8 @@ export default async function handler(req, res) {
 
         return res.status(405).json({ error: 'method_not_allowed' });
     } catch (err) {
-        return res.status(500).json({ error: 'server_error', detail: String(err?.message || err) });
+        // Database errors can name hosts, tables and SQL. Keep them in the logs.
+        console.error('leaderboard request failed:', err);
+        return res.status(500).json({ error: 'server_error' });
     }
 }

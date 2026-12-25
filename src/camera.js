@@ -55,7 +55,9 @@ export class Camera {
         const pcx = player.x + (player.w || 0) / 2;
         const bcx = boss.x + (boss.w || 0) / 2;
         const midX = pcx * 0.4 + bcx * 0.6;
-        this.targetX = midX - GAME.W / 2;
+        // The widest arenas seat the boss two screens from the player, and the
+        // point between them showed neither. Keep the player in the picture.
+        this.targetX = Math.max(pcx + 40 - GAME.W, Math.min(pcx - 40, midX - GAME.W / 2));
         const pcy = player.y + (player.h || 0) / 2;
         const bcy = boss.y + (boss.h || 0) / 2;
         const midY = pcy * 0.5 + bcy * 0.5;

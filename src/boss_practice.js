@@ -1,5 +1,7 @@
 // R714: isolated boss drills. This scene never enters campaign start/clear,
 // telemetry, death, ghost, achievement or leaderboard code paths.
+import { sprites } from './sprites.js';
+import { practiceArt } from './art.js';
 import { GAME, TILE, WEAPON, STAGES } from './constants.js';
 import { Player } from './player.js';
 import { Level } from './level.js';
@@ -60,6 +62,8 @@ export class BossPractice {
         this.menuIndex = 0;
         this.resultIndex = 0;
         this.pauseIndex = 0;
+        this.waiting = false;   // START pressed, art still downloading
+        this.waitT = 0;
         this.encounters = new Set();
         try {
             const stored = JSON.parse(localStorage.getItem(ENCOUNTERS_KEY) || '[]');
@@ -108,8 +112,18 @@ export class BossPractice {
         audio.playTrack('title');
         consumeEdges();
     }
+    get art() { return practiceArt(this.entry, this.entry.arenaBg || BOSS_LAIRS[this.entry.kind]?.arenaBg); }
     start() {
         if (!this.isUnlocked()) { audio.sfx('select'); return false; }
+        // Practice drops straight into the fight, so it has to wait here. The
+        // limit keeps a dead connection from holding the menu forever.
+        if (!sprites.settled(this.art) && this.waitT < 25 * 60) {
+            if (!this.waiting) sprites.load(this.art);
+            this.waiting = true;
+            return false;
+        }
+        this.waiting = false;
+        this.waitT = 0;
         const g = this.game, entry = this.entry;
         if (!this.active) {
             this.snapshot = Object.fromEntries(WORLD_KEYS.map(k => [k, g[k]]));
@@ -183,6 +197,18 @@ export class BossPractice {
         audio.sfx('select');
     }
     tickMenu() {
+        // Fetch the highlighted boss now; it is usually here before START.
+        if (this._askedFor !== this.entry) {
+            this._askedFor = this.entry;
+            if (this.isUnlocked()) sprites.load(this.art);
+        }
+        if (this.waiting) {
+            this.waitT++;
+            if (input.isPressed('up') || input.isPressed('down')) this.menuIndex = this.menuIndex === 5 ? 4 : 5;
+            if (input.isPressed('pause') || (this.menuIndex === 5 && confirm())) { this.waiting = false; this.waitT = 0; audio.sfx('select'); }
+            else this.start();
+            return;
+        }
         if (input.isPressed('pause')) { this.leave(); return; }
         if (input.isPressed('up')) this.menuIndex = cycle(this.menuIndex, -1, 6);
         if (input.isPressed('down')) this.menuIndex = cycle(this.menuIndex, 1, 6);
@@ -277,7 +303,8 @@ export class BossPractice {
         this._row(PRACTICE_SCENES.MENU, 1, this.menuIndex === 1, 106, 'WEAPON', WEAPONS[this.weaponIndex]);
         this._row(PRACTICE_SCENES.MENU, 2, this.menuIndex === 2, 130, 'PHASE', PHASES[this.phaseIndex]);
         this._row(PRACTICE_SCENES.MENU, 3, this.menuIndex === 3, 154, 'INVULNERABLE', this.invulnerable ? 'ON' : 'OFF');
-        this._row(PRACTICE_SCENES.MENU, 4, this.menuIndex === 4, 178, this.isUnlocked() ? 'START PRACTICE' : 'BOSS LOCKED');
+        this._row(PRACTICE_SCENES.MENU, 4, this.menuIndex === 4, 178,
+            this.waiting ? `LOADING ${Math.floor(sprites.progress(this.art) * 100)}%` : this.isUnlocked() ? 'START PRACTICE' : 'BOSS LOCKED');
         this._row(PRACTICE_SCENES.MENU, 5, this.menuIndex === 5, 201, 'BACK');
     }
     drawPlay() {

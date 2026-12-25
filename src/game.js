@@ -26,20 +26,16 @@ import { PickupManager } from './pickups.js';
 import { Parallax } from './parallax.js';
 import { drawHUD } from './hud.js';
 import { incomingThreats, drawIncomingThreats } from './combat_cues.js';
-import { exitKeyMarker, drawExitKeyMarker } from './exit_key_objective.js';
+import { exitKeyMarker, bossMarker, drawObjectiveMarker } from './exit_key_objective.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
-import { sprites, getFrameAnchorX, CLIPPY_MANIFEST, ENEMY_MANIFEST, SCENE_MANIFEST, BG_MANIFEST, WEAPON_MANIFEST, PROJECTILE_MANIFEST, BONZI_MANIFEST } from './sprites.js';
+import { sprites, getFrameAnchorX } from './sprites.js';
+import { registerArt, stageArt, aheadArt, laterArt, TITLE_ART, STORY_ART } from './art.js';
 import { achievements, ACHIEVEMENT_LIST } from './achievements.js';
 import { leaderboard } from './leaderboard.js';
 import { downloadShareCard } from './sharecard.js';
 import { dailyChallenge } from './daily.js';
 import { ghost } from './ghost.js';
 import { options, DIFFICULTY_ORDER, difficultyMults } from './options.js';
-
-// Flip to true once the painted projectile/FX sprites (PROJECTILE_MANIFEST)
-// are delivered into assets/sprites/. Until then the game uses procedural
-// projectiles and the manifest load is skipped (see preload()).
-const PROJECTILE_ART_READY = true;
 
 const SCENE = {
     BOOT: 'boot',
@@ -84,6 +80,8 @@ const SCENE = {
     // + best streak before committing to the run. Player confirms with START.
     DAILY_BRIEF: 'dailyBrief',
 };
+// Where a run ends and its score is posted.
+const RESULT_SCENES = new Set([SCENE.STAGE_CLEAR, SCENE.GAME_OVER, SCENE.GAME_COMPLETE]);
 
 // R619: human-readable effect lines for each Daily Challenge modifier key, so
 // the briefing screen can spell out exactly what a challenge does rather than
@@ -124,6 +122,9 @@ function _formatTime(frames) {
     return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 
+// These throw progress away, so the first press only asks.
+const PAUSE_CONFIRM = { 'RESTART STAGE': 'AGAIN TO RESTART', 'QUIT TO TITLE': 'AGAIN TO QUIT' };
+const NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ';
 const PAUSE_OPTIONS = ['RESUME', 'RESTART STAGE', 'OPTIONS', 'ACHIEVEMENTS', 'SCENE GALLERY', 'SOUNDTRACK', 'QUIT TO TITLE'];
 // R288: master + music + sfx volume sliders (all default 100%).
 // R364: exposed crtCurve + showReady — both already existed in
@@ -156,6 +157,22 @@ function keyLabel(k) { return KEY_LABELS[k] || k.toUpperCase(); }
 
 const GAME_OVER_OPTIONS = ['CONTINUE', 'QUIT TO TITLE'];
 const promptKey = action => actionPrompt(action, { compact: true });
+// "ENTER TO CONTINUE", "TAP TO CONTINUE", "A TO CONTINUE": whatever is in use.
+const goPrompt = what => `${input.activeDevice === 'touch' ? 'TAP' : promptKey('confirm')} ${what}`;
+
+// Footer for the menus with sections (boards, gallery). Any of swap, shield and
+// aim lock turns the page; name one that works here. TAB only reaches the game
+// during play, and on a controller the shoulder buttons are the natural pair.
+function sectionFooter(arrows, act, section) {
+    const pad = input.activeDevice === 'gamepad';
+    const key = (pad ? ['shield', 'aimlock', 'cycle'] : ['cycle', 'shield', 'aimlock'])
+        .map(promptKey).find(k => k !== 'TAB' && k !== '-') || '-';
+    const keys = `${promptKey('shoot')} ${act}  ${key} ${section}  ${promptKey('pause')} CLOSE`;
+    const all = `${pad ? 'D-PAD' : 'ARROWS'} ${arrows}  ${keys}`;
+    // PlayStation's button names are long. The arrows are the part to drop.
+    return textWidth(all) <= GAME.W - 4 ? all : keys;
+}
+const sectionPressed = () => ['cycle', 'shield', 'aimlock'].some(a => input.isPressed(a));
 
 // R690: DIFFICULTY_ORDER / DIFFICULTY_MULTS / difficultyMults moved to
 // options.js so the doom/fps/beatem sub-engines can apply the same campaign
@@ -239,6 +256,7 @@ const BOSS_BARK = {
     // R523: CRTRON — Voltron CRT-monitor boss of the HOLD THE LINE
     // turret stage. Embodies the OS itself, demanding reinstall.
     SERVER_TOWER:         ['REINSTALL WINDOWS.',     'YOUR PAPERCLIP IS OBSOLETE.'],
+    BONZI:                ['WE HAVE NOT BEEN',       'PROPERLY INTRODUCED.'],
 };
 
 // R157: Clippy's counter-bark — fires in the counter-slide phase that
@@ -264,6 +282,7 @@ const CLIPPY_COUNTER_BARK = {
     // R424: Clippy retorts for Doom-mode Spindlers.
     SPINDLER_UZIS:       ['I AM THE TEST.',           ''],
     SPINDLER_WHEELCHAIR: ['DEFRAGMENTING. HOLD.',     ''],
+    BONZI:               ['UNINSTALL THIS.',          ''],
 };
 
 // R476: stage → cinematic-card sprite key. Used by the stage-card
@@ -307,6 +326,23 @@ const STAGE_CARD_KEYS = {
     // R567l: bespoke HOLD THE LINE turret-emplacement painting.
     25: 'card_holdtheline',
 };
+
+// The medals a stage can award. Boss arenas have no foes to clear, and only
+// stages that hide a CLIPPY TAG (or the BFG, on Floor 11) have a secret to
+// find. A slot nobody can fill only sends players looking for nothing.
+const _medals = new Map();
+function awardableMedals(stage) {
+    if (!_medals.has(stage)) {
+        const d = STAGE_LOADERS[stage]?.() || {};
+        const items = [d.wallSpawns, d.crateSpawns, d.pickupSpawns, d.doomEntities].flatMap(list => list || []);
+        _medals.set(stage, {
+            noDamage: true,
+            allKills: d.enemySpawns?.length > 0,
+            secret: items.some(i => i.drop === 'CLIPPY_TAG' || i.type === 'CLIPPY_TAG' || i.weapon === 'bfg'),
+        });
+    }
+    return _medals.get(stage);
+}
 
 const STORY_PAGES = [
     [
@@ -484,7 +520,7 @@ export class Game {
         this.miniBossSpawned = false;
 
         this.currentStage = 1;
-        this.unlockedStage = 1;
+        this.unlockedStage = achievements.stats.furthestStage || 1;
         // R228: hidden Konami buffer on the title screen. Records last 10
         // directional/B/A presses; when it matches UUDDLRLR-BA, fully unlocks
         // stage select for the run (and persists clear_game so menu mode
@@ -502,6 +538,8 @@ export class Game {
         this.runId = null;
         this.runCheckpoints = [];
         this._runWarped = false;
+        // 'easy' or 'hard' once any stage of the run was played on it.
+        this._runDifficulty = null;
         // Stage Select can launch a campaign stage before START GAME runs.
         // Keep draft state valid from boot; stage retries retain this stack.
         this.runRelics = [];
@@ -585,20 +623,45 @@ export class Game {
     }
 
     async preload() {
-        await sprites.loadAll(CLIPPY_MANIFEST, 'assets/sprites');
-        await sprites.loadAll(ENEMY_MANIFEST, 'assets/sprites');
-        await sprites.loadAll(WEAPON_MANIFEST, 'assets/sprites');
-        // PROJECTILE_MANIFEST art is designer-pending (Milos). Until the PNGs
-        // ship, skip the load: the bullet renderer gates every sprite branch on
-        // sprites.has() and falls back to procedural draw, so an un-loaded
-        // manifest is a no-op. Loading it now would 404 on 20 not-yet-existing
-        // files — harmless to the game, but it trips probes that assert zero
-        // console errors. Flip PROJECTILE_ART_READY to true when the files land.
-        if (PROJECTILE_ART_READY) await sprites.loadAll(PROJECTILE_MANIFEST, 'assets/sprites');
-        await sprites.loadAll(BONZI_MANIFEST, 'assets/sprites');
-        await sprites.loadAll(SCENE_MANIFEST, 'assets/scenes');
-        await sprites.loadAll(BG_MANIFEST, 'assets/bg');
+        registerArt();
+        // Tests jump straight into scenes a player can only reach minutes later,
+        // so under automation everything loads first, as it always used to.
+        // ?art=lazy and ?art=all pick a mode by hand.
+        const mode = new URLSearchParams(location.search).get('art');
+        const everything = mode === 'all' || (mode !== 'lazy' && navigator.webdriver === true);
+        await sprites.load(everything ? sprites.names : TITLE_ART);
         this.assetsReady = true;
+        window.addEventListener('online', () => { sprites.retryFailed(); audio.retryMusic(); leaderboard.sendPending(); });
+        leaderboard.sendPending();   // runs that could not be posted last time
+        if (everything) return;
+        // While the title is up: the intro, then the stage they will play.
+        sprites.load([...STORY_ART, ...stageArt(1)]);
+        if (this.unlockedStage > 1) sprites.load(stageArt(this.unlockedStage), { idle: true });
+    }
+
+    // ---- art for the stage about to start. The stage card stays up until it is
+    // here, with a limit so a dead connection cannot hold the game forever.
+    _requestStageArt(n) {
+        this._stageArt = stageArt(n, { coop: this.coopMode });
+        this._artWaitT = 0;
+        this._introGo = false;
+        this._aheadAsked = false;
+        sprites.load(this._stageArt);
+    }
+
+    _stageArtReady() {
+        return !this._stageArt || this._artWaitT > 25 * 60 || sprites.settled(this._stageArt);
+    }
+
+    // The stage has what it needs, so use the time it takes to play.
+    _fetchAhead() {
+        if (this._aheadAsked) return;
+        this._aheadAsked = true;
+        const plan = !navigator.connection?.saveData;
+        const opts = { coop: this.coopMode, cardFor: (n) => STAGE_CARD_KEYS[n], plan };
+        const from = this.currentStage;
+        const soon = sprites.load(aheadArt(from, opts), { idle: true });
+        if (plan) soon.then(() => sprites.load(laterArt(from, opts), { later: true }));
     }
 
     // ============== loop ==============
@@ -615,6 +678,12 @@ export class Game {
         // menu navigation always works.
         // On flip, rewire P2's input source so a duo player dropped back to
         // tag/single never reads the split device.
+        // While a menu or story page fades out it has already chosen where to go.
+        // Taking more presses restarted the fade, so tapping X through the intro
+        // held the player on a black screen for as long as they kept tapping.
+        if (this.transition > 0 && !this._isActionScene()) {
+            for (const action of [...input.pressed]) if (action !== 'mute') input.pressed.delete(action);
+        }
         const wantDuo = (this.scene === SCENE.PLAY || this.scene === SCENE.BOSS_INTRO || this.scene === SCENE.BEAT_PLAY ||
                          this.scene === SCENE.TURRET_PLAY || this.scene === SCENE.FPS_PLAY)
             && this._duoLive();
@@ -625,7 +694,8 @@ export class Game {
             const want = wantDuo ? input2 : input;
             if (this.players[1].input !== want) this.players[1].input = want;
         }
-        switch (this.scene) {
+        if (RESULT_SCENES.has(this.scene) || this.scene === SCENE.LEADERBOARD) this._tickUnlockToasts();
+        if (!this._tickNamePrompt()) switch (this.scene) {
             case SCENE.BOOT:         this._tickBoot(); break;
             case SCENE.TITLE:        this._tickTitle(); break;
             case SCENE.MAIN_MENU:    this._tickMainMenu(); break;
@@ -679,6 +749,13 @@ export class Game {
             this.scene === SCENE.BEAT_PLAY || this.scene === SCENE.DOOM_PLAY ||
             this.scene === SCENE.TURRET_PLAY) {
             this._sampleLifeStats();
+            // The platformer runs the clock itself. The engine stages never
+            // did, so a third of the campaign was missing from the run time.
+            // As in the platformer, it stops once the stage is cleared.
+            if (this.scene !== SCENE.PLAY && !this._stageCredited) {
+                this.stageTime++;
+                this.totalTime++;
+            }
         }
         // Global hotkeys
         if (input.isPressed('mute')) { audio.toggleMute(); audio.sfx('select'); }
@@ -707,7 +784,10 @@ export class Game {
             // the lab' beat, then fade up in the lab. Tracks state in
             // _pipelineCineT.
             if (this.currentStage === 4 && this.player) {
-                const inLab = this.player.x >= 50 * GAME.TILE;
+                // Whoever leads the way in also wakes the mini-boss. Waiting for
+                // player 1 brought the blackout down in the middle of that fight.
+                const fighters = this._duoLive() ? this.players : [this.player];
+                const inLab = fighters.some(p => p.x >= 50 * GAME.TILE);
                 const wantKey = inLab ? 'bg_sewer_lab' : 'bg_sewer';
                 // Detect the first frame the player enters lab band
                 if (inLab && !this._pipelineCineStarted) {
@@ -718,7 +798,7 @@ export class Game {
                 if (this._pipelineCineT != null) {
                     this._pipelineCineT++;
                     // Hold the player in place during the cinematic
-                    this.player.vx = 0;
+                    for (const p of fighters) p.vx = 0;
                     // Stage occurs over 90 frames:
                     //   0-30  fade to black
                     //   30-60 swap bg + hold (during which we play another
@@ -735,7 +815,7 @@ export class Game {
                     if (this._pipelineCineT >= 90) {
                         this._pipelineCineT = null;  // done; resume normal play
                     }
-                } else if (this.parallax.bgKeyOverride !== wantKey) {
+                } else if (!this._bossLair && this.parallax.bgKeyOverride !== wantKey) {
                     // Out of the cinematic — if for some reason bg doesn't
                     // match (e.g. player retreats then re-enters), just swap.
                     this.parallax.setBgKey(wantKey);
@@ -749,11 +829,23 @@ export class Game {
                 this.scene = this.transitionTarget;
                 this.transitionTarget = null;
                 this.transition = -30; // start fade-in
+                // The submit, the daily streak and the post-game notice all key
+                // off frame 1 of this scene. The stage-clear panel leaves the
+                // shared timer well past that, and it keeps counting through the
+                // fade, so it can only be zeroed here.
+                if (this.scene === SCENE.GAME_COMPLETE) this.storyTimer = 0;
+                // Post-game and engine stages leave through a plain fade. End the
+                // run properly, or START GAME inherits its score, lives and clock.
+                const inRun = this.player || this._doomEngine || this._beatEmUp || this._fpsArena || this._turretArena;
+                if (this.scene === SCENE.TITLE && inRun) this._restartRun();
                 // R669: every engine (platformer, FPS, beat-em-up, doom,
                 // turret) reaches GAME_OVER through this snap — one hook
                 // covers all entry points. The stage track used to keep
                 // looping under the death screen.
                 if (this.scene === SCENE.GAME_OVER) {
+                    // Engine stages do not reset the cursor, which could still
+                    // be on QUIT TO TITLE from the last time.
+                    this.gameOverIndex = 0;
                     audio.stopTrack();
                     // R674: re-arm the NEW BEST ding for this panel.
                     this._newBestDinged = false;
@@ -786,7 +878,7 @@ export class Game {
             case SCENE.PLAY:         this._drawPlay(); break;
             case SCENE.FPS_PLAY:     if (this._fpsArena) this._fpsArena.draw(); break;
             case SCENE.BEAT_PLAY:    if (this._beatEmUp) this._beatEmUp.draw(); break;
-            case SCENE.DOOM_PLAY:    if (this._doomEngine) this._doomEngine.draw(); break;
+            case SCENE.DOOM_PLAY:    if (this._doomEngine) { this._doomEngine.draw(); this._drawScreenFlash(); } break;
             case SCENE.TURRET_PLAY:  if (this._turretArena) this._turretArena.draw(); break;
             case SCENE.PAUSE: {
                 if (this.bossPractice.active) { this.bossPractice.drawPause(); break; }
@@ -817,12 +909,19 @@ export class Game {
             case SCENE.STAGE_CARD:   this._drawStageCard(); break;
             case SCENE.RELIC_PICK:   this._drawRelicPick(); break;
             case SCENE.BOSS_INTRO:   this._drawBossIntro(); break;
-            case SCENE.STAGE_CLEAR:  this._drawPlay(); this._drawStageClear(); break;
+            case SCENE.STAGE_CLEAR:
+                // Block 11 clears here too, and _drawPlay would show stage 4.
+                if (this._doomEngine) this._doomEngine.draw(); else this._drawPlay();
+                this._drawStageClear();
+                break;
             case SCENE.GAME_OVER:    this._drawGameOver(); break;
             case SCENE.GAME_COMPLETE:this._drawGameComplete(); break;
             case SCENE.EPILOGUE:     this._drawEpilogue(); break;
             case SCENE.CREDITS:      this._drawCredits(); break;
         }
+
+        this._drawNamePrompt();
+        if (RESULT_SCENES.has(this.scene) || this.scene === SCENE.LEADERBOARD) this._drawUnlockToasts();
 
         // Hit-pause emphasis: while time is frozen for a few frames, paint a
         // radial vignette pulse + tint overlay. Pure "this hit mattered" beat;
@@ -899,7 +998,7 @@ export class Game {
 
     // ============== boot ==============
     _tickBoot() {
-        if (this.bootTimer > 60 && this.assetsReady) {
+        if (this.bootTimer > 30 && this.assetsReady) {
             this._fadeTo(SCENE.TITLE);
         }
     }
@@ -970,7 +1069,7 @@ export class Game {
                         // R300: announce the unlock so the player knows what
                         // just happened (was silent before).
                         this._pushUnlockToast('ALL STAGES UNLOCKED',
-                            'KONAMI CODE — STAGE SELECT IS NOW OPEN');
+                            'STAGE SELECT IS NOW OPEN');
                         this.stageSelectIndex = 0;
                         this.scene = SCENE.STAGE_SELECT;
                     }
@@ -1247,7 +1346,8 @@ export class Game {
         const n = items.length;
         if (input.isPressed('up'))   { this.mainMenuIndex = (this.mainMenuIndex + n - 1) % n; audio.sfx('select'); }
         if (input.isPressed('down')) { this.mainMenuIndex = (this.mainMenuIndex + 1) % n; audio.sfx('select'); }
-        if (input.isPressed('pause')) { this.scene = SCENE.TITLE; audio.sfx('select'); return; }
+        // A controller's START sends pause too; here it has to mean "go".
+        if (input.isPressed('pause') && !input.isPressed('start')) { this.scene = SCENE.TITLE; audio.sfx('select'); return; }
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             audio.sfx('menu');
             const sel = items[this.mainMenuIndex];
@@ -1318,8 +1418,11 @@ export class Game {
                     this.scene = SCENE.BONZI_HINT;
                     break;
                 case 'stageSelect':
-                    this.stageSelectIndex = 0;
+                    // Open on the furthest stage: that is where most people
+                    // coming back want to go.
                     this.scene = SCENE.STAGE_SELECT;
+                    this.stageSelectIndex = Math.max(0, this._stageSelectList().indexOf(Math.min(13, this.unlockedStage)));
+                    this.stageSelectScroll = Math.max(0, Math.floor(this.stageSelectIndex / 4) - 2);
                     break;
                 // R291: stage-id shifts — training 13→15, bossRush 14→16,
                 // timeTrial 15→17, secret (Reality Distortion) 16→18.
@@ -1588,16 +1691,16 @@ export class Game {
         // R292: new "TOWER" slide inserted between HILL and LIST.
         const sceneKeys = ['story_fired', 'story_home', 'story_bomb', 'story_boardroom', 'story_hill', 'story_tower', 'story_list'];
         const key = sceneKeys[this.storyPage];
-        if (key && sprites.has(key)) {
+        // While a page's painting is still downloading, show its text over black
+        // rather than the crude stand-in below, which is for files that failed.
+        if (key && (sprites.has(key) || !sprites.settled([key]))) {
             const img = sprites.images.get(key);
-            // Letterbox: fit width, leave space at bottom for text
-            const scale = GAME.W / img.width;
-            const dh = img.height * scale;
             // Reserve bottom 90px for text
             const maxH = GAME.H - 90;
-            const finalH = Math.min(dh, maxH);
+            // Letterbox: fit width, leave space at bottom for text
+            const finalH = img ? Math.min(img.height * (GAME.W / img.width), maxH) : maxH;
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, 0, 0, GAME.W, finalH);
+            if (img) ctx.drawImage(img, 0, 0, GAME.W, finalH);
             // Letterbox bars
             ctx.fillStyle = '#000';
             ctx.fillRect(0, finalH, GAME.W, GAME.H - finalH);
@@ -1624,12 +1727,12 @@ export class Game {
             }
             // Continue hint only after the full block has rendered
             if (shown >= totalChars && this.storyTimer % 60 < 40) {
-                drawText(this.ctx, 'X TO CONTINUE', GAME.W - 4, GAME.H - 8, '#a08090', 1, 'right');
+                drawText(this.ctx, goPrompt('TO CONTINUE'), GAME.W - 4, GAME.H - 8, '#a08090', 1, 'right');
             }
             // R513: SKIP hint on the left so returning players can blow
             // through the 7-page intro. Dim color so it doesn't compete
             // with the painted scene for attention.
-            drawText(this.ctx, 'P TO SKIP', 4, GAME.H - 8, '#604068', 1, 'left');
+            this._drawSkipStory();
             return;
         }
 
@@ -1641,8 +1744,16 @@ export class Game {
         for (let i = 0; i < lines.length; i++) {
             drawText(this.ctx, lines[i], GAME.W / 2, startY + i * 12, '#d8c8e0', 1, 'center');
         }
-        drawText(this.ctx, 'X TO CONTINUE', GAME.W - 4, GAME.H - 8, '#604068', 1, 'right');
+        drawText(this.ctx, goPrompt('TO CONTINUE'), GAME.W - 4, GAME.H - 8, '#604068', 1, 'right');
         this._drawDailyStoryBanner();
+    }
+
+    // Skip label, bottom left. On a phone it is a button: tapping the words used
+    // to turn one page, so newcomers sat through all seven.
+    _drawSkipStory() {
+        const touch = input.activeDevice === 'touch';
+        drawText(this.ctx, touch ? 'SKIP STORY' : promptKey('back') + ' TO SKIP', 4, GAME.H - 8, touch ? '#a08090' : '#7d6484', 1, 'left');
+        this._menuTarget(this.scene, 0, GAME.H - 26, 100, 26, null, 'pause');
     }
 
     // Daily Challenge banner shown across the story intro so the player knows
@@ -1835,9 +1946,9 @@ export class Game {
             if (take < full.length) break;
         }
         if (shown >= totalChars && this.storyTimer % 60 < 40) {
-            drawText(this.ctx, 'X TO CONTINUE', GAME.W - 4, GAME.H - 8, '#a08090', 1, 'right');
+            drawText(this.ctx, goPrompt('TO CONTINUE'), GAME.W - 4, GAME.H - 8, '#a08090', 1, 'right');
         }
-        drawText(this.ctx, 'P TO SKIP', 4, GAME.H - 8, '#604068', 1, 'left');
+        this._drawSkipStory();
     }
 
     // ============== stage intro ==============
@@ -1848,7 +1959,11 @@ export class Game {
         // small UI clicks so they don't fight the gameplay-track swap below.
         if (this.storyTimer === 12) audio.sfx('select');
         if (this.storyTimer === 24) audio.sfx('menu');
-        if (this.storyTimer > 90 || input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
+        // A press while the art is still coming counts: go as soon as it lands.
+        if (this.storyTimer > 90 || input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) this._introGo = true;
+        this._artWaitT++;
+        if (this._introGo && this.transition === 0 && this._stageArtReady()) {
+            this._fetchAhead();
             audio.sfx('select');
             audio.playTrack(STAGES[this.currentStage].music);
             // R386: route by ENGINE MODE, not the one-shot pending flags.
@@ -2058,9 +2173,19 @@ export class Game {
             drawText(ctx, stg.tagline, GAME.W / 2, 122, '#c0a0d0', 1, 'center');
             ctx.globalAlpha = 1;
         }
-        // Prompt only after the full reveal finishes
-        if (t > 70 && (t % 60) < 40) {
-            drawTextOutlined(ctx, 'X TO START', GAME.W / 2, GAME.H - 22, '#fff', '#a82020', 1, 'center');
+        if (!this._stageArtReady()) {
+            // Only on a first visit or a slow line. Say what is happening.
+            if (t > 30) {
+                const done = sprites.progress(this._stageArt);
+                drawText(ctx, 'LOADING ' + Math.floor(done * 100) + '%', GAME.W / 2, GAME.H - 24, '#c0a0d0', 1, 'center');
+                ctx.fillStyle = '#3a2a4a';
+                ctx.fillRect(GAME.W / 2 - 40, GAME.H - 13, 80, 2);
+                ctx.fillStyle = '#ff5050';
+                ctx.fillRect(GAME.W / 2 - 40, GAME.H - 13, Math.round(80 * done), 2);
+            }
+        } else if (t > 70 && (t % 60) < 40) {
+            // Prompt only after the full reveal finishes
+            drawTextOutlined(ctx, goPrompt('TO START'), GAME.W / 2, GAME.H - 22, '#fff', '#a82020', 1, 'center');
         }
     }
 
@@ -2073,7 +2198,7 @@ export class Game {
     }
     _tickUnlockToasts() {
         if (!this._unlockToasts) return;
-        for (const t of this._unlockToasts) t.age++;
+        if (this._unlockToasts[0]) this._unlockToasts[0].age++;   // the rest wait their turn
         this._unlockToasts = this._unlockToasts.filter(t => t.age < t.life);
     }
     _drawUnlockToasts() {
@@ -2096,7 +2221,7 @@ export class Game {
         ctx.fillRect(x, y + panelH - 1, panelW, 1);
         ctx.fillRect(x, y, 1, panelH);
         ctx.fillRect(x + panelW - 1, y, 1, panelH);
-        drawText(ctx, '★ ' + t.title, x + 6, y + 4, '#ffe070', 1, 'left');
+        drawText(ctx, t.title, x + 6, y + 4, '#ffe070', 1, 'left');
         drawText(ctx, t.subtitle,    x + 6, y + 16, '#c0a0d0', 1, 'left');
         ctx.globalAlpha = 1;
     }
@@ -2117,6 +2242,22 @@ export class Game {
             this._flashColor = color;
             this._flashAlphaPeak = Math.max(this._flashAlphaPeak, alpha);
         }
+    }
+
+    // R421/R422: screen-flash overlay — colored full-screen wash that
+    // fades from peak alpha → 0 across its lifetime. The first-person stages
+    // trigger it too, so it is also drawn over them.
+    _drawScreenFlash() {
+        if (!(this._flashFrames > 0)) return;
+        const ctx = this.ctx;
+        const t = this._flashFrames / Math.max(1, this._flashTotal);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, this._flashAlphaPeak * t));
+        ctx.fillStyle = this._flashColor;
+        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        ctx.restore();
+        this._flashFrames--;
+        if (this._flashFrames === 0) { this._flashTotal = 0; this._flashAlphaPeak = 0; }
     }
 
     // ============== play ==============
@@ -2140,10 +2281,6 @@ export class Game {
         // R568 co-op slice 1: tag-swap check. Fires when tag-cooldown
         // is 0 and player presses T (or gamepad-2 START).
         this._tryTagSwap();
-        // R568m: tick the pending BANANA BARRAGE attack (scheduled by
-        // _scheduleBananaBarrage when Bonzi tags in). Fires inside the
-        // swap animation window so the bullets visibly leave his hands.
-        this._tickBananaBarrage();
         // R568f (slice 6): SYNCED HEARTBEAT tracker — latch when both players
         // are at 1 HP simultaneously, clear-survive flag if both still alive
         // 90 frames later.
@@ -2151,6 +2288,11 @@ export class Game {
         if (this.trainingMode) this._tickPlayTrainingUpkeep();
         const slowMoSkipEnemies = this._tickPlayAdvanceSlowMo();
         const snap = this._tickPlayCaptureSnapshot();
+        // R568m: tick the pending BANANA BARRAGE attack (scheduled by
+        // _scheduleBananaBarrage when Bonzi tags in). Fires inside the
+        // swap animation window so the bullets visibly leave his hands.
+        // After the snapshot, so the kills of its stomp reach the stage card.
+        this._tickBananaBarrage();
         this._tickPlayUpdateWorld(slowMoSkipEnemies);
         this._tickPlayWatchdog();
         this._tickPlayHandleHeartbeat();
@@ -2175,6 +2317,9 @@ export class Game {
         if (this.scene !== SCENE.PLAY) return;
         this._tickPlayCaptureCheckpoint();
         this._tickPlayHandleStageClear();
+        // Leaving a stage can end the run and drop the player object. Nothing
+        // below may run on a stage that is already over.
+        if (this.scene !== SCENE.PLAY) return;
         this._tickPlayHandleDeath();
         const sighting = this.bonziSightings.update(this._bonziSightingContext());
         if (sighting?.type === 'appeared') {
@@ -2335,6 +2480,9 @@ export class Game {
         if (!input.isPressed('tag')) return;
         // Block during an in-flight swap animation
         if (this._swapAnimT > 0) return;
+        // Tagging in a body cost a life and changed nothing; tagging out while
+        // dying skipped the death. A dying fighter is relieved without asking.
+        if (this.players.some(p => this._isDown(p))) return;
         // R568b: panic-tag override — if active char is ≤ 1 HP, allow the
         // swap even with cooldown active. Penalty: cooldown becomes 8s.
         const isPanic = active && active.hp <= 1 && this.tagCooldownT > 0;
@@ -2348,6 +2496,31 @@ export class Game {
             return;
         }
         this._beginTagSwap(isPanic);
+    }
+
+    // Dead until the next stage. A fall kills without touching hp, so hp alone
+    // took a body at the bottom of a pit for a partner ready to step in.
+    _isDown(p) {
+        return !!p && (p.hp <= 0 || p.state === 'die');
+    }
+
+    // The run has one score, carried by whoever is this.player. Move over what
+    // the other fighter has earned, so neither a tag nor a duo partner loses it.
+    _poolTotals(from, to) {
+        for (const key of ['score', 'bossKills', 'tagsFound', 'pounceKills', 'shotsFired']) {
+            to[key] = (to[key] || 0) + (from[key] || 0);
+            from[key] = 0;
+        }
+        to.maxCombo = Math.max(to.maxCombo, from.maxCombo);
+        // The co-op trophies count each fighter's kills from a baseline. Shift
+        // both baselines by the same amount and their own tallies stay put.
+        const base = this.coopStageStats?._killBaseline;
+        if (base) {
+            base[this.players.indexOf(from)] -= from.kills;
+            base[this.players.indexOf(to)] += from.kills;
+        }
+        to.kills += from.kills;
+        from.kills = 0;
     }
 
     // R568m: Doom support-call partner-assist. Spawns a brief partner
@@ -2420,22 +2593,32 @@ export class Game {
         incoming.facing = outgoing.facing;
         // The collected key belongs to this stage, including after a tag.
         incoming.hasExitKey = incoming.hasExitKey || outgoing.hasExitKey;
+        this._poolTotals(outgoing, incoming);
         // Reset incoming's velocity so they don't inherit outgoing's
         // momentum from the moment of tag.
         incoming.vx = 0;
         incoming.vy = 0;
         // R568b: incoming gets brief i-frames during the drop-in to
         // prevent insta-death if landing on a bullet or hazard.
-        if (typeof incoming.iframes === 'number') incoming.iframes = 60;
+        incoming.iFrames = Math.max(incoming.iFrames, 60);
         // Atomic active-slot switch — this.player now points at incoming.
         // The visual still shows outgoing during the 'out' phase via
         // _swapOutPlayer; once 'out' completes, _swapOutPlayer clears.
         this.activePlayerIdx = otherIdx;
         this.player = incoming;
+        // What the outgoing fighter set alight is still burning. He has left the
+        // field, so the stage card would miss his kill. Pass the fire on too.
+        for (const e of this.enemies.enemies) if (e._burnBy === outgoing) e._burnBy = incoming;
         // R568b: panic tag costs 8s cooldown vs normal 5s
         this.tagCooldownT = isPanic ? 480 : this.TAG_COOLDOWN_FRAMES;
         // R568f (slice 6): record the tag for co-op stats.
         if (this.coopStageStats) {
+            // PERFECT HANDOFF: tags in a row where the fighter leaving had
+            // landed a hit. An empty shift or a death starts the count again.
+            const css = this.coopStageStats;
+            css.handoffChainCurrent = css.landedHit && !this._isDown(outgoing) ? css.handoffChainCurrent + 1 : 0;
+            css.handoffChainBest = Math.max(css.handoffChainBest, css.handoffChainCurrent);
+            css.landedHit = false;
             this.coopStageStats.tagSwapsThisStage++;
             if (this.bossSpawned && this.boss && this.boss.alive) {
                 this.coopStageStats.tagSwapsThisBossFight++;
@@ -2547,7 +2730,7 @@ export class Game {
                 if (!e.alive) continue;
                 const ecx = e.x + e.w / 2, ecy = e.y + e.h / 2;
                 if (Math.hypot(ecx - cx, ecy - cy) > R) continue;
-                e.hurt(2.0, ecx < cx ? -1 : 1, { knockBack: 1.6 });
+                if (e.hurt(2.0, ecx < cx ? -1 : 1, { knockBack: 1.6 })) p._creditKill(e);
             }
         }
         particles.shockRing?.(cx, cy, 10, 14, '#ffd83a');
@@ -2726,16 +2909,23 @@ export class Game {
     }
 
     _maybeForceTagOnDeath() {
-        if (!this.coopMode) return false;
+        // On a ONE LIFE day the partner is not a second one.
+        if (!this.coopMode || this._oneLife()) return false;
         const otherIdx = 1 - this.activePlayerIdx;
-        const partner = this.players[otherIdx];
-        if (!partner || partner.hp <= 0) return false;
+        const partner = this.players[otherIdx], body = this.player;
+        if (!partner || this._isDown(partner)) return false;
         // Force the swap: drain a shared life, swap slots, fire the swap
         // animation but with extended i-frames + a panic flash overlay.
         this.sharedLives = Math.max(0, this.sharedLives - 1);
-        // R568f: forced-tag-on-death is a partner death; count it for CARRY ON.
-        if (this.coopStageStats) this.coopStageStats.partnerDeathsThisStage++;
         this._beginTagSwap(true);
+        // A fall ends at the bottom of the pit. Bring the partner in where a
+        // respawn would (see _respawn), not down there to die as well.
+        if (body.y + body.h >= this.level.height) {
+            const start = this._checkpoint || this.level.data.playerStart;
+            Object.assign(partner, this._findSafeSpawn(start.x, start.y, partner.w, partner.h));
+            if (this._bossLair) this._spaceBossArrival([partner], false);
+            this.camera.snapTo(partner.x + partner.w / 2, partner.y + partner.h / 2);
+        }
         // The incoming partner takes over with their current HP intact.
         return true;
     }
@@ -2885,8 +3075,11 @@ export class Game {
         // thump) replacing the generic UI 'pause' click. "World receding."
         audio.sfx('pauseEnter');
         this.pauseIndex = 0;
+        this._pauseArmed = null;
         this._pauseAnim = 0;
         this._pauseReturnScene = fromScene;
+        // A boss theme may be playing, not the stage's own track.
+        this._pauseTrack = audio.currentTrack;
         this.scene = SCENE.PAUSE;
     }
 
@@ -2927,6 +3120,7 @@ export class Game {
     _tickPlayCaptureSnapshot() {
         return {
             hp: this.player.hp,
+            hp2: this._duoLive() ? this.players[1].hp : 0,
             kills: this.player.kills,
             secondChance: this.player.secondChanceUsed,
         };
@@ -3094,6 +3288,7 @@ export class Game {
             this.camera.shake(p2.requestShake);
             p2.requestShake = 0;
         }
+        if (p2) this._poolTotals(p2, this.player);
     }
 
     // Low-HP heartbeat tick. Plays the heartbeat SFX at the AMBIENT-tuned
@@ -3112,7 +3307,8 @@ export class Game {
 
     // Boss entrance overlay age tick. Mini-boss = 80f, full boss = 120f.
     _tickPlayAdvanceBossEntrance() {
-        if (!this._bossEntrance) return;
+        // Stage 4 blacks out where its mini-boss waits. Hold the card until it lifts.
+        if (!this._bossEntrance || this._pipelineCineT != null) return;
         this._bossEntrance.age++;
         const dur = this._bossEntrance.isMini ? 80 : 120;
         if (this._bossEntrance.age >= dur) this._bossEntrance = null;
@@ -3120,8 +3316,14 @@ export class Game {
 
     // Diff vs. pre-update snapshot — damage taken, new kills, second-chance.
     _tickPlayTrackTelemetry(snap) {
-        if (this.player.hp < snap.hp) this.stageStats.damageTaken += (snap.hp - this.player.hp);
+        this.stageStats.damageTaken += Math.max(0, snap.hp - this.player.hp);
+        if (this._duoLive()) this.stageStats.damageTaken += Math.max(0, snap.hp2 - this.players[1].hp);
         if (this.player.kills > snap.kills) this.stageStats.kills += (this.player.kills - snap.kills);
+        // For PERFECT HANDOFF. Enemies flash when anything hurts them. Skip the
+        // swap itself, when the flash can still be the last fighter's work.
+        if (this.coopMode && !this._swapAnimT && this.enemies.enemies.some(e => e.hitFlash > 0)) {
+            this.coopStageStats.landedHit = true;
+        }
         if (this.player.secondChanceUsed && !snap.secondChance) {
             this.runStats.bulletTimeUses++;
             this.triggerSlowMo(AMBIENT.SLOWMO_SECOND_CHANCE_F);
@@ -3162,7 +3364,7 @@ export class Game {
         }
         const miniTrigger = this.level.data.miniBossTrigger;
         if (!this.miniBossSpawned && miniTrigger != null && px > miniTrigger) {
-            this._spawnMiniBoss();
+            this._spawnMiniBoss(px);
         }
         if (!this.bossSpawned && px > bossTrigger.x) {
             this._spawnBoss();
@@ -3173,6 +3375,12 @@ export class Game {
             return true;
         }
         return false;
+    }
+
+    // Scenes where the player is fighting, as opposed to reading or choosing.
+    _isActionScene() {
+        return this.scene === SCENE.PLAY || this.scene === SCENE.FPS_PLAY || this.scene === SCENE.BEAT_PLAY
+            || this.scene === SCENE.DOOM_PLAY || this.scene === SCENE.TURRET_PLAY || this.scene === PRACTICE_SCENES.PLAY;
     }
 
     _hasRequiredExitKey() {
@@ -3235,7 +3443,12 @@ export class Game {
             : [this.player];
         let exitPl = null;
         for (const pl of exitCandidates) {
-            if (this.level.isExit(pl.x + pl.w / 2, pl.y + pl.h)) { exitPl = pl; break; }
+            // Doors stand on the floor, so look at the shins as well as the
+            // ground underfoot. Training's door was only reachable mid-jump. Not
+            // while a boss is up, or waiting in the doorway grunts at the player.
+            const cx = pl.x + pl.w / 2, feet = pl.y + pl.h;
+            const open = this.trainingMode || !STAGES[this.currentStage]?.boss || this._bossKillBeatFired;
+            if (this.level.isExit(cx, feet) || (open && this.level.isExit(cx, feet - 1))) { exitPl = pl; break; }
         }
         if (exitPl) {
             // Training ground exits straight back to TITLE — no stage-clear
@@ -3243,6 +3456,7 @@ export class Game {
             // state and currentStage cleanly.
             if (this.trainingMode) {
                 audio.sfx('select');
+                achievements.creditClear(this.currentStage);   // WARM-UP
                 this._restartRun();
                 return;
             }
@@ -3300,6 +3514,8 @@ export class Game {
         if (!this.player.isDead()) return;
         this.totalDeaths++;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
+        // CARRY ON counts every death in the stage, as in duo.
+        if (this.coopMode && this.coopStageStats) this.coopStageStats.partnerDeathsThisStage++;
         // R568b: death-cancel — in coopMode, if the partner is alive,
         // force a tag-in instead of respawning the dead character. The
         // shared lives pool drains by 1; the partner takes over with
@@ -3307,8 +3523,12 @@ export class Game {
         if (this.coopMode && this._maybeForceTagOnDeath()) {
             return;   // partner has the controls now; no respawn needed
         }
-        this.player.lives--;
-        if (this.player.lives < 0) {
+        // Tag partners live off the shared pool, the LIVES on the HUD. The
+        // fighter's own count used to end the run with lives still showing.
+        const spare = this.coopMode ? this.sharedLives : this.player.lives;
+        if (this.coopMode) this.sharedLives = Math.max(0, spare - 1);
+        else this.player.lives--;
+        if (spare <= 0) {
             this.gameOverIndex = 0;
             this.storyTimer = 0;
             // Run ended — this stage won't clear, so drop the in-flight ghost
@@ -3616,18 +3836,7 @@ export class Game {
             }
             ctx.drawImage(this._blackoutCnv, 0, 0);
         }
-        // R421/R422: screen-flash overlay — colored full-screen wash that
-        // fades from peak alpha → 0 across its lifetime.
-        if (this._flashFrames > 0) {
-            const t = this._flashFrames / Math.max(1, this._flashTotal);
-            ctx.save();
-            ctx.globalAlpha = Math.max(0, Math.min(1, this._flashAlphaPeak * t));
-            ctx.fillStyle = this._flashColor;
-            ctx.fillRect(0, 0, GAME.W, GAME.H);
-            ctx.restore();
-            this._flashFrames--;
-            if (this._flashFrames === 0) { this._flashTotal = 0; this._flashAlphaPeak = 0; }
-        }
+        this._drawScreenFlash();
         // Soft corner vignette — subtly darkens the screen edges so the eye
         // gravitates to the gameplay center. r102: peak edge alpha dropped
         // from 0.22 (0.55 × 0.4) to ~0.15 (0.42 × 0.35) after the r100/r101
@@ -3698,11 +3907,12 @@ export class Game {
         if (!subMenuOpen) {
             if (this.scene === SCENE.PLAY) {
                 if (!this._hasRequiredExitKey()) {
-                    drawExitKeyMarker(ctx, exitKeyMarker(this.pickups.pickups, this.camera));
+                    drawObjectiveMarker(ctx, exitKeyMarker(this.pickups.pickups, this.camera));
                 }
+                drawObjectiveMarker(ctx, bossMarker(this.boss, this.camera));
                 const duoHud = this._duoLive();
-                const cornerEnd = this.endlessMode ? (duoHud ? 82 : 58)
-                    : (duoHud || this.bossRushMode || this.timeTrialMode ? 48 : 30);
+                const cornerEnd = this.endlessMode ? (this.coopMode ? 82 : 58)
+                    : this.coopMode ? 54 : this.bossRushMode || this.timeTrialMode ? 48 : 30;
                 const dangerPortrait = this.player.hp <= 2 || (this.player.rageFrames || 0) > 0;
                 drawIncomingThreats(ctx, incomingThreats(this.enemies.bullets,
                     duoHud ? this.players : [this.player], this.camera, this.level,
@@ -3710,6 +3920,7 @@ export class Game {
             }
             drawHUD(ctx, {
                 player: this.player,
+                lives: this.coopMode ? this.sharedLives : this.player.lives,
                 score: this.player.score,
                 time: this.totalTime,
                 boss: showBoss ? (this.boss || this.enemies.activeMiniBoss()) : null,
@@ -3731,9 +3942,9 @@ export class Game {
                         : (achievements.stats?.bestEndlessWave || 0),
                     mutator: this._endless?.mutator || null,
                 } : null,
-                // R701: the duo corner HUD owns the top-right y=24..44 band,
-                // so the endless wave column shifts below it when duo is live.
-                duoHud: this._duoLive(),
+                // R701: the co-op corner HUD (TAG and DUO) owns the top-right
+                // y=24..44 band, so whatever else is drawn there shifts below it.
+                coopHud: this.coopMode,
             });
             // Ghost pace delta — a tiny "+1.2s / −0.8s vs your best" readout so
             // the ghost is useful even when it's off-screen. Only while the
@@ -3785,7 +3996,10 @@ export class Game {
                 const inDanger = active && active.hp <= 2 && active.hp > 0;
                 const blink = inDanger ? ((this._swapPanicFlash >> 2) & 1) : 0;
                 let label, color;
-                if (ready) {
+                if (this._isDown(this.players[1 - this.activePlayerIdx])) {
+                    label = 'PARTNER DOWN';
+                    color = '#ff6080';
+                } else if (ready) {
                     label = inDanger ? 'TAG NOW!' : 'TAG READY';
                     color = inDanger ? (blink ? '#ff4040' : '#ff8080') : '#80ff80';
                 } else {
@@ -3810,7 +4024,7 @@ export class Game {
                          x, y + 20, '#fff', 1, 'right');
             }
         }
-        if (this._bossEntrance) this._drawBossEntrance();
+        if (this._bossEntrance?.age) this._drawBossEntrance();
         // R330: boss-lair name tag (banner at top of screen during lair entry)
         if (this._bossLair) this._bossLair.drawNameTag(ctx);
         // Training-ground zone banners — floating instructional text per zone.
@@ -4031,7 +4245,11 @@ export class Game {
         // of a red blank.
         const portraitBoss = (bossKey === 'GAUNTLET' || bossKey === 'GAUNTLET_FULL')
             ? 'COPIER_3000' : bossKey;
-        const portraitKey = 'boss_' + portraitBoss;
+        const portraitKey = {
+            SPINDLER_UZIS: 'doom_boss_spindler_uzis',
+            SPINDLER_WHEELCHAIR: 'doom_boss_spindler_wheelchair',
+            BONZI: 'boss_bonzi_idle',
+        }[portraitBoss] || 'boss_' + portraitBoss;
         const targetX = GAME.W - 90;
         const startX = GAME.W + 20;
         const slideStart = 20, slideEnd = 50;
@@ -4049,9 +4267,14 @@ export class Game {
             // Subtle pulse — sin breathing scale ±2px after portrait lands
             let pulse = 0;
             if (t >= slideEnd) pulse = Math.sin((t - slideEnd) * 0.10) * 1.5;
-            ctx.drawImage(img, portraitX - pulse, portraitY - pulse, 88 + pulse * 2, 88 + pulse * 2);
-        } else {
-            // Fallback — red silhouette block so testing without art still works
+            // Fit inside the 88px slot standing on its floor. Forcing every boss
+            // square made tall ones like Spindler and Gates look like dwarfs.
+            const fit = (88 + pulse * 2) / Math.max(img.width, img.height);
+            const pw = img.width * fit, ph = img.height * fit;
+            ctx.drawImage(img, portraitX + (88 - pw) / 2, portraitY + 88 + pulse - ph, pw, ph);
+        } else if (!sprites.has(bgKey)) {
+            // Fallback — red silhouette block so testing without art still works.
+            // Bosses with a full painted plate and no portrait need nothing here.
             ctx.fillStyle = '#601020';
             ctx.fillRect(portraitX, portraitY, 88, 88);
         }
@@ -4066,7 +4289,11 @@ export class Game {
             drawTextOutlined(ctx, BOSS_DISPLAY_NAME[stg.boss] || stg.boss,
                              textX, textY, '#ff5050', '#1a0000', 2, 'left');
             if (stg.tagline) {
-                drawText(ctx, stg.tagline, textX, textY + 20, '#ffe070', 1, 'left');
+                // Long taglines wrap once; there is room above the bark.
+                const perLine = Math.floor((GAME.W - textX * 2) / 6);
+                const cut = stg.tagline.length > perLine ? stg.tagline.lastIndexOf(' ', perLine) : -1;
+                drawText(ctx, cut > 0 ? stg.tagline.slice(0, cut) : stg.tagline, textX, textY + 19, '#ffe070', 1, 'left');
+                if (cut > 0) drawText(ctx, stg.tagline.slice(cut + 1), textX, textY + 27, '#ffe070', 1, 'left');
             }
             ctx.globalAlpha = 1;
         }
@@ -4315,10 +4542,11 @@ export class Game {
         // outside the play action — tucked next to the HUD strip so the
         // gameplay area stays unobstructed. Player can still read the tip
         // by glancing up without losing sight of Clippy.
-        const lines = active.lines;
+        // {jump}, {special}... become the key, button or touch label in use.
+        const lines = active.lines.map(l => l.replace(/\{(\w+)\}/g, (_, action) => promptKey(action)));
         const lineH = 8;
-        const panelW = 132;
         const padX = 4, padY = 3;
+        const panelW = Math.max(132, ...lines.map(l => textWidth(l) + padX * 2 + 1));
         const panelH = padY * 2 + lines.length * lineH;
         // Sit below the HP bar / TRAINING badge (which end around y=28),
         // left-aligned with the HUD column.
@@ -4343,8 +4571,21 @@ export class Game {
         ctx.restore();
     }
 
+    // Today's daily says ONE LIFE. NO CONTINUES.
+    _oneLife() {
+        return !!(this.dailyMode && this.dailyChallenge?.mods?.oneLife);
+    }
+
+    // RESTART STAGE would hand back the day's one life, and on an engine stage
+    // that is already won it would pay the same stage out twice.
+    _pauseOptions() {
+        return this._oneLife() || this._stageCredited
+            ? PAUSE_OPTIONS.filter(o => o !== 'RESTART STAGE') : PAUSE_OPTIONS;
+    }
+
     _drawPauseOverlay() {
         const ctx = this.ctx;
+        const rows = this._pauseOptions();
         // Fade-in animation — first 14 frames after entering pause ramp the
         // overlay alpha + panel scale from 0 to full. Subtle but reads as
         // "menu opened" rather than "menu teleported in".
@@ -4452,7 +4693,7 @@ export class Game {
         // always clear the footer at panelY+panelH-8 (=198), in every mode:
         // normal (startY 58), Doom (startY 78), 2-line relics (startY 66).
         const pauseRowH = (this._doomMode || relicLines.length >= 2) ? 11 : 14;
-        for (let i = 0; i < PAUSE_OPTIONS.length; i++) {
+        for (let i = 0; i < rows.length; i++) {
             const y = startY + i * pauseRowH;
             this._menuTarget(SCENE.PAUSE, panelX + 12, y - 2, panelW - 24, pauseRowH,
                 () => { this.pauseIndex = i; });
@@ -4464,7 +4705,8 @@ export class Game {
                 drawText(ctx, '>', panelX + 18, y, '#ffe070', 1, 'left');
                 drawText(ctx, '<', panelX + panelW - 24, y, '#ffe070', 1, 'left');
             }
-            drawText(ctx, PAUSE_OPTIONS[i], GAME.W / 2, y, isSel ? '#fff' : '#c0a0d0', 1, 'center');
+            const asking = isSel && this._pauseArmed === rows[i];
+            drawText(ctx, asking ? PAUSE_CONFIRM[rows[i]] : rows[i], GAME.W / 2, y, asking ? '#ffe070' : isSel ? '#fff' : '#c0a0d0', 1, 'center');
         }
 
         // R208: controls reference — Milos playtest #6 asked for a way to
@@ -4476,7 +4718,7 @@ export class Game {
         //  - dropped the 'CONTROLS' header line (rows are self-labeled)
         //  - reduced spacing above first row from 16 → 8
         //  - layout: row 0 → row 1 → footer with 8px gaps
-        const ctrlY = startY + PAUSE_OPTIONS.length * pauseRowH + 4;
+        const ctrlY = startY + rows.length * pauseRowH + 4;
         const reminders = [
             promptKey('jump') + ' JUMP / ' + promptKey('shoot') + ' FIRE',
             promptKey('grenade') + ' GRENADE / ' + promptKey('shield') + ' SHIELD',
@@ -4499,11 +4741,14 @@ export class Game {
             this.scene = this._pauseReturnScene || SCENE.PLAY;
             return;
         }
-        if (input.isPressed('up'))   { this.pauseIndex = (this.pauseIndex + PAUSE_OPTIONS.length - 1) % PAUSE_OPTIONS.length; audio.sfx('select'); }
-        if (input.isPressed('down')) { this.pauseIndex = (this.pauseIndex + 1) % PAUSE_OPTIONS.length; audio.sfx('select'); }
+        const rows = this._pauseOptions();
+        if (input.isPressed('up'))   { this.pauseIndex = (this.pauseIndex + rows.length - 1) % rows.length; this._pauseArmed = null; audio.sfx('select'); }
+        if (input.isPressed('down')) { this.pauseIndex = (this.pauseIndex + 1) % rows.length; this._pauseArmed = null; audio.sfx('select'); }
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
+            const sel = rows[this.pauseIndex];
+            if (PAUSE_CONFIRM[sel] && this._pauseArmed !== sel) { this._pauseArmed = sel; audio.sfx('select'); return; }
+            this._pauseArmed = null;
             audio.sfx('menu');
-            const sel = PAUSE_OPTIONS[this.pauseIndex];
             if (sel === 'RESUME') {
                 // R566p: pauseExit whoosh on resume too — matches the
                 // tactile beat of unpausing via the menu.
@@ -4515,15 +4760,21 @@ export class Game {
                 // playTrack call is idempotent (returns early if already
                 // on this track + playing), so it's safe to always call.
                 const stg = STAGES[this.currentStage];
-                if (stg) audio.playTrack(stg.music);
+                if (this._pauseTrack || stg) audio.playTrack(this._pauseTrack || stg.music);
             }
             // Restart the current stage from scratch (fresh player/level via the
             // canonical _startStage path, which routes through STAGE_INTRO/READY).
             // Run-level state (relics, run timer) is intentionally left intact —
             // this restarts the STAGE, not the whole run (that's QUIT TO TITLE).
+            // What the abandoned attempt earned goes back, or stage 1 could be
+            // replayed forever for the boards that sort by score. Its difficulty
+            // goes with it: starting on EASY by mistake must not cost the run.
             else if (sel === 'RESTART STAGE') {
                 audio.sfx('pauseExit');
                 audio.stopTrack();
+                if (this.player) Object.assign(this.player, this._stageStart);
+                this._runDifficulty = this._stageStartDifficulty;
+                this._lifePrev = null;   // lifetime stats: that kill count just dropped
                 this._startStage(this.currentStage);
             }
             // R211: arm sub-menus to return to PAUSE since we entered
@@ -4535,7 +4786,8 @@ export class Game {
                 this.scene = SCENE.SOUNDTRACK;
                 this.soundtrackIndex = 0;
                 // Stash whatever was playing so we can restore on close
-                this._soundtrackResumeTrack = this.currentStage ? STAGES[this.currentStage]?.music : 'title';
+                this._soundtrackResumeTrack = this._pauseTrack
+                    || (this.currentStage ? STAGES[this.currentStage]?.music : 'title');
             }
             else if (sel === 'SCENE GALLERY') {
                 this._menuReturnScene = SCENE.PAUSE;
@@ -4555,7 +4807,10 @@ export class Game {
         if (input.isPressed('pause')) { this.scene = this._menuReturnScene || SCENE.PAUSE; audio.sfx('pause'); return; }
         if (input.isPressed('up'))   { this.optionsIndex = (this.optionsIndex + OPTIONS_ITEMS.length - 1) % OPTIONS_ITEMS.length; audio.sfx('select'); }
         if (input.isPressed('down')) { this.optionsIndex = (this.optionsIndex + 1) % OPTIONS_ITEMS.length; audio.sfx('select'); }
-        const dir = (input.isPressed('left') ? -1 : 0) + (input.isPressed('right') ? 1 : 0);
+        // Confirm flips a switch or steps the difficulty; sliders need a direction.
+        const flips = !['masterVol', 'musicVol', 'sfxVol', 'shakeScale', 'CONTROLS', 'BACK'].includes(OPTIONS_KEYS[this.optionsIndex]);
+        const confirm = flips && ['shoot', 'jump', 'start'].some(a => input.isPressed(a));
+        const dir = (input.isPressed('left') ? -1 : 0) + (input.isPressed('right') || confirm ? 1 : 0);
         if (dir !== 0) {
             const k = OPTIONS_KEYS[this.optionsIndex];
             if (k === 'masterVol' || k === 'musicVol' || k === 'sfxVol') {
@@ -4790,7 +5045,7 @@ export class Game {
                 drawText(ctx, '...', panelX + panelW - 26, y, sel ? '#ffe070' : '#80a0c0', 1, 'right');
             }
         }
-        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 10, '#604068', 1, 'center');
+        drawText(ctx, menuPrompt({ compact: true, scene: 'options' }), GAME.W / 2, panelY + panelH - 10, '#604068', 1, 'center');
     }
 
     // ============== Achievements panel ==============
@@ -4945,8 +5200,9 @@ export class Game {
         // there. Pre-R702 frames exist only in the total (see achievements).
         const mode = this._duoLive() ? 'duo' : (this.coopMode ? 'tag' : 'solo');
         life.modeFrames[mode]++;
-        const p = this.player || this._doomEngine?.player || this._beatEmUp?.player
-            || this._fpsArena?.player || this._turretArena?.player;
+        // The engine's player first: this.player is still there from the last
+        // platformer stage, so preferring it dropped every engine kill.
+        const p = this._gameOverPlayer();
         if (!p) {
             this._lifePrev = null;
         } else if (!this._lifePrev || this._lifePrev.obj !== p) {
@@ -5323,11 +5579,13 @@ export class Game {
             audio.sfx('pause');
             return;
         }
-        // R266: TAB / Q cycles between SCENES → ENEMIES → BOSSES tabs.
-        if (input.isPressed('cycle')) {
+        // R266: cycles between SCENES → ENEMIES → BOSSES tabs. A tap on a
+        // tab's name goes straight to it (see _drawGallery).
+        if (sectionPressed()) {
             const tabs = ['scenes', 'enemies', 'bosses'];
             const cur = tabs.indexOf(this.galleryTab || 'scenes');
-            this.galleryTab = tabs[(cur + 1) % tabs.length];
+            this.galleryTab = this._galleryTap || tabs[(cur + 1) % tabs.length];
+            this._galleryTap = null;
             this.galleryIndex = 0;
             audio.sfx('select');
             return;
@@ -5339,7 +5597,7 @@ export class Game {
         if (input.isPressed('down'))  { this.galleryIndex = (this.galleryIndex + COLS) % n; audio.sfx('select'); }
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             const e = entries[this.galleryIndex];
-            if (e && e.unlock && sprites.has(e.key)) {
+            if (e && e.unlock) {
                 this._galleryViewing = true;
                 audio.sfx('menu');
             }
@@ -5375,8 +5633,10 @@ export class Game {
                 drawText(ctx, e.callbackNote, GAME.W / 2, 20, '#e0a0ff', 1, 'center');
             }
             if (this.bootTimer % 60 < 40) {
-                drawText(ctx, 'ANY KEY TO RETURN', GAME.W / 2, GAME.H - 10, '#fff', 1, 'center');
+                drawText(ctx, input.activeDevice === 'touch' ? 'TAP TO RETURN' : 'ANY KEY TO RETURN',
+                    GAME.W / 2, GAME.H - 10, '#fff', 1, 'center');
             }
+            this._menuTarget(SCENE.GALLERY, 0, 0, GAME.W, GAME.H, null);
             return;
         }
         // Grid view
@@ -5401,6 +5661,8 @@ export class Game {
         for (let i = 0; i < tabs.length; i++) {
             const tx = tabStartX + i * tabSpacing;
             const isActive = tabKeys[i] === tab;
+            this._menuTarget(SCENE.GALLERY, tx - tabSpacing / 2, 4, tabSpacing, 25, null,
+                () => { this._galleryTap = tabKeys[i]; return 'cycle'; });
             drawText(ctx, tabs[i], tx, tabY, isActive ? '#ffe070' : '#604068', 1, 'center');
             if (isActive) {
                 ctx.fillStyle = '#ffe070';
@@ -5417,17 +5679,27 @@ export class Game {
         // ~16px; tested empirically against "BOARDROOM" → "BOARD"/"ROOM".
         const COLS = 5;
         const cellW = 44, thumbH = 20, labelH = 16, cellH = thumbH + labelH;
-        const gapX = 5, gapY = 2;
+        const gapX = 5, gapY = 1;
         const gridW = COLS * cellW + (COLS - 1) * gapX;
         const startX = Math.round((GAME.W - gridW) / 2);
         const startY = 30;
+        // Five rows clear the footer; the sixth, with the ending in it, used to
+        // be drawn below the screen. Scroll only when the cursor leaves the five
+        // in view: a grid that moved under the mouse would open another picture.
+        const VIS_ROWS = 5;
+        const row = Math.floor((this.galleryIndex || 0) / COLS);
+        const lastScroll = Math.max(0, Math.ceil(entries.length / COLS) - VIS_ROWS);
+        const scroll = Math.max(row - VIS_ROWS + 1, Math.min(this._galleryScroll || 0, row, lastScroll));
+        this._galleryScroll = scroll;
         for (let i = 0; i < entries.length; i++) {
             const e = entries[i];
-            const r = Math.floor(i / COLS);
+            const r = Math.floor(i / COLS) - scroll;
+            if (r < 0 || r >= VIS_ROWS) continue;
             const c = i % COLS;
             const x = startX + c * (cellW + gapX);
             const y = startY + r * (cellH + gapY);
             const selected = i === this.galleryIndex;
+            this._menuTarget(SCENE.GALLERY, x, y, cellW, cellH, () => { this.galleryIndex = i; });
             // Thumbnail or locked silhouette
             if (e.unlock && sprites.has(e.key)) {
                 const img = sprites.images.get(e.key);
@@ -5437,7 +5709,7 @@ export class Game {
             } else {
                 ctx.fillStyle = '#1a0a18';
                 ctx.fillRect(x, y, cellW, thumbH);
-                drawText(ctx, '?', x + cellW / 2, y + thumbH / 2 - 3, '#604068', 1, 'center');
+                drawText(ctx, e.unlock ? '...' : '?', x + cellW / 2, y + thumbH / 2 - 3, '#604068', 1, 'center');
             }
             // Selection frame
             if (selected) {
@@ -5464,7 +5736,10 @@ export class Game {
             }
             ctx.restore();
         }
-        drawText(ctx, 'ARROWS MOVE  X VIEW  TAB SECTION  P CLOSE', GAME.W / 2, GAME.H - 8, '#604068', 1, 'center');
+        if (scroll > 0) drawText(ctx, '^', GAME.W - 4, startY, '#806080', 1, 'center');
+        if (scroll < lastScroll) drawText(ctx, 'V', GAME.W - 4, startY + VIS_ROWS * (cellH + gapY) - 10, '#806080', 1, 'center');
+        drawText(ctx, input.activeDevice === 'touch' ? 'TAP A PICTURE OR A SECTION' : sectionFooter('MOVE', 'VIEW', 'SECTION'),
+            GAME.W / 2, GAME.H - 8, '#604068', 1, 'center');
     }
 
     // ---- Leaderboard scene ---------------------------------------------
@@ -5504,16 +5779,18 @@ export class Game {
     }
 
     _tickLeaderboard() {
-        const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ';
         // Close → back to the menu we came from (MAIN_MENU).
         if (input.isPressed('pause')) {
             audio.sfx('select');
             this.scene = this._menuReturnScene || SCENE.MAIN_MENU;
             return;
         }
-        // TAB / shield (SHIFT) switches board.
-        if (input.isPressed('aimlock') || input.isPressed('shield')) {
-            this._lbTab = (this._lbTab + 1) % this._lbTabs.length;
+        // Next board, or the one a tap on the title asked for (see
+        // _drawLeaderboard).
+        if (sectionPressed()) {
+            const n = this._lbTabs.length;
+            this._lbTab = (this._lbTab + (this._lbStep || 1) + n) % n;
+            this._lbStep = 0;
             audio.sfx('select');
             this._lbFetch(this._lbTabs[this._lbTab]);
             return;
@@ -5522,17 +5799,129 @@ export class Game {
         if (input.isPressed('left'))  { this._lbNameCursor = (this._lbNameCursor + 2) % 3; audio.sfx('select'); }
         if (input.isPressed('right')) { this._lbNameCursor = (this._lbNameCursor + 1) % 3; audio.sfx('select'); }
         // UP/DOWN cycle the character at the cursor.
-        const cur = this._lbInitials[this._lbNameCursor] || 'A';
-        let idx = ALPHA.indexOf(cur); if (idx < 0) idx = 0;
-        if (input.isPressed('up'))   { idx = (idx + 1) % ALPHA.length; this._lbSetChar(ALPHA[idx]); audio.sfx('select'); }
-        if (input.isPressed('down')) { idx = (idx + ALPHA.length - 1) % ALPHA.length; this._lbSetChar(ALPHA[idx]); audio.sfx('select'); }
+        this._tickInitial();
         // X confirms the name (persists it for the next submission).
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             const name = this._lbInitials.join('').replace(/\s+$/, '') || 'AAA';
-            leaderboard.setName(name);
+            leaderboard.confirmName(name);
             audio.sfx('menu');
             this._pushUnlockToast('NAME SET', name);
         }
+    }
+
+    _tickInitial() {
+        const n = NAME_CHARS.length;
+        const step = (input.isPressed('up') ? 1 : 0) - (input.isPressed('down') ? 1 : 0);
+        if (!step) return;
+        this._lbTyped = null;
+        const at = Math.max(0, NAME_CHARS.indexOf(this._lbInitials[this._lbNameCursor] || 'A'));
+        this._lbSetChar(NAME_CHARS[(at + step + n) % n]);
+        audio.sfx('select');
+    }
+
+    // Post a finished run, then call show(result). The run goes out at once
+    // under the saved name; a player who never chose one is asked afterwards and
+    // the same run is posted again with it (the server keeps one row per run id).
+    // So nothing is lost if they close the page instead of answering.
+    _postRun({ quiet = false, ...run }, show) {
+        leaderboard.submit(run).then((r) => {
+            if (!r.ok && !r.willRetry) return;   // refused, or no board (desktop app)
+            if (r.ok) show(r);
+            else if (!quiet) this._pushUnlockToast('SCORE NOT SENT YET', 'WILL TRY AGAIN LATER');
+            if (r.ok && !r.verified) return;
+            if (!leaderboard.needsName) {
+                if (leaderboard.name !== run.name) leaderboard.submit({ ...run, name: leaderboard.name });
+            } else if (this._namePrompt) this._namePrompt.runs.push(run);
+            else if (RESULT_SCENES.has(this.scene)) {
+                this._lbInitials = ['A', 'A', 'A'];
+                this._lbNameCursor = 0;
+                this._lbTyped = null;
+                this._namePrompt = { runs: [run], age: 0, scene: this.scene };
+            }
+        });
+    }
+
+    // True while the question is up; the screen behind it waits.
+    _tickNamePrompt() {
+        const ask = this._namePrompt;
+        if (ask && (this.scene !== ask.scene || this.transition > 0)) this._namePrompt = null;
+        if (!this._namePrompt) { input.onType = null; return false; }
+        input.onType = (key) => this._typeInitial(key);
+        // Ignore presses left over from the fight.
+        if (++ask.age < 40) return true;
+        // START on a controller also counts as pause; there it means "go".
+        const start = input.isPressed('start');
+        if ((input.isPressed('pause') && !start) || (input.activeDevice === 'gamepad' && input.isPressed('special'))) {
+            leaderboard.confirmName('AAA');
+            this._namePrompt = null;
+            audio.sfx('select');
+            return true;
+        }
+        if (input.isPressed('left'))  { this._lbNameCursor = Math.max(0, this._lbNameCursor - 1); this._lbTyped = null; audio.sfx('select'); }
+        if (input.isPressed('right')) { this._lbNameCursor = Math.min(2, this._lbNameCursor + 1); this._lbTyped = null; audio.sfx('select'); }
+        this._tickInitial();
+        // On a keyboard only Enter goes on: a thumb still on the jump key would sign AAA.
+        if (input.isPressed('shoot') || start || (input.isPressed('jump') && input.activeDevice !== 'keyboard')) {
+            audio.sfx('menu');
+            if (this._lbTyped == null && this._lbNameCursor < 2) { this._lbNameCursor++; return true; }
+            const name = leaderboard.confirmName(this._lbInitials.join('').trim() || 'AAA');
+            this._namePrompt = null;
+            for (const run of ask.runs) if (run.name !== name) leaderboard.submit({ ...run, name });
+            this._pushUnlockToast('NAME SET', name);
+        }
+        return true;
+    }
+
+    // Letters straight from the keyboard. As in any text box they go in at the
+    // cursor and replace what stood after it; Backspace takes the last one away.
+    _typeInitial(key) {
+        if (!(this._namePrompt?.age >= 40)) return;
+        const back = key === 'Backspace';
+        const kept = this._lbTyped ?? this._lbInitials.slice(0, back ? 3 : this._lbNameCursor).join('');
+        this._lbTyped = back ? kept.slice(0, -1) : (kept + key).slice(0, 3);
+        this._lbInitials = [...this._lbTyped.padEnd(3, ' ')];
+        this._lbNameCursor = Math.min(this._lbTyped.length, 2);
+        audio.sfx('select');
+    }
+
+    _drawNamePrompt() {
+        if (!this._namePrompt || this.scene !== this._namePrompt.scene) return;
+        const ctx = this.ctx;
+        const w = 176, h = 98, x = (GAME.W - w) / 2, y = 62;
+        // The results behind have not appeared yet, so say what is being signed.
+        const run = this._namePrompt.runs[0];
+        const result = run.mode === 'endless' ? 'WAVE ' + run.stagesCleared
+            : run.mode === 'timeTrial' ? 'TIME ' + this._lbFmtTime(run.timeFrames)
+            : run.score.toLocaleString() + ' POINTS';
+        this._menuTargets = [];   // the screen behind is not clickable
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        ctx.fillStyle = '#ffe070';
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#1a0a18';
+        ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
+        drawTextOutlined(ctx, 'SIGN YOUR SCORE', GAME.W / 2, y + 8, '#ffe070', '#a82020', 1, 'center');
+        drawText(ctx, result, GAME.W / 2, y + 21, '#fff', 1, 'center');
+        const device = input.activeDevice;
+        drawText(ctx, device === 'keyboard' ? 'TYPE YOUR INITIALS' : 'ENTER YOUR INITIALS', GAME.W / 2, y + 34, '#c0a0d0', 1, 'center');
+        for (let i = 0; i < 3; i++) {
+            const sel = i === this._lbNameCursor;
+            const cx = GAME.W / 2 + (i - 1) * 32;
+            const ch = this._lbInitials[i] === ' ' ? '_' : this._lbInitials[i];
+            drawText(ctx, ch, cx, y + 54, sel ? '#fff' : '#ffd060', 2, 'center');
+            if (sel) { ctx.fillStyle = '#ffe070'; ctx.fillRect(cx - 8, y + 71, 16, 1); }
+            // Tap above a letter for the next one, below it for the one before.
+            const pick = () => { this._lbNameCursor = i; };
+            this._menuTarget(this.scene, cx - 16, y + 42, 32, 18, pick, 'up');
+            this._menuTarget(this.scene, cx - 16, y + 60, 32, 18, pick, 'down');
+        }
+        this._menuTarget(this.scene, x, y + 80, w / 2, 18, () => { this._lbNameCursor = 2; });
+        this._menuTarget(this.scene, x + w / 2, y + 80, w / 2, 18, null, 'pause');
+        const go = device !== 'touch' && this._lbTyped == null && this._lbNameCursor < 2 ? 'NEXT' : 'SAVE';
+        drawText(ctx, device === 'touch' ? go : promptKey('confirm') + ' ' + go, x + w / 4, y + 85, '#a08090', 1, 'center');
+        drawText(ctx, device === 'touch' ? 'SKIP' : promptKey(device === 'gamepad' ? 'special' : 'back') + ' SKIP', x + w * 3 / 4, y + 85, '#a08090', 1, 'center');
+        // Nothing else on this screen reacts, a tap outside included.
+        this._menuTarget(this.scene, 0, 0, GAME.W, GAME.H, null, 'none');
     }
 
     _lbSetChar(ch) {
@@ -5555,7 +5944,11 @@ export class Game {
             : leaderboard.cached(tab.mode);
 
         drawTextOutlined(ctx, 'LEADERBOARD', GAME.W / 2, 14, '#ffe070', '#a82020', 1, 'center');
-        drawText(ctx, tab.title, GAME.W / 2, 26, '#ffd0d0', 1, 'center');
+        // The title is the button for touch and mouse: left half for the board
+        // before, right half for the next.
+        drawText(ctx, '< ' + tab.title + ' >', GAME.W / 2, 26, '#ffd0d0', 1, 'center');
+        this._menuTarget(SCENE.LEADERBOARD, 0, 8, GAME.W, 29, null,
+            x => { this._lbStep = x < GAME.W / 2 ? -1 : 1; return 'cycle'; });
 
         // Name-entry widget.
         const nameY = 40;
@@ -5615,7 +6008,8 @@ export class Game {
                 GAME.W / 2, GAME.H - 18, '#80c080', 1, 'center');
         }
 
-        drawText(ctx, 'ARROWS NAME  X SAVE  TAB BOARD  P CLOSE', GAME.W / 2, GAME.H - 8, '#604068', 1, 'center');
+        drawText(ctx, input.activeDevice === 'touch' ? 'ARROWS NAME  TAP TITLE FOR NEXT BOARD' : sectionFooter('NAME', 'SAVE', 'BOARD'),
+            GAME.W / 2, GAME.H - 8, '#604068', 1, 'center');
     }
 
     _lbFmtTime(frames) {
@@ -5690,6 +6084,9 @@ export class Game {
     // Painted scene + stage name + tagline shown between stage_clear and
     // the next stage_intro. Player advances with X or auto-advances after 240f.
     _tickStageCard() {
+        // Already leaving. A card that times out used to go on counting through
+        // the fade, and its next tick started a stage in place of the ending.
+        if (this.transition > 0) return;
         this.storyTimer++;
         if (this.storyTimer > 240 || (this.storyTimer > 40 && (input.isPressed('shoot') || input.isPressed('jump')))) {
             audio.sfx('select');
@@ -5698,8 +6095,11 @@ export class Game {
             // beat between stage 5 (Board Room) and stage 6 (Office).
             if (this._extraCards && this._extraCards.length > 0) {
                 this._extraCards.shift();
-                this.storyTimer = 0;
-                return;
+                // A finale has no next stage, so no stage card follows its own.
+                if (this._extraCards.length || !this._pendingFinale) {
+                    this.storyTimer = 0;
+                    return;
+                }
             }
             // R374: _pendingFinale routes to a scene (gameComplete /
             // epilogue / title) instead of starting another stage. Used
@@ -6164,13 +6564,14 @@ export class Game {
             }
 
             // Medal row — 3 slots at bottom of tile
-            const med = this.runStats?.medals?.[stage] || { noDamage: false, allKills: false, secret: false };
+            const med = achievements.stats.stageMedals[stage] || { noDamage: false, allKills: false, secret: false };
+            const awards = awardableMedals(stage);
             const slots = [
-                { ok: med.noDamage, c: '#50ff70' },
-                { ok: med.allKills, c: '#ff8050' },
-                { ok: med.secret,   c: '#7af0ff' },
-            ];
-            for (let s = 0; s < 3; s++) {
+                { ok: med.noDamage, c: '#50ff70', on: awards.noDamage },
+                { ok: med.allKills, c: '#ff8050', on: awards.allKills },
+                { ok: med.secret,   c: '#7af0ff', on: awards.secret },
+            ].filter(m => m.on);
+            for (let s = 0; s < slots.length; s++) {
                 const sx = tx + 6 + s * 14;
                 const sy = ty + tileH - 12;
                 ctx.fillStyle = slots[s].ok ? slots[s].c : '#3a2a3a';
@@ -6242,23 +6643,15 @@ export class Game {
         this._drawUnlockToasts();
     }
 
-    _spawnMiniBoss() {
+    // `fromX` is whoever crossed the trigger, which in duo can be player 2.
+    _spawnMiniBoss(fromX = this.player.x) {
         this.miniBossSpawned = true;
         const stg = STAGES[this.currentStage];
-        // R232 + R316: mini-boss anchors at least 100px right of the player
-        // and inside the level. _safeBossAnchorX guarantees the gap so the
-        // mini-boss never spawns on top of or behind the player even if the
-        // player rushed past the trigger.
-        const bx = this._safeBossAnchorX(100);
-        // R651: same floor-aware seat as the main boss — the mini-boss anchors
-        // in the same right-edge arena region, which is the carved pit on THE
-        // CLOUD. Without this it would also float below the visible floor.
-        const by = this._bossFloorY(bx);
         // Pick a thematic mini-boss kind based on stage. Default to the stage's own boss
         // sprite at 35% HP and no phase-2 transition.
         const miniKind = (this.level.data.miniBossKind) || stg.boss;
         // Spawn via enemy manager — re-use Boss class
-        const m = this.enemies.spawnBoss(bx, by, miniKind);
+        const m = this.enemies.spawnBoss(0, 0, miniKind);
         if (m) {
             m.isMini = true;
             m.hp = Math.ceil(m.maxHp * 0.35);
@@ -6270,6 +6663,13 @@ export class Game {
             // as a smaller, lesser threat than the real boss.
             m.w = Math.round(m.w * 0.75);
             m.h = Math.round(m.h * 0.75);
+            const spot = this._miniBossSpot(fromX, m.w, m.h);
+            m.x = spot.x - m.w / 2;
+            m.y = spot.y - m.h;
+            m._anchorX = spot.x;
+            // A sweep starts out to the right, which would take it straight off
+            // the screen while its name is still up. Come at the player first.
+            if (m._movement === 'sweep' || m._movement === 'flyby') m._patrolPhase = Math.PI;
             // R348: mini-boss attack-cadence is FASTER but the patterns
             // are limited to the FIRST variant only. They never fire the
             // phase-2-only attacks (Paper Cyclone, Floppy Rain, Shred
@@ -6287,6 +6687,33 @@ export class Game {
         this._triggerBossEntrance(true);
     }
 
+    // Floor for a mini-boss at the edge of the screen ahead of `fromX`: the spot
+    // with the most clear, level ground either side for its 72px patrol. The arena
+    // seat at the end of the stage is only the fallback. It used to be the rule,
+    // which put every mini-boss three screens from its own title card.
+    _miniBossSpot(fromX, w, h) {
+        const lvl = this.level;
+        const enough = 72 + w / 2;
+        let best = null, bestRoom = w / 2;
+        for (let i = 0; i <= 25 && bestRoom < enough; i++) {
+            // 140-200px ahead, then closer in if the ground there is no good.
+            const x = fromX + (i < 16 ? 140 + i * 4 : 200 - i * 4);
+            const floor = this._bossFloorY(x);
+            const clear = (px) => {
+                if (px < 0 || px >= lvl.width || this._bossFloorY(px) !== floor
+                    || lvl.isHazard(px, floor - 2)) return false;
+                for (let y = floor - h; y < floor; y += 8) if (lvl.isSolid(px, y)) return false;
+                return true;
+            };
+            let room = 0;
+            while (room < enough && clear(x - room) && clear(x + room)) room += 4;
+            if (room > bestRoom) { best = { x, y: floor }; bestRoom = room; }
+        }
+        if (best) return best;
+        const x = this._safeBossAnchorX(100);
+        return { x, y: this._bossFloorY(x) };
+    }
+
     _spawnBoss() {
         // Collect the key while backtracking is still possible. Do not latch
         // bossSpawned, seal a lair, or remove a miniboss on a denied entry.
@@ -6295,16 +6722,14 @@ export class Game {
             return false;
         }
         this.bossSpawned = true;
-        // R329: kill any still-alive mini-boss before the main boss spawns.
-        // Player otherwise ends up fighting BOTH (the mini-boss has wandered
-        // into the arena while the player crossed the bossTrigger). Despawn
-        // with a payoff burst + grant the score the player would have earned
-        // from finishing it — fair compensation for the unintended skip.
+        // R329: kill any still-alive mini-boss before the main boss spawns,
+        // or the player ends up fighting BOTH. Despawn with a payoff burst.
+        // The enemy manager pays its score when it clears the body, as it does
+        // for a kill; paying here as well made running past worth double.
         for (const e of this.enemies.enemies) {
             if (e.isMini && e.alive) {
                 particles.explosion(e.x + e.w / 2, e.y + e.h / 2, '#ff8050', 22);
                 particles.shockRing(e.x + e.w / 2, e.y + e.h / 2, 24, 16, '#ffe070');
-                this.player.score += e.score || 0;
                 e.alive = false;
                 e.hp = 0;
                 audio.sfx('bossHit');
@@ -6425,7 +6850,7 @@ export class Game {
         const isAir = stg.boss === 'HELICOPTER';
         const lair = this._bossLair;
         const lairFarX = lair ? (lair.arenaX + lair.arenaW - 64) : arenaX;
-        const bx = isAir ? (this.player.x + 80) : lairFarX;
+        let bx = isAir ? (this.player.x + 80) : lairFarX;
         // R651: floor-aware ground-boss spawn. The legacy `level.height - 32`
         // assumed every arena floor was flush with the bottom of the level —
         // true for the flat boss stages, but THE CLOUD (stage 13) carves a
@@ -6433,7 +6858,15 @@ export class Game {
         // dropped 80px into the void below the visible floor. Seat the boss
         // feet on the ACTUAL floor surface at its x instead of the level
         // bottom; falls back to the old value when no floor is found.
-        const by = isAir ? Math.max(40, this.player.y - 80) : this._bossFloorY(bx);
+        let by = isAir ? Math.max(40, this.player.y - 80) : this._bossFloorY(bx);
+        // THE ALGORITHM hovers, so nothing settles it. Seated by its middle it hung
+        // in the exit block's doorway with its corners inside the block, and could
+        // only shake. Seat it on top of the block instead, far enough over that a
+        // full sweep turns back short of the pillar Clippy fights from.
+        if (stg.boss === 'ALGORITHM') {
+            by = Math.min(by, this._bossFloorY(bx - 32));
+            bx += 24;
+        }
         if (stg.boss === 'GAUNTLET') {
             // R364: Stage 12 Boss Rush — recap of every boss the player
             // has faced in the campaign so far (stages 1, 2, 3, 4, 5, 7,
@@ -6465,7 +6898,8 @@ export class Game {
         this._triggerBossEntrance();
         this.scene = SCENE.PLAY;
         this._bossIntro = null;
-        if (this.player) {
+        // A fighter who was already dying when he crossed the trigger still is.
+        if (this.player && !this._isDown(this.player)) {
             this.player.vx = 0;
             this.player.vy = 0;
             this.player.state = 'idle';
@@ -6592,6 +7026,10 @@ export class Game {
         // R692: one board submit per attempt. A game-over CONTINUE re-enters
         // stage 27 through _startStage → here, so the flag re-arms with the run.
         this._endlessSubmitted = false;
+        // That makes it a new attempt from wave 1, so it drafts its own relics.
+        this.runRelics = [];
+        this._relicOffer = null;
+        this._relicReturnEndless = false;
         // Seed difficulty at the easiest rung; ramped per wave in _advanceWave.
         this.enemies.setStageDifficulty(1);
     }
@@ -6746,9 +7184,9 @@ export class Game {
         this._endlessSubmitted = true;
         const waves = this._endless?.cleared || 0;
         if (waves < 1) return;   // died in wave 1 — nothing to rank
-        if (options.get('difficulty') !== 'normal') {
+        if (this._runDifficulty) {
             this._pushUnlockToast('WAVE ' + waves + ' REACHED',
-                options.get('difficulty').toUpperCase() + ' — NOT RANKED');
+                this._runDifficulty.toUpperCase() + ' — NOT RANKED');
             return;
         }
         // R701: duo endless fields two simultaneous guns + touch-revive, so
@@ -6761,7 +7199,7 @@ export class Game {
         }
         const trail = (this._endless.trail || []).slice(-63);
         trail.push({ key: 'death', frame: this.totalTime });
-        leaderboard.submit({
+        this._postRun({
             runId: leaderboard.newRunId(),
             name: leaderboard.name || 'AAA',
             mode: 'endless',
@@ -6769,7 +7207,7 @@ export class Game {
             timeFrames: this.totalTime,
             stagesCleared: waves,
             checkpoints: trail,
-        }).then((r) => {
+        }, (r) => {
             if (r.ok && r.verified) {
                 // R694: the submit response carries this run's board rank.
                 this._pushUnlockToast('WAVE ' + waves + ' SUBMITTED',
@@ -6982,6 +7420,9 @@ export class Game {
         this.player.y = sy;
         this.player.vx = 0; this.player.vy = 0;
         this.player.state = 'idle';
+        // Two seconds of grace, as a solo respawn gets in the brawler, FPS and Doom
+        // stages. Whatever killed him is still around this spot.
+        this.player.iFrames = 120;
         // A pre-boss checkpoint can be behind the sealed arena gate. Seat
         // the revived player before the gate's horizontal clamp can push
         // their body into a table or pillar at that boundary.
@@ -6998,8 +7439,7 @@ export class Game {
             );
         }
         // Materialize beat — outward shock ring + dust + ready chime so the
-        // respawn isn't a silent teleport. The i-frame window is the same;
-        // this just makes it visible/audible.
+        // respawn isn't a silent teleport.
         const cx = this.player.x + this.player.w / 2;
         const cy = this.player.y + this.player.h / 2;
         particles.shockRing(cx, cy, 18, 16, '#a8d4ff');
@@ -7025,6 +7465,21 @@ export class Game {
         this.transition = 0;
         this.transitionTarget = null;
         this.currentStage = n;
+        this._requestStageArt(n);
+        // A lost boss fight leaves the music turned down for combat.
+        audio.setMusicIntensity?.('normal');
+        // What the run had earned on arrival, for RESTART STAGE.
+        const { score = 0, kills = 0, bossKills = 0, tagsFound = 0, shotsFired = 0 } = this.player || {};
+        this._stageStart = { score, kills, bossKills, tagsFound, shotsFired };
+        // A tag still in the air when the last stage ended froze the first
+        // second of the next one.
+        this._swapAnimT = 0;
+        this._swapAnimPhase = null;
+        this._swapOutPlayer = null;
+        // The boards compare runs on NORMAL. Remember any other setting a stage
+        // was played on: the menu at the finish only shows the last one chosen.
+        this._stageStartDifficulty = this._runDifficulty;   // also for RESTART STAGE
+        if (options.get('difficulty') !== 'normal') this._runDifficulty = options.get('difficulty');
         this.bonziSightings.enterStage(n);
         this.weaponGuidance.clear();
         particles.clearProjectileImpacts?.();
@@ -7033,9 +7488,15 @@ export class Game {
         // count toward the unlock high-water mark.
         if (n <= 13) {
             this.unlockedStage = Math.max(this.unlockedStage, n);
+            // Saved by the _save() below. The cheat code opens every stage for
+            // the session, so stages reached that way are not recorded as earned.
+            if (!this._konamiUnlocked) {
+                achievements.stats.furthestStage = Math.max(achievements.stats.furthestStage || 1, n);
+            }
         }
         // Reset per-stage counters
         this.stageStats = { kills: 0, deaths: 0, damageTaken: 0, secrets: 0, weaponDamage: {}, shotsFired: 0 };
+        this.stageTime = 0;        // here, because engine stages return early below
         this._checkpoint = null;   // R684: fresh stage, fresh checkpoint
         this._keyWarnCD = 0;
         // R695: lifetime attempt counter (drives FAVORITE STAGE). Counts
@@ -7095,6 +7556,7 @@ export class Game {
             this._doomEngine = null; this._doomMode = false;
             this._turretArena = null; this._turretMode = false;
             this._fpsArena = new FpsArena(data, this.ctx, this);
+            this._applyDailyRules(this._fpsArena);
             this._fpsMode = true;
             this._fpsPendingPlay = true;   // signal _tickStageIntro to FPS_PLAY
             this.parallax.setTheme(data.theme);
@@ -7112,6 +7574,7 @@ export class Game {
             this._doomEngine = null; this._doomMode = false;
             this._turretArena = null; this._turretMode = false;
             this._beatEmUp = new BeatEmUp(data, this.ctx, this);
+            this._applyDailyRules(this._beatEmUp);
             this._beatMode = true;
             this._beatPendingPlay = true;
             this.parallax.setTheme(data.theme);
@@ -7129,6 +7592,7 @@ export class Game {
             this._beatEmUp = null;  this._beatMode = false;
             this._turretArena = null; this._turretMode = false;
             this._doomEngine = new DoomEngine(data, this.ctx, this);
+            this._applyDailyRules(this._doomEngine);
             this._doomMode = true;
             this._doomPendingPlay = true;
             this.parallax.setTheme(data.theme);
@@ -7144,6 +7608,7 @@ export class Game {
             this._beatEmUp = null;  this._beatMode = false;
             this._doomEngine = null; this._doomMode = false;
             this._turretArena = new TurretArena(data, this.ctx, this);
+            this._applyDailyRules(this._turretArena);
             this._turretMode = true;
             this._turretPendingPlay = true;
             this.parallax.setTheme(data.theme);
@@ -7207,7 +7672,6 @@ export class Game {
         this.enemies._initialSpawnPhase = false;
         // Stash totals so the stage-clear medals know what 100% looks like
         this.stageStats.totalEnemies = data.enemySpawns.length;
-        this.stageStats.hasSecret = !!data.secretAlcove;
         this.pickups.loadFromLevel(data, this.level);
         // R219: link pickup walls into the level's solidity probe so
         // breakable walls block player + enemy movement until destroyed.
@@ -7287,7 +7751,6 @@ export class Game {
         // override doesn't carry across stages.
         this._bossLair = null;
         this._preLairBgOverride = undefined;
-        this.stageTime = 0;
         this.storyTimer = 0;
         // Training-ground god mode: invincible player, unlimited ammo,
         // grenades top up every frame. Banners + dummy respawn handled in
@@ -7295,9 +7758,10 @@ export class Game {
         // and by the HUD to add a "TRAINING" badge.
         this.trainingMode = !!data.training;
         this._trainingBanners = data.banners || [];
-        if (this.player) {
-            this.player.godMode = this.trainingMode;
-        }
+        // Rules go to both fighters. The partner used to miss out on all of
+        // them, so EASY and even Training only protected one of the two.
+        const team = this.players.filter(Boolean);
+        for (const p of team) p.godMode = this.trainingMode;
         // Boss Rush + Time Trial — stage-level flags consumed by play tick.
         // bossRushMode swaps the 3-boss gauntlet into the full 8-boss queue
         // when its bossTrigger fires. timeTrialMode shows the run timer
@@ -7312,38 +7776,33 @@ export class Game {
         // Daily Challenge modifiers — applied to the freshly-resolved player
         // each stage so they survive respawns and stage transitions. dailyMode
         // is a run-level flag (set at menu launch), not derived from stage data.
-        if (this.dailyMode && this.player) {
-            const mods = this.dailyChallenge?.mods || {};
+        const mods = (this.dailyMode && this.dailyChallenge?.mods) || {};
+        if (mods.oneLife) this.sharedLives = 0;
+        for (const p of team) {
             // SUDDEN DEATH / BLITZ / AUSTERITY / HIGH STAKES: a single life.
-            if (mods.oneLife) this.player.lives = 0;
+            if (mods.oneLife) p.lives = 0;
             // GLASS WORLD / IRON MAN: incoming damage doubled. R607 GLASS CANNON
             // also doubles incoming, so OR them together.
-            this.player.damageTakenMult = (mods.doubleDamage || mods.glassCannon) ? 2 : 1;
+            p.damageTakenMult = (mods.doubleDamage || mods.glassCannon) ? 2 : 1;
             // R607 GLASS CANNON: outgoing damage doubled too.
-            this.player.damageDealtMult = mods.glassCannon ? 2 : 1;
+            p.damageDealtMult = mods.glassCannon ? 2 : 1;
             // R607 MOON SHOT: low gravity, floaty jumps.
-            this.player.gravityMult = mods.lowGravity ? 0.55 : 1;
+            p.gravityMult = mods.lowGravity ? 0.55 : 1;
             // R607 ROULETTE / HIGH STAKES: grant a deterministic power weapon for
             // this day+stage. Runs AFTER resetForStage()/respawn weapon reset so
             // it isn't clobbered. Bonzi is BANANA-locked, so skip him.
-            if (mods.weaponRoulette && this.player.character !== 'bonzi') {
+            if (mods.weaponRoulette && p.character !== 'bonzi') {
                 const wpn = dailyChallenge.rouletteWeapon(this.currentStage);
-                this.player.weapon = wpn;
-                this.player.weaponLevel = 1;
-                this.player.weaponTimer = -1;   // persist until hit (Contra rule)
-                this.player.weaponInventory = ['MG', wpn];
+                p.weapon = wpn;
+                p.weaponLevel = 1;
+                p.weaponTimer = -1;   // persist until hit (Contra rule)
+                p.weaponInventory = ['MG', wpn];
             }
-        } else if (this.player) {
-            this.player.damageTakenMult = 1;
-            this.player.damageDealtMult = 1;
-            this.player.gravityMult = 1;
-        }
-        // R649: fold campaign DIFFICULTY into the freshly-reset takenMult.
-        // Daily runs are skipped — their fixed mods must stay comparable across
-        // players, so difficulty can't distort them. Re-applied every stage like
-        // the daily/relic mults, so it survives respawns without compounding.
-        if (this.player && !this.dailyMode) {
-            this.player.damageTakenMult *= difficultyMults().taken;
+            // R649: fold campaign DIFFICULTY into the freshly-reset takenMult.
+            // Daily runs are skipped — their fixed mods must stay comparable across
+            // players, so difficulty can't distort them. Re-applied every stage like
+            // the daily/relic mults, so it survives respawns without compounding.
+            if (!this.dailyMode) p.damageTakenMult *= difficultyMults().taken;
         }
         // R610: re-apply the run's drafted relics on top of the resolved player
         // (after daily mods so the two stack). Re-applied every stage so the
@@ -7372,6 +7831,31 @@ export class Game {
             ghost.stopPlayback();
         }
         this._fadeTo(SCENE.STAGE_INTRO);
+    }
+
+    // The day's rules hold on the engine stages too. Those count whole hearts
+    // and scale enemy health rather than damage (R690), so taking double is
+    // half the hearts and dealing double is half the enemy health.
+    _applyDailyRules(engine) {
+        const mods = (this.dailyMode && this.dailyChallenge?.mods) || {};
+        for (const p of engine.players || [engine.player]) {
+            if (mods.oneLife) p.lives = 0;
+            if (mods.doubleDamage || mods.glassCannon) p.hp = p.maxHp = Math.ceil(p.maxHp / 2);
+        }
+        if (mods.oneLife) this.sharedLives = 0;
+        if (mods.glassCannon) {
+            engine._diffEnemyHp /= 2;
+            engine._diffBossHp /= 2;
+            // The first enemies are already in place when an engine is built.
+            for (const foe of [engine.turrets, engine.grunts, engine.shields, engine.core, engine.enemies].flat()) {
+                if (!foe) continue;
+                foe.hp = Math.ceil(foe.hp / 2);
+                if (foe.maxHp) foe.maxHp = foe.hp;
+            }
+        }
+        if (mods.noPickups && engine.entities) {
+            engine.entities = engine.entities.filter(e => e.kind !== 'weapon');
+        }
     }
 
     _onStageClear() {
@@ -7476,6 +7960,7 @@ export class Game {
         // to back-door achievements like TOP TIER they couldn't earn in
         // a clean campaign run).
         const isModeRun = this.bossRushMode || this.timeTrialMode;
+        const banked = this._bankEngineStage();
         if (!isModeRun) {
             // New-best score detection — compare current run score (which acts as
             // the cumulative-up-to-this-stage score) against per-stage best.
@@ -7509,16 +7994,23 @@ export class Game {
                 noDamage: this.stageStats.damageTaken === 0,
                 allKills: this.stageStats.totalEnemies > 0 &&
                           this.stageStats.kills >= this.stageStats.totalEnemies,
-                secret: this.stageStats.foundSecret === true,
+                // The stage's hidden CLIPPY TAG, or the BFG on Floor 11.
+                secret: this._doomEngine ? this._doomEngine.player.weapons.bfg.owned
+                    : (this.player?.tagsFound || 0) > (this._stageStart?.tagsFound || 0),
             };
             this.stageStats.medals = earned;
             // Persist on a per-stage medal record so badges show on stage select
-            if (!this.runStats.medals) this.runStats.medals = {};
-            const slot = this.runStats.medals[this.currentStage] || { noDamage: false, allKills: false, secret: false };
-            slot.noDamage ||= earned.noDamage;
-            slot.allKills ||= earned.allKills;
-            slot.secret   ||= earned.secret;
-            this.runStats.medals[this.currentStage] = slot;
+            // (daily runs bend the rules, so they earn no lasting medals).
+            if (!this.dailyMode) {
+                const medals = achievements.stats.stageMedals;
+                const slot = medals[this.currentStage] || { noDamage: false, allKills: false, secret: false };
+                slot.noDamage ||= earned.noDamage;
+                slot.allKills ||= earned.allKills;
+                slot.secret   ||= earned.secret;
+                medals[this.currentStage] = slot;
+                achievements.stats.lifeCleared.add(this.currentStage);
+                achievements._save();
+            }
 
             // Roll stage stats up to run + achievement system. R470:
             // null-safe — Doom + beat-em-up + FPS engines have their own
@@ -7561,8 +8053,9 @@ export class Game {
             if (this.stageStats.damageTaken === 0) this.runStats.noDamageStages++;
             // R706: prefer the engine player — this.player is the STALE
             // previous platformer player mid-campaign (engine stage starts
-            // never null it), so engine kills were silently dropped.
-            const ap = altPlayer || this.player || {};
+            // never null it), so engine kills were silently dropped. Once
+            // banked, this.player has this stage on top of the whole run.
+            const ap = (banked && this.player) || altPlayer || this.player || {};
             // R568f (slice 6): if this is a co-op run, derive per-character
             // kills + the various end-of-stage triggers and merge them into
             // the persistent achievement stats. Single-player runs skip
@@ -7668,6 +8161,7 @@ export class Game {
                 const newlyUnlocked = achievements.update({
                     totalKills: ap.kills || 0,
                     stagesCleared: this.runStats.stagesCleared,
+                    runWarped: this._runWarped === true,
                     totalDeaths: this.totalDeaths,
                     noDamageStages: this.runStats.noDamageStages,
                     maxCombo: this.runStats.maxCombo,
@@ -7720,8 +8214,46 @@ export class Game {
             // Mode runs still need these set so the stage-clear panel doesn't
             // read stale state from a prior campaign clear.
             this._stageNewBest = false;
-            this._newlyUnlocked = null;
+            // Boss Rush Mode and Time Trial each have a "clear it" achievement.
+            this._newlyUnlocked = achievements.creditClear(this.currentStage);
         }
+    }
+
+    // Engine stages keep their own score and kills. Hand them to the run when
+    // the stage is cleared. The turret does this itself as it leaves (see its
+    // _onStageComplete), so it is not counted here. Returns true if banked.
+    _bankEngineStage() {
+        const engine = this._stageEngine();
+        if (!engine) return false;
+        const kills = this._engineTotal('kills');
+        this.stageStats.kills = kills;
+        this.runStats.engineKills = (this.runStats.engineKills || 0) + kills;
+        // A stage picked from Stage Select has no run player to add to yet. In
+        // co-op both slots have to be filled: the pause menus draw the pair, and
+        // the next stage counts each fighter's kills from what the slot holds.
+        if (!this.player) {
+            this.players = [new Player(0, 0), this.coopMode ? new Player(0, 0, 'bonzi') : null];
+            this.player = this.players[this.activePlayerIdx];
+        }
+        if (engine === this._turretArena) return false;
+        this.player.score += this._engineTotal('score');
+        this.player.kills += kills;
+        // Not kills by the platform fighter: keep the co-op trophies out of it.
+        const base = this.coopStageStats?._killBaseline;
+        if (base) base[this.activePlayerIdx] += kills;
+        return true;
+    }
+
+    // The engine running this stage, or null on a platformer stage.
+    _stageEngine() {
+        return this._doomEngine || this._beatEmUp || this._fpsArena || this._turretArena || null;
+    }
+
+    // A total ('score' or 'kills') for this engine stage, both fighters in duo.
+    _engineTotal(key) {
+        const engine = this._stageEngine();
+        const team = engine ? engine.players || [engine.player] : [];
+        return team.reduce((sum, p) => sum + (p?.[key] || 0), 0);
     }
 
     // R706: tail of the original _onStageClear — mode best-times + the
@@ -7766,13 +8298,18 @@ export class Game {
                 achievements._save();
                 this._modeNewBest = true;
             }
+        }
+        if (this.timeTrialMode && !duoRun && this._runDifficulty) {
+            // As on the other boards: EASY enemies die sooner and hit softer.
+            this._pushUnlockToast('TRIAL CLEARED', this._runDifficulty.toUpperCase() + ' — NOT RANKED');
+        } else if (this.timeTrialMode && !duoRun) {
             // Submit every time-trial clear to the online board (not just PBs)
             // — the server keeps the fastest per board, and other players'
             // times still belong on the list. Single-stage mode: stageTime is
             // the run time and the sole checkpoint. Best-effort, non-blocking.
             const ttFrames = this.stageTime;
             const ttRunId = leaderboard.newRunId();
-            leaderboard.submit({
+            this._postRun({
                 runId: ttRunId,
                 name: leaderboard.name || 'AAA',
                 mode: 'timeTrial',
@@ -7780,7 +8317,7 @@ export class Game {
                 timeFrames: ttFrames,
                 stagesCleared: 1,
                 checkpoints: [{ key: 'timeTrial', frame: ttFrames }],
-            }).then((r) => {
+            }, (r) => {
                 // R694: time trial submits used to be silent — now the arcade
                 // payoff lands right on the clear screen. Rank only (no plain
                 // "submitted" toast) so every-clear submits stay low-noise.
@@ -7815,7 +8352,7 @@ export class Game {
             }
         }
         // Block input until panel is in place + stats started populating
-        if (this.storyTimer > 130 && (input.isPressed('shoot') || input.isPressed('jump'))) {
+        if (this.storyTimer > 130 && (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start'))) {
             this._clearScheduled = false;
             audio.sfx('select');
             // Post-game modes route straight back to TITLE — they don't
@@ -7839,10 +8376,10 @@ export class Game {
                 //  (b) entered from stage select (konami unlock or repeat
                 //      visit) → return to title so the player isn't pulled
                 //      back into the main campaign against their will.
-                // Discriminator: if the campaign was already cleared OR
-                // the player came in via konami/stage-select, fade to title.
-                const cameViaStageSelect = !!this._konamiUnlocked
-                    || achievements.unlocked.has('clear_game');
+                // Discriminator: did THIS run start from stage select? Asking
+                // whether the game was ever beaten ended real campaign and
+                // daily runs at the title for anyone who had finished it once.
+                const cameViaStageSelect = this._runWarped;
                 if (cameViaStageSelect) {
                     // R534: was a hard-cut to title (no cinematic, no
                     // celebration). Now: the STAGE_CLEAR panel was already
@@ -7892,6 +8429,16 @@ export class Game {
                         return;
                     }
                     audio.stopTrack();
+                    if (this.currentStage === 16) {
+                        // Floor 11 is the end of Spindler's story: show its
+                        // closing painting on the way out.
+                        this._extraCards = ['card_doom_arc_outro'];
+                        this._pendingFinale = SCENE.TITLE;
+                        this._pendingStage = this.currentStage;
+                        this.storyTimer = 0;
+                        this.scene = SCENE.STAGE_CARD;
+                        return;
+                    }
                     this._fadeTo(SCENE.TITLE);
                     return;
                 }
@@ -7930,10 +8477,6 @@ export class Game {
                 // Spindler's clone lab with a "RESTRICTED" sign + bloody
                 // handprint + green glow at the end of the corridor.
                 this._extraCards = ['card_doom_arc_intro'];
-            } else if (this.currentStage === 16) {
-                // R462: FLOOR 11 cleared — Clippy at the shattered HQ
-                // window, sunset over Seattle, wrecked wheelchair.
-                this._extraCards = ['card_doom_arc_outro'];
             }
             // Route through the painted cinematic card(s) before the next stage
             this._pendingStage = nextStage;
@@ -8051,8 +8594,10 @@ export class Game {
         const sec = Math.floor((this.stageTime / 60) % 60);
         const time = `${min}:${String(sec).padStart(2,'0')}`;
         // Defensive: this.player can be null transiently (e.g., scene reload).
-        // Treat absent player as "no shots" so accuracy renders as '—'.
-        const shotsFired = this.player?.shotsFired || 0;
+        // Treat absent player as "no shots" so accuracy renders as '—'. The
+        // engines do not count shots, and this.player's are from another stage.
+        const shotsFired = this._stageEngine() ? 0
+            : (this.player?.shotsFired || 0) - (this._stageStart?.shotsFired || 0);
         const accuracy = shotsFired > 0
             ? Math.round((this.stageStats.kills / shotsFired) * 100)
             : null;
@@ -8233,15 +8778,19 @@ export class Game {
         if (!m) return;
         const ctx = this.ctx;
         const baseY = 150;
+        const awards = awardableMedals(this.currentStage);
         const labels = [
-            { label: 'NO DMG',   earned: m.noDamage, c: '#50ff70' },
-            { label: 'ALL FOES', earned: m.allKills, c: '#ff8050' },
-            { label: 'SECRET',   earned: m.secret,   c: '#7af0ff' },
+            { label: 'NO DMG',   earned: m.noDamage, c: '#50ff70', on: awards.noDamage },
+            { label: 'ALL FOES', earned: m.allKills, c: '#ff8050', on: awards.allKills },
+            { label: 'SECRET',   earned: m.secret,   c: '#7af0ff', on: awards.secret },
         ];
+        // Each medal keeps its own place. In the middle, a lone one would sit
+        // under the icons of newly unlocked achievements.
         const slotW = 64;
         const startX = GAME.W / 2 - (slotW * 3) / 2 + slotW / 2;
         for (let i = 0; i < labels.length; i++) {
             const med = labels[i];
+            if (!med.on) continue;
             const cx = startX + i * slotW;
             const earned = med.earned;
             ctx.fillStyle = earned ? '#a07028' : '#202028';
@@ -8304,7 +8853,7 @@ export class Game {
     // Beat 7: blinking "X TO CONTINUE" prompt at the bottom edge.
     _drawStageClearContinuePrompt(t, panelT) {
         if (panelT <= 90 || (t % 60 >= 40)) return;
-        drawText(this.ctx, 'X TO CONTINUE', GAME.W / 2, GAME.H - 12, '#fff', 1, 'center');
+        drawText(this.ctx, goPrompt('TO CONTINUE'), GAME.W / 2, GAME.H - 12, '#fff', 1, 'center');
     }
 
     _favoriteWeapon() {
@@ -8330,15 +8879,13 @@ export class Game {
     }
 
     _gameOverPlayer() {
-        return this._doomEngine?.player || this._beatEmUp?.player
-            || this._fpsArena?.player || this._turretArena?.player || this.player;
+        return this._stageEngine()?.player || this.player;
     }
 
     _continueGameOver() {
         // Preserve the continue rule across every native engine. Their player
         // object can differ from the platformer carrying earlier-stage score.
-        const previous = this._gameOverPlayer();
-        const engineScore = previous !== this.player ? Math.floor((previous?.score || 0) * 0.5) : null;
+        const engineScore = this._stageEngine() ? Math.floor(this._engineTotal('score') * 0.5) : null;
         if (this.player) {
             this.player.score = Math.floor((this.player.score || 0) * 0.5);
             this.player.lives = 3;
@@ -8369,19 +8916,25 @@ export class Game {
         // The result screen waits for a choice. Presentation never blocks an
         // intentional retry, and stepping away cannot silently abandon a run.
         this.gameOverCountdown = null;
+        const rows = this._gameOverOptions();
         if (input.isPressed('up') || input.isPressed('down')) {
-            this.gameOverIndex = (this.gameOverIndex + 1) % GAME_OVER_OPTIONS.length;
+            this.gameOverIndex = (this.gameOverIndex + 1) % rows.length;
             audio.sfx('select');
         }
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             audio.sfx('menu');
-            if (this.gameOverIndex === 0) this._continueGameOver();
+            if (rows[this.gameOverIndex] === 'CONTINUE') this._continueGameOver();
             else this._restartRun();
         }
     }
+    _gameOverOptions() {
+        return this._oneLife() ? ['QUIT TO TITLE'] : GAME_OVER_OPTIONS;
+    }
     _drawGameOver() {
         const ctx = this.ctx;
-        const resultPlayer = this._gameOverPlayer();
+        // The run so far plus the engine stage it ended on, if any.
+        const score = (this.player?.score || 0) + this._engineTotal('score');
+        const kills = (this.player?.kills || 0) + this._engineTotal('kills');
         // Black + creeping red vignette
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, GAME.W, GAME.H);
@@ -8464,17 +9017,17 @@ export class Game {
             const rows = this.endlessMode ? [
                 { label: 'WAVE REACHED',  value: this._endless?.cleared || 0, color: '#fff' },
                 { label: 'RELICS HELD',   value: (this.runRelics?.length || 0), color: '#ffd040' },
-                { label: 'KILLS',         value: resultPlayer?.kills || 0, color: '#fff' },
-                { label: 'MAX COMBO',     value: resultPlayer?.maxCombo || 0, color: '#ffe070' },
+                { label: 'KILLS',         value: kills, color: '#fff' },
+                { label: 'MAX COMBO',     value: this.player?.maxCombo || 0, color: '#ffe070' },
                 { label: 'TIME',          value: String(min).padStart(2,'0') + ':' + String(sec).padStart(2,'0'), color: '#fff' },
-                { label: 'SCORE',         value: ('000000' + (resultPlayer?.score || 0)).slice(-6), color: '#ffe070' },
+                { label: 'SCORE',         value: ('000000' + score).slice(-6), color: '#ffe070' },
             ] : [
                 { label: 'STAGE REACHED', value: this.currentStage || 1, color: '#fff' },
                 { label: 'STAGES CLEARED', value: stagesCleared, color: '#80c0a0' },
-                { label: 'KILLS',         value: resultPlayer?.kills || 0, color: '#fff' },
-                { label: 'MAX COMBO',     value: resultPlayer?.maxCombo || 0, color: '#ffe070' },
+                { label: 'KILLS',         value: kills, color: '#fff' },
+                { label: 'MAX COMBO',     value: this.player?.maxCombo || 0, color: '#ffe070' },
                 { label: 'TIME',          value: String(min).padStart(2,'0') + ':' + String(sec).padStart(2,'0'), color: '#fff' },
-                { label: 'SCORE',         value: ('000000' + (resultPlayer?.score || 0)).slice(-6), color: '#ffe070' },
+                { label: 'SCORE',         value: ('000000' + score).slice(-6), color: '#ffe070' },
             ];
             for (let i = 0; i < rows.length; i++) {
                 if (i > rowReveal) break;
@@ -8495,10 +9048,13 @@ export class Game {
         }
         // Retry and its cost are visible from the first frame, independently
         // of the optional stat reveal above. Keep all rows inside 256x224.
-        drawText(ctx, 'RESTART STAGE / SCORE -50%', GAME.W / 2, 165, '#dfbb91', 1, 'center');
-        drawText(ctx, this.coopMode ? 'RESTORES 6 SHARED LIVES' : 'RESTORES 3 LIVES',
+        const oneLife = this._oneLife();
+        drawText(ctx, oneLife ? DAILY_MOD_INFO.oneLife.effect : 'RESTART STAGE / SCORE -50%', GAME.W / 2, 165, '#dfbb91', 1, 'center');
+        drawText(ctx, oneLife ? 'DAILY: ' + this.dailyChallenge.name
+            : this.coopMode ? 'RESTORES 6 SHARED LIVES' : 'RESTORES 3 LIVES',
             GAME.W / 2, 174, '#a0b0c0', 1, 'center');
-        for (let i = 0; i < GAME_OVER_OPTIONS.length; i++) {
+        const choices = this._gameOverOptions();
+        for (let i = 0; i < choices.length; i++) {
             const y = 187 + i * 16;
             this._menuTarget(SCENE.GAME_OVER, 44, y - 3, GAME.W - 88, 16,
                 () => { this.gameOverIndex = i; });
@@ -8508,7 +9064,7 @@ export class Game {
                 ctx.fillRect(44, y - 3, GAME.W - 88, 14);
                 drawText(ctx, '>', 50, y, '#ffe070', 1, 'left');
             }
-            drawText(ctx, GAME_OVER_OPTIONS[i], GAME.W / 2, y,
+            drawText(ctx, choices[i], GAME.W / 2, y,
                 selected ? '#fff' : '#c0a0d0', 1, 'center');
         }
         drawText(ctx, 'CHOOSE WHEN READY', GAME.W / 2, 216, '#9b8b9e', 1, 'center');
@@ -8523,7 +9079,7 @@ export class Game {
         if (this.storyTimer === 1 && !this._postGameToastFired) {
             this._postGameToastFired = true;
             this._pushUnlockToast('POST-GAME UNLOCKED',
-                'BOSS RUSH MODE, TIME TRIAL, RDF, CORE BREACH');
+                'BOSS RUSH, TIME TRIAL AND MORE');
         }
         // Leaderboard submit — fires once, on a clean (non-warped) campaign
         // clear that has a minted run id. Best-effort: never blocks the
@@ -8539,7 +9095,7 @@ export class Game {
             // score isn't comparable to the Any%/weekly boards — exclude it the
             // same way Daily is. (Daily already forces Normal balance, so this
             // only affects deliberate Easy/Hard campaign runs.)
-            const isNormalDifficulty = options.get('difficulty') === 'normal';
+            const isNormalDifficulty = !this._runDifficulty;
             // R615: advance the Daily Challenge completion streak. A clear today
             // either extends yesterday's streak (+1), holds when today was
             // already credited (re-clear), or resets to 1 after any gap. Best is
@@ -8582,7 +9138,7 @@ export class Game {
             if (isDuoRun) {
                 this._pushUnlockToast('RUN COMPLETE', 'DUO — NOT RANKED');
             } else if (isDaily || isNormalDifficulty) {
-                leaderboard.submit({
+                this._postRun({
                     runId: this.runId,
                     name: leaderboard.name || 'AAA',
                     mode: isDaily ? 'daily' : 'any',
@@ -8591,7 +9147,7 @@ export class Game {
                     stagesCleared: stages,
                     checkpoints: this.runCheckpoints,
                     dailyKey: isDaily ? this.dailyChallenge.day : undefined,
-                }).then((r) => {
+                }, (r) => {
                     if (r.ok && r.verified) {
                         // R694: show where the run landed on its board.
                         const where = r.rank ? 'RANK #' + r.rank + ' OF ' + r.total : null;
@@ -8605,7 +9161,7 @@ export class Game {
                 // R649: deliberate Easy/Hard campaign clear — acknowledge it
                 // locally without polluting the comparable Any% board.
                 this._pushUnlockToast('RUN COMPLETE',
-                    options.get('difficulty').toUpperCase() + ' — NOT RANKED');
+                    this._runDifficulty.toUpperCase() + ' — NOT RANKED');
             }
             // A clean Any% clear ALSO enters this week's rolling board. Daily
             // runs are excluded — their modifiers make the score non-comparable.
@@ -8613,16 +9169,16 @@ export class Game {
             // Distinct run id ('-w' suffix) so it doesn't collide with the
             // Any% row on upsert.
             if (!isDaily && isNormalDifficulty && !isDuoRun) {
-                leaderboard.submit({
+                this._postRun({
                     runId: this.runId + '-w',
                     name: leaderboard.name || 'AAA',
-                    mode: 'weekly',
+                    mode: 'weekly', quiet: true,
                     score: this.player?.score || 0,
                     timeFrames: this.totalTime,
                     stagesCleared: stages,
                     checkpoints: this.runCheckpoints,
                     dailyKey: dailyChallenge.weeklyKey(),
-                }).then((r) => {
+                }, (r) => {
                     // R694: weekly rank rides in as a second queued toast after
                     // the Any% one. Rank-only (fresh board each week — this is
                     // the rank players actually have a shot at).
@@ -8856,7 +9412,7 @@ export class Game {
 
         // Footer hint
         if (this.storyTimer % 60 < 40) {
-            drawText(ctx, this._creditsSkipped ? 'X TO TITLE' : 'X TO SKIP',
+            drawText(ctx, goPrompt(this._creditsSkipped ? 'FOR TITLE' : 'TO SKIP'),
                      GAME.W / 2, GAME.H - 10, '#604068', 1, 'center');
         }
     }
@@ -8866,12 +9422,13 @@ export class Game {
     _endingPath() {
         const noDeath = this.totalDeaths === 0;
         const noDmgStages = this.runStats.noDamageStages || 0;
-        const totalKills = this.player.kills || 0;
         // Perfect: 8 stages without dying + at least 5 no-damage clears
         if (noDeath && noDmgStages >= 5) return 'PERFECT';
-        // Merciful: somehow finished with very low kill count (bosses only)
-        // Bosses-only = roughly 8 kills; allow some grunt slippage
-        if (totalKills < 20) return 'MERCIFUL';
+        // Merciful: ran past nearly everyone. Bosses do not count, nor do the
+        // special stages, which cannot be finished without killing: counting
+        // them put this ending out of reach.
+        const { kills = 0, bossKills = 0 } = this.player;
+        if (kills - bossKills - (this.runStats.engineKills || 0) < 12) return 'MERCIFUL';
         return 'VENGEANCE';
     }
 
@@ -9115,6 +9672,7 @@ export class Game {
         // R277: cut any in-flight music immediately so the title screen
         // doesn't overlap with leftover gameplay audio during the fade.
         audio.stopTrack();
+        audio.setMusicIntensity?.('normal');
         // Per-run state that must NOT carry over to the next run, otherwise
         // achievements (e.g. "BEAT GAME UNDER 12 MINUTES") get false-positives
         // and medal grants become sticky from prior runs.
@@ -9123,6 +9681,7 @@ export class Game {
         this.runId = null;
         this.runCheckpoints = [];
         this._runWarped = false;
+        this._runDifficulty = null;
         this._leaderboardSubmitted = false;
         this.runStats = { stagesCleared: new Set(), noDamageStages: 0, maxCombo: 0, weaponDamage: {}, bulletTimeUses: 0, enemiesLost: 0, grenadeUses: 0, grenadeKills: 0 };
         this.stageStats = { kills: 0, deaths: 0, damageTaken: 0, secrets: 0, weaponDamage: {}, shotsFired: 0 };
@@ -9137,6 +9696,16 @@ export class Game {
         this.miniBossSpawned = false;
         this.boss = null;
         this.player = null;
+        // The co-op half of the run ends with it. Left behind, the next game
+        // opened on the last one's partner, points and empty pool of lives.
+        this.players = [null, null];
+        this.activePlayerIdx = 0;
+        this.sharedLives = this.coopMode ? 6 : 3;
+        this.tagCooldownT = 0;
+        this._swapAnimT = 0;
+        this._swapAnimPhase = null;
+        this._swapOutPlayer = null;
+        this._pendingBananaBarrage = null;
         this._stageClearTallyDone = false;
         this._runRank = null;
         this._runPB = null;

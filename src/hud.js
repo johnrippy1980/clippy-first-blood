@@ -9,7 +9,8 @@ import { achievements } from './achievements.js';
 export function drawHUD(ctx, state) {
     const { player, score, time, boss, camera, training,
             bossRush, timeTrial, stageTime,
-            bestBossRushTime, bestTimeTrialTime, daily, endless, duoHud } = state;
+            bestBossRushTime, bestTimeTrialTime, daily, endless, coopHud,
+            lives = player.lives } = state;   // co-op passes its shared pool
     // Lazy-build a single radial gradient cached on the function (geometry is constant)
     if (!drawHUD._vignetteGrad) {
         const g = ctx.createRadialGradient(GAME.W / 2, GAME.H / 2, 30, GAME.W / 2, GAME.H / 2, GAME.W * 0.7);
@@ -83,7 +84,7 @@ export function drawHUD(ctx, state) {
 
     // Lives icon — tiny Clippy paperclip silhouette. Flashes red when on
     // the final life (lives===0 = last respawn ahead).
-    const lastLife = player.lives <= 0;
+    const lastLife = lives <= 0;
     const lifePulse = lastLife && (Math.floor(performance.now() / 250) % 2 === 0);
     const clipCol = lifePulse ? '#ff5050' : '#c0c0d0';
     // Mini-Clippy paperclip shape (8px tall × 6px wide), anchored at (2, 3).
@@ -103,7 +104,7 @@ export function drawHUD(ctx, state) {
     ctx.fillStyle = '#000';
     ctx.fillRect(3, 7, 1, 1);
     ctx.fillRect(5, 7, 1, 1);
-    drawText(ctx, 'x' + player.lives, 10, 5, lifePulse ? '#ff5050' : '#fff', 1);
+    drawText(ctx, 'x' + lives, 10, 5, lifePulse ? '#ff5050' : '#fff', 1);
 
     // R207: heart icon beside the HP bar. 5×5 pixel-art heart sits in
     // the 6px gutter between lives-counter and bar start. Pulses red
@@ -298,7 +299,7 @@ export function drawHUD(ctx, state) {
         const heat = player.mgHeat || 0;
         const venting = (player.mgVentLock || 0) > 0;
         const hx = ix + 12;
-        const hy = 11;
+        const hy = 13;   // clear of the weapon name, whose last row it used to hide
         const hw = 20, hh = 2;
         ctx.fillStyle = '#1a0810';
         ctx.fillRect(hx, hy, hw, hh);
@@ -488,7 +489,7 @@ export function drawHUD(ctx, state) {
         if (faceImg?.complete && faceImg.naturalWidth > 0) {
             // Timer and special-mode pace readouts own the top-right.
             const fx = GAME.W - 28 - 4;
-            const fy = endless ? (duoHud ? 82 : 58) : (duoHud || bossRush || timeTrial ? 48 : 30);
+            const fy = endless ? (coopHud ? 82 : 58) : coopHud ? 54 : bossRush || timeTrial ? 48 : 30;
             ctx.save();
             ctx.imageSmoothingEnabled = false;
             // Damage shake when iframes high
@@ -681,9 +682,9 @@ export function drawHUD(ctx, state) {
         ctx.fillRect(tx, ty + 8, labelW, 1);
         drawText(ctx, 'ENDLESS', tx + labelW / 2, ty + 2, '#ffd040', 1, 'center');
         ctx.restore();
-        // Wave + best on the right column. R701: duo's corner HUD (P1/P2
+        // Wave + best on the right column. R701: the co-op corner HUD (P1/P2
         // labels) owns y=24..44 top-right, so the column drops below it.
-        const ey = duoHud ? 54 : 30;
+        const ey = coopHud ? 54 : 30;
         drawText(ctx, 'WAVE ' + (endless.wave || 0), GAME.W - 4, ey, '#ffd040', 1, 'right');
         if (endless.best > 0) {
             drawText(ctx, 'BEST ' + endless.best, GAME.W - 4, ey + 8, '#c0a0d0', 1, 'right');

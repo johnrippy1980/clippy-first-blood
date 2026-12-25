@@ -6,6 +6,8 @@
 // Voices: BASS (detuned saws → LP filter env), LEAD (square + sub),
 //         PAD (triangle + slow LP), DRUM (kick, snare, hat, clap).
 
+import { options } from './options.js';
+
 const NOTE_HZ = {};
 (function buildNotes() {
     const base = 'C C# D D# E F F# G G# A A# B'.split(' ');
@@ -145,7 +147,7 @@ class Audio {
         this.musicBus = null;
         this.sfxBus = null;
         this.reverbSend = null;
-        this.muted = false;
+        this.muted = options.get('muted') === true;
         this.currentTrack = null;
         this._timer = null;
         this.beat = 0;
@@ -170,20 +172,18 @@ class Audio {
             return;
         }
         const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;   // e.g. iOS Lockdown Mode: play silently, do not crash
         // R284: 'interactive' hint forces chromium to pick the lowest-latency
         // buffer size (typically 256 samples ≈ 5.3ms @ 48kHz) instead of the
         // default 'playback' which uses ~25ms buffers. Drops perceived
         // shoot-to-sound lag by 15-20ms.
         this.ctx = new AC({ latencyHint: 'interactive' });
         this.master = this.ctx.createGain();
-        this.master.gain.value = 1.0;            // R288: default master 100%
+        this.master.gain.value = this.muted ? 0 : 1.0;   // R288: default master 100%
         this.musicBus = this.ctx.createGain();
         this.musicBus.gain.value = 1.0;          // R288: default music 100%
         this.sfxBus = this.ctx.createGain();
         this.sfxBus.gain.value = 1.0;            // R288: default SFX 100%
-
-        // Sidechain envelope on music bus (modulated by kick)
-        this.sidechainBase = 1.0;                // R288: matches default 100%
 
         // R566p: post-process the music bus before it hits master. User
         // shipped tracks without mastering — they have headroom and lack
@@ -203,7 +203,12 @@ class Audio {
         this._musicComp.ratio.value = 3;              // gentle 3:1
         this._musicComp.attack.value = 0.012;         // 12ms — let transients through
         this._musicComp.release.value = 0.18;         // 180ms — musical release
-        this.musicBus.connect(this._musicBassBoost);
+        // Ducking has a gain stage of its own. Sharing the volume slider's stage
+        // meant every explosion ended by setting the music back to "full", so
+        // turning the music off never lasted.
+        this._duckGain = this.ctx.createGain();
+        this.musicBus.connect(this._duckGain);
+        this._duckGain.connect(this._musicBassBoost);
         this._musicBassBoost.connect(this._musicMakeup);
         this._musicMakeup.connect(this._musicComp);
         this._musicComp.connect(this.master);
@@ -244,17 +249,10 @@ class Audio {
         this.master.connect(lim);
         lim.connect(this.ctx.destination);
 
-        // R288: pull persisted volumes from options module if available.
-        try {
-            import('./options.js').then(mod => {
-                const opt = mod.options;
-                if (opt) {
-                    this.setMusicVolume(opt.get('musicVol') ?? 1.0);
-                    this.setSfxVolume(opt.get('sfxVol') ?? 1.0);
-                    this.setMasterVolume(opt.get('masterVol') ?? 1.0);
-                }
-            }).catch(() => {});
-        } catch (e) {}
+        // R288: apply the saved volumes.
+        this.setMusicVolume(options.get('musicVol') ?? 1.0);
+        this.setSfxVolume(options.get('sfxVol') ?? 1.0);
+        this.setMasterVolume(options.get('masterVol') ?? 1.0);
 
         // R274: explicitly resume the context. Chromium starts AudioContext
         // suspended until a user gesture; without this the first sfx() call
@@ -277,8 +275,19 @@ class Audio {
         } catch (e) {}
     }
 
+    // Call from real input. Browsers only let sound start inside a key press,
+    // click or tap, and can suspend it again later (a phone call, a hidden tab,
+    // Safari between tracks), so every press checks, not just the first.
+    unlock() {
+        this.init();
+        if (!this.ctx) return;
+        if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+        if (this._fileEl?.paused) this._fileEl.play().catch(() => {});
+    }
+
     toggleMute() {
         this.muted = !this.muted;
+        options.set('muted', this.muted);
         // R288: respect persisted master volume (default 1.0) instead of
         // hardcoded 0.65 — pre-fix, toggleMute always slammed master back
         // to 0.65 regardless of user's slider position.
@@ -290,7 +299,6 @@ class Audio {
     setMusicVolume(v) {
         this._musicVol = Math.max(0, Math.min(1, v));
         if (this.musicBus) this.musicBus.gain.value = this._musicVol;
-        this.sidechainBase = this._musicVol;
         this._applyDirectFileVolume();
     }
     setSfxVolume(v) {
@@ -363,7 +371,8 @@ class Audio {
             case 'bossEntrance':  return this._bossEntrance(t);
             case 'bossExplode': return this._bossExplode(t);
             case 'comboBreak': return this._comboBreakRoar(t);
-            case 'combo':    return this._comboHit(t, 1);
+            case 'combo':
+            case 'combo1':   return this._comboHit(t, 1);
             case 'combo2':   return this._comboHit(t, 2);
             case 'combo3':   return this._comboHit(t, 3);
             case 'combo4':   return this._comboHit(t, 4);
@@ -2743,16 +2752,15 @@ class Audio {
     // so the SFX can breathe without competing with the music bed.
     // Stacks safely — last call wins on the gain curve.
     duck(attackS = 0.05, depth = 0.25, holdS = 0.4, releaseS = 0.8) {
-        if (!this.musicBus) return;
+        if (!this._duckGain) return;
         const t = this.ctx.currentTime;
-        const base = this.sidechainBase || 1.0;
-        const target = base * depth;
+        const g = this._duckGain.gain;
         try {
-            this.musicBus.gain.cancelScheduledValues(t);
-            this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, t);
-            this.musicBus.gain.linearRampToValueAtTime(target, t + attackS);
-            this.musicBus.gain.setValueAtTime(target, t + attackS + holdS);
-            this.musicBus.gain.linearRampToValueAtTime(base, t + attackS + holdS + releaseS);
+            g.cancelScheduledValues(t);
+            g.setValueAtTime(g.value, t);
+            g.linearRampToValueAtTime(depth, t + attackS);
+            g.setValueAtTime(depth, t + attackS + holdS);
+            g.linearRampToValueAtTime(1, t + attackS + holdS + releaseS);
         } catch (e) { /* defensive: cancelScheduledValues can throw on older WA */ }
     }
 
@@ -3392,6 +3400,13 @@ class Audio {
         // the master compressor for more pumping feel.
         if (!this._musicMakeup || !this._musicComp) return;
         const t = this.ctx.currentTime;
+        // A ramp starts from the previous scheduled event, so pin the current
+        // value first or a second change jumps instead of gliding.
+        for (const p of [this._musicMakeup.gain, this._musicComp.threshold, this._musicComp.ratio]) {
+            const now = p.value;
+            p.cancelScheduledValues(t);
+            p.setValueAtTime(now, t);
+        }
         if (level === 'high') {
             // Pull music down, push comp harder
             this._musicMakeup.gain.linearRampToValueAtTime(0.95, t + 0.5);
@@ -3538,8 +3553,11 @@ class Audio {
     playTrack(name) {
         // Same name — if the file element exists but is paused (autoplay blocked
         // on first attempt, then user gesture arrived), try to resume now.
-        if (this.currentTrack === name) {
-            if (this._fileEl && this._fileEl.paused && this.ctx?.state !== 'suspended') {
+        // A file that would not load gets another round, but only now and then:
+        // the title, the story and the ending call this on every tick.
+        const again = !!this._fileEl?.error && performance.now() >= this._musicRetryAt;
+        if (this.currentTrack === name && !again) {
+            if (this._fileEl && !this._fileEl.error && this._fileEl.paused && this.ctx?.state !== 'suspended') {
                 this._fileEl.play().catch(() => {});
             }
             return;
@@ -3550,7 +3568,7 @@ class Audio {
         // recreating — that preserves currentTime so no audible restart.
         const newFile = FILE_TRACKS[name];
         const curFile = FILE_TRACKS[this.currentTrack];
-        if (newFile && curFile && newFile === curFile && (this._fileEl || this._bufSrc)) {
+        if (newFile && curFile && newFile === curFile && (this._fileEl || this._bufSrc) && !this._fileEl?.error) {
             this.currentTrack = name;
             if (this._fileEl && this._fileEl.paused) {
                 this._fileEl.play().catch(() => {});
@@ -3568,6 +3586,33 @@ class Audio {
         if (this._timer) { clearTimeout(this._timer); this._timer = null; }
         // R675: invalidate any decode still in flight for the outgoing track
         this._bufToken++;
+        // This is the new round. Without it a gapless track, which takes a moment
+        // to arrive, would be started afresh by every tick that asks for it.
+        this._musicRetryAt = Infinity;
+        this.currentTrack = name;
+        if (newFile && this.ctx && GAPLESS_FILES.has(newFile)) {
+            // These have to download completely before they can sound. Keep the
+            // old track going until then; fading it out first left seconds of
+            // silence on a slow line, right as a boss arrived.
+            this._playFileBuffer(newFile, FADE_S, () => this._fadeOutMusic(FADE_S));
+            return;
+        }
+        this._fadeOutMusic(FADE_S);
+        // Prefer real file if mapped
+        if (newFile && this.ctx) {
+            this._playFileElement(newFile, FADE_S);
+            return;
+        }
+        const t = TRACKS[name];
+        if (!t) return;
+        this.bpm = t.bpm;
+        this.beat = 0;
+        this._beatTime = 0;  // R680: fresh beat clock for the new track
+        this._scheduleBeat(t);
+    }
+
+    // Let go of whatever is playing, fading it out if it runs through the mixer.
+    _fadeOutMusic(FADE_S) {
         if (this.ctx && (this._fileEl || this._bufSrc) && this._fileGainNode) {
             const now = this.ctx.currentTime;
             const node = this._fileGainNode;
@@ -3607,18 +3652,6 @@ class Audio {
                 this._bufSrc = null;
             }
         }
-        this.currentTrack = name;
-        // Prefer real file if mapped
-        if (newFile && this.ctx) {
-            this._playFile(newFile, FADE_S);
-            return;
-        }
-        const t = TRACKS[name];
-        if (!t) return;
-        this.bpm = t.bpm;
-        this.beat = 0;
-        this._beatTime = 0;  // R680: fresh beat clock for the new track
-        this._scheduleBeat(t);
     }
     stopTrack() {
         if (this._timer) clearTimeout(this._timer);
@@ -3641,25 +3674,38 @@ class Audio {
         this._fileSource = null;
     }
 
-    _playFile(path, fadeIn = 0) {
-        // R675: short loops go the gapless buffer route; decode failure
-        // falls back to the element path below.
-        if (GAPLESS_FILES.has(path)) {
-            this._playFileBuffer(path, fadeIn);
-            return;
-        }
-        this._playFileElement(path, fadeIn);
+    // The connection is back: do not wait for the next round.
+    retryMusic() {
+        if (!this._fileEl?.error || !this.currentTrack) return;
+        this._musicRetryAt = 0;
+        this.playTrack(this.currentTrack);
     }
 
-    _playFileElement(path, fadeIn = 0) {
-        const el = new window.Audio(path);
+    _playFileElement(path, fadeIn = 0, attempt = 0) {
+        this._musicRetryAt = Infinity;   // its own retries, below, come first
+        const el = new window.Audio();
         el.loop = true;
+        // Until the player presses something the browser would refuse to play
+        // this, and fetching 3 MB of title music would only hold up the art.
+        // unlock() starts it on the first press.
+        const allowed = this.ctx.state === 'running' || navigator.userActivation?.hasBeenActive !== false;
         // R294: was el.volume = 0.7 + per-track gain 0.85 — combined 0.595×
         // which made the music volume slider top out at ~60% true output.
         // Now full-volume at the source; users control real 100% via the
         // music + master sliders (musicBus + master gain stages).
         el.volume = 1.0;
-        el.preload = 'auto';
+        el.preload = allowed ? 'auto' : 'none';
+        el.src = attempt ? `${path}?retry=${attempt}` : path;
+        // One dropped request must not leave the whole stage silent.
+        el.addEventListener('error', () => {
+            if (this._fileEl !== el) return;
+            if (attempt >= 3) { this._musicRetryAt = performance.now() + 20000; return; }
+            setTimeout(() => {
+                if (this._fileEl !== el) return;
+                this._fadeOutMusic(0);
+                this._playFileElement(path, fadeIn, attempt + 1);
+            }, 1500 * (attempt + 1));
+        });
         const targetGain = 1.0;
         try {
             const node = this.ctx.createGain();
@@ -3686,9 +3732,11 @@ class Audio {
         } catch (e) {
             // Browsers throw if the element is reused; fall back to direct play
         }
-        el.play().catch(err => {
-            console.warn('Music file blocked by autoplay policy:', err);
-        });
+        if (allowed) {
+            el.play().catch(err => {
+                console.warn('Music file blocked by autoplay policy:', err);
+            });
+        }
         this._fileEl = el;
         this._applyDirectFileVolume();
     }
@@ -3700,19 +3748,21 @@ class Audio {
     // just gap-free. Async: the ~50-300ms fetch+decode happens under the
     // outgoing track's 600ms crossfade, and _bufToken aborts the start if
     // playTrack/stopTrack moved on mid-decode.
-    async _playFileBuffer(path, fadeIn = 0) {
+    async _playFileBuffer(path, fadeIn = 0, onReady = null) {
         const token = ++this._bufToken;
         let buf;
         try {
             const resp = await fetch(path);
+            if (!resp.ok) throw new Error(`http ${resp.status}`);
             const raw = await resp.arrayBuffer();
             buf = await this.ctx.decodeAudioData(raw);
         } catch (e) {
             console.warn('Gapless decode failed, using element fallback:', e);
-            if (token === this._bufToken) this._playFileElement(path, fadeIn);
+            if (token === this._bufToken) { onReady?.(); this._playFileElement(path, fadeIn); }
             return;
         }
         if (token !== this._bufToken) return;   // switched away during decode
+        onReady?.();
         // Trim leading/trailing silence (below -60dB) on channel 0.
         const ch = buf.getChannelData(0);
         const TH = 0.001;
@@ -3798,11 +3848,10 @@ class Audio {
     }
 
     _pumpMusic(t, dur) {
-        const base = this.sidechainBase;
-        const g = this.musicBus.gain;
+        const g = this._duckGain.gain;
         g.cancelScheduledValues(t);
-        g.setValueAtTime(base * 0.35, t);
-        g.linearRampToValueAtTime(base, t + dur);
+        g.setValueAtTime(0.35, t);
+        g.linearRampToValueAtTime(1, t + dur);
     }
 
     _kick(t) {

@@ -2,24 +2,37 @@
 //
 // The game is a no-build static site that loads ES modules and assets by
 // RELATIVE path (src/main.js, assets/sprites/...). Opening those over file://
-// trips Chromium's module-CORS rules, so instead we serve the repo from a tiny
-// in-process HTTP server bound to 127.0.0.1 on an OS-assigned port — byte-for-
-// byte the same runtime the dev server (`python3 -m http.server`) gives, which
-// is what every Playwright probe already validates against.
+// trips Chromium's module-CORS rules, so the same files are served through a
+// private app protocol instead: clippy://game/index.html.
+//
+// The address must never change. localStorage (saves, achievements, options,
+// ghosts) is keyed by origin, and an origin includes the port. This wrapper
+// used to run an HTTP server on an OS-assigned port, so every launch was a new
+// origin and every launch started with an empty save file.
 //
 // The leaderboard's only network call is fetch('/api/runs'); there's no such
 // route here, so it 404s and the client's soft-fail path (leaderboard.js) keeps
-// the game running offline. localStorage (saves, achievements, ghosts) persists
-// in Electron's per-app profile.
+// the game running offline.
 
-import { app, BrowserWindow, Menu, shell } from 'electron';
-import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { app, BrowserWindow, Menu, protocol, shell } from 'electron';
+import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
-const ROOT = join(__dirname, '..'); // repo root (index.html lives here)
+const ROOT = normalize(join(__dirname, '..')).replace(/[\\/]+$/, ''); // repo root (index.html lives here)
+
+// Changing either of these orphans every existing desktop save.
+const SCHEME = 'clippy';
+const ORIGIN = `${SCHEME}://game`;
+
+// Must run before the app is ready. `standard` gives the scheme a real origin
+// (and so localStorage), `secure` keeps crypto.subtle available, and `stream`
+// lets <audio> play from it.
+protocol.registerSchemesAsPrivileged([{
+    scheme: SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
+}]);
 
 const MIME = {
     '.html': 'text/html; charset=utf-8',
@@ -42,46 +55,41 @@ const MIME = {
     '.ttf': 'font/ttf',
 };
 
-function startServer() {
-    return new Promise((resolve) => {
-        const server = createServer(async (req, res) => {
-            try {
-                let urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-                if (urlPath === '/' || urlPath === '') urlPath = '/index.html';
+// Answer one clippy:// request from the packaged files. Byte ranges matter for
+// music: <audio> asks for them when it seeks or loops.
+async function serveFile(request) {
+    try {
+        let urlPath = decodeURIComponent(new URL(request.url).pathname);
+        if (urlPath.endsWith('/')) urlPath += 'index.html';
 
-                // Resolve against ROOT and refuse anything that escapes it.
-                const resolved = normalize(join(ROOT, urlPath));
-                if (resolved !== ROOT && !resolved.startsWith(ROOT + sep)) {
-                    res.writeHead(403).end('Forbidden');
-                    return;
-                }
+        // Resolve against ROOT and refuse anything that escapes it.
+        const target = normalize(join(ROOT, urlPath));
+        if (!target.startsWith(ROOT + sep)) return new Response('Forbidden', { status: 403 });
 
-                let target = resolved;
-                const st = await stat(target).catch(() => null);
-                if (st && st.isDirectory()) target = join(target, 'index.html');
-
-                const body = await readFile(target);
-                res.writeHead(200, {
-                    'Content-Type': MIME[extname(target).toLowerCase()] || 'application/octet-stream',
-                    'Cache-Control': 'no-cache',
-                });
-                res.end(body);
-            } catch {
-                // Includes the leaderboard's /api/runs — there's no API here, so a
-                // clean 404 lets leaderboard.js take its soft-fail branch.
-                res.writeHead(404).end('Not found');
-            }
-        });
-        server.listen(0, '127.0.0.1', () => {
-            const { port } = server.address();
-            resolve(`http://127.0.0.1:${port}`);
-        });
-    });
+        const body = await readFile(target);
+        const headers = {
+            'Content-Type': MIME[extname(target).toLowerCase()] || 'application/octet-stream',
+            'Cache-Control': 'no-cache',
+            'Accept-Ranges': 'bytes',
+        };
+        const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range') || '');
+        if (range && Number(range[1]) < body.length) {
+            const start = Number(range[1]);
+            const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
+            headers['Content-Range'] = `bytes ${start}-${end}/${body.length}`;
+            headers['Content-Length'] = String(end - start + 1);
+            return new Response(body.subarray(start, end + 1), { status: 206, headers });
+        }
+        headers['Content-Length'] = String(body.length);
+        return new Response(body, { status: 200, headers });
+    } catch {
+        // Includes the leaderboard's /api/runs — there's no API here, so a
+        // clean 404 lets leaderboard.js take its soft-fail branch.
+        return new Response('Not found', { status: 404 });
+    }
 }
 
-async function createWindow() {
-    const base = await startServer();
-
+function createWindow() {
     const win = new BrowserWindow({
         width: 1024,
         height: 896, // 256x224 game scales cleanly to a 4:3.5-ish window
@@ -101,7 +109,7 @@ async function createWindow() {
         return { action: 'deny' };
     });
 
-    win.loadURL(base + '/index.html');
+    win.loadURL(`${ORIGIN}/index.html`);
     return win;
 }
 
@@ -126,6 +134,7 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
+    protocol.handle(SCHEME, serveFile);
     buildMenu();
     createWindow();
     app.on('activate', () => {

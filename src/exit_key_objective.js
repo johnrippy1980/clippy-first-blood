@@ -23,16 +23,26 @@ export function exitKeyMarker(pickups, camera) {
     return { x: Math.round(x), y: Math.round(y), direction };
 }
 
-export function drawExitKeyMarker(ctx, marker) {
+// The widest arenas open with the boss beyond the edge of the picture.
+export function bossMarker(boss, camera) {
+    if (!boss?.alive) return null;
+    const left = boss.x - (camera.viewX ?? camera.x);
+    if (left < GAME.W && left + boss.w > 0) return null;
+    const y = boss.y + boss.h / 2 - (camera.viewY ?? camera.y);
+    return { label: 'BOSS', x: left > 0 ? GAME.W - 34 : 34,
+        y: Math.round(Math.max(62, Math.min(GAME.H - 32, y))), direction: left > 0 ? 'right' : 'left' };
+}
+
+export function drawObjectiveMarker(ctx, marker) {
     if (!marker) return;
-    const { x, y, direction } = marker;
+    const { x, y, direction, label: name = 'KEY' } = marker;
     ctx.save();
     ctx.fillStyle = '#17130e';
     ctx.fillRect(x - 30, y - 3, 60, 13);
     ctx.fillStyle = '#ffd45c';
     ctx.fillRect(x - 30, y - 3, 2, 13);
-    const label = direction === 'left' ? '< KEY' : direction === 'right' ? 'KEY >'
-        : direction === 'up' ? '^ KEY' : 'EXIT KEY';
+    const label = direction === 'left' ? `< ${name}` : direction === 'right' ? `${name} >`
+        : direction === 'up' ? `^ ${name}` : 'EXIT KEY';
     drawTextOutlined(ctx, label, x + 1, y, '#ffd45c', '#17130e', 1, 'center');
     ctx.restore();
 }

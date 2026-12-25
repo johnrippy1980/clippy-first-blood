@@ -69,6 +69,7 @@ console.log(missing.length ? 'MISSING: ' + missing.join(', ') : 'all 10 keys pre
 
 const b64 = result.dataUrl.replace(/^data:image\/png;base64,/, '');
 const fs = await import('fs');
+fs.mkdirSync(path.dirname(OUT), { recursive: true });   // git ignores this folder
 fs.writeFileSync(OUT, Buffer.from(b64, 'base64'));
 console.log('wrote', OUT);
 await browser.close();

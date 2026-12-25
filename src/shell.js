@@ -60,6 +60,7 @@ export function initShell(game, canvas) {
         }
     };
     const sync = () => {
+        byId('touch-overlay').dataset.active = String(!!input.hasTouch && input.activeDevice === 'touch');
         const active = PAUSABLE_SCENES.has(game.scene);
         const practicing = !!game.bossPractice?.active || game.scene === 'bossPractice';
         // Tag input is consumed by platform play. Native engines and DUO
@@ -70,9 +71,11 @@ export function initShell(game, canvas) {
         const tagSeconds = Math.ceil((game.tagCooldownT || 0) / 60);
         const tagBusy = game._swapAnimT > 0;
         const panicTag = tagSeconds > 0 && game.players?.[game.activePlayerIdx]?.hp <= 1;
-        const tagStatus = tagBusy ? 'SWAP' : panicTag ? 'PANIC' : tagSeconds ? `${tagSeconds}s` : 'READY';
-        const tagBlocked = tagBusy || (tagSeconds > 0 && !panicTag);
-        const sig = [game.scene, game.currentStage, audio.muted, !!document.fullscreenElement,
+        const partnerDown = tagVisible && !!game._isDown?.(game.players[1 - game.activePlayerIdx]);
+        const tagStatus = tagBusy ? 'SWAP' : partnerDown ? 'DOWN' : panicTag ? 'PANIC' : tagSeconds ? `${tagSeconds}s` : 'READY';
+        const tagBlocked = tagBusy || partnerDown || (tagSeconds > 0 && !panicTag);
+        const asleep = !audio.muted && !!audio.ctx && audio.ctx.state !== 'running';
+        const sig = [game.scene, game.currentStage, audio.muted, asleep, !!document.fullscreenElement,
             practicing, game.level?.data?.exitKey, game.player?.hasExitKey,
             achievements.unlocked.has('clear_game'), achievements.stats.bonziDefeated, achievements.stats.bonziSightings,
             input.activeDevice, input.gamepadStyle, options.get('reducedMotion'), JSON.stringify(options.get('keyBinds')),
@@ -85,7 +88,8 @@ export function initShell(game, canvas) {
         pause.disabled = !active && game.scene !== 'pause';
         byId('pause-label').textContent = game.scene === 'pause' ? 'Resume' : 'Pause';
         pause.setAttribute('aria-label', game.scene === 'pause' ? 'Resume game' : 'Pause game');
-        sound.textContent = audio.muted ? 'Sound off' : 'Sound on';
+        // Controller buttons do not count as a press that may start sound.
+        sound.textContent = audio.muted ? 'Sound off' : asleep && input.activeDevice === 'gamepad' ? 'Click for sound' : 'Sound on';
         sound.setAttribute('aria-pressed', String(audio.muted));
         sound.setAttribute('aria-label', audio.muted ? 'Unmute sound' : 'Mute sound');
         full.setAttribute('aria-pressed', String(!!document.fullscreenElement));
@@ -102,6 +106,7 @@ export function initShell(game, canvas) {
             tag.querySelector('small').textContent = tagStatus;
             const partner = game.activePlayerIdx === 0 ? 'Bonzi' : 'Clippy';
             tag.setAttribute('aria-label', tagBusy ? 'Swapping partners'
+                : partnerDown ? `${partner} is down`
                 : tagBlocked ? `Tag partner available in ${tagSeconds} seconds`
                 : panicTag ? `Emergency tag to ${partner}` : `Tag ${partner}`);
         }
@@ -115,7 +120,7 @@ export function initShell(game, canvas) {
                 ? 'Tap Tag to swap partners. Move + Fire together to aim.' : 'Move + Fire together to aim. Rotate for a wider grip.')
                 : `${key('jump')} jump   ·   ${key('shoot')} fire   ·   ${key('shield')} shield   ·   ${key('pause')} pause`;
         } else {
-            byId('hint').textContent = menuPrompt() + (input.activeDevice === 'keyboard' ? ' · Click a menu item' : '');
+            byId('hint').textContent = menuPrompt({ scene: game.scene }) + (input.activeDevice === 'keyboard' && !['title', 'story', 'bonziDefeat'].includes(game.scene) ? ' · Click a menu item' : '');
         }
         const tips = {
             bossPractice: 'Choose a boss, weapon, and phase. Invulnerability gives you room to learn the patterns.',
@@ -147,9 +152,13 @@ export function initShell(game, canvas) {
         focusGame(); sync();
     });
     sound.addEventListener('click', () => { audio.init(); audio.toggleMute(); focusGame(); sync(); });
-    function openHelp() {
+    function openHelp(event) {
         if (dialog.open) return;
-        helpFocus = document.activeElement;
+        // Go back to the button only for someone who is using the page by
+        // keyboard. After a mouse click or tap, focus on the button meant Enter
+        // reopened the guide and every game key was ignored.
+        const byKeyboard = event?.type === 'click' && event.detail === 0;
+        helpFocus = byKeyboard ? document.activeElement : canvas;
         const wasPlaying = PAUSABLE_SCENES.has(game.scene);
         if (wasPlaying) game._enterPauseFrom(game.scene);
         input.releaseAll();

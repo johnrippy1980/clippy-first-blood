@@ -33,10 +33,10 @@ const result = await page.evaluate(async () => {
     if (enemies.length < 3) return { error: 'need 3 enemies' };
 
     // Three enemies vertically stacked at the same x distance, varying y.
-    // Muzzle Y is roughly at the player's torso, so 0 perp = enemy center on
-    // the muzzle. With grazeR ~6+4 = 10, an enemy 8px above or below should
-    // still take damage; 30px should not.
-    const mz = g.player._muzzleWorldPos();
+    // Measured from the line shots do damage along (R728: that is not the
+    // painted barrel). An enemy 8px above or below it should still take damage;
+    // 30px should not.
+    const mz = g.player._damageOrigin();
     const samples = [
         { name: 'on-axis',  yOff: 0   },
         { name: 'grazing',  yOff: -8  },  // 8 above the ray

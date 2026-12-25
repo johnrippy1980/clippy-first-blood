@@ -113,6 +113,7 @@ const result = await page.evaluate(async (base) => {
 
 console.log(JSON.stringify(result.report, null, 0));
 const fs = await import('fs');
+fs.mkdirSync(path.dirname(OUT), { recursive: true });   // git ignores this folder
 fs.writeFileSync(OUT, Buffer.from(result.dataUrl.split(',')[1], 'base64'));
 console.log('wrote', OUT);
 await browser.close();

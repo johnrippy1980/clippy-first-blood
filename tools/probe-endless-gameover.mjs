@@ -14,6 +14,12 @@ const errors = [];
 page.on('pageerror', e => errors.push('[pageerror] ' + e.message));
 page.on('console', m => { if (m.type() === 'error') errors.push('[console.error] ' + m.text()); });
 
+// R692: this screen posts the run. Answer here, or a plain file server's 404
+// counts as a console error.
+await page.route('**/api/runs**', r => r.fulfill({ json: { ok: true, verified: true, entries: [] } }));
+// A player who has a name: a new one is asked for initials first, and the
+// screen waits for the answer (tools/captures/r728-initials.mjs covers that).
+await page.addInitScript(() => localStorage.setItem('clippy_lb_name', 'TST'));
 await page.goto(BASE + '/index.html', { waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(800);
 

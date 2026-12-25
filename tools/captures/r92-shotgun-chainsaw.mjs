@@ -44,6 +44,12 @@ const result = await page.evaluate(async () => {
         hurt(dmg) { this.hp -= dmg; if (this.hp <= 0) { this.alive = false; return true; } return false; },
     };
     g.enemies.enemies.push(testEnemy);
+    // The saw raises for three frames before it cuts: no damage during the
+    // wind-up, damage once the blade is down.
+    p._shoot();
+    const windUpDamage = testEnemy.hpBefore - testEnemy.hp;
+    p._chainsawAge = 3;
+    p.fireCooldown = 0;
     p._shoot();
     const chainsawProjectiles = p.bullets.length;
     const enemyDamaged = testEnemy.hp < testEnemy.hpBefore;
@@ -54,6 +60,7 @@ const result = await page.evaluate(async () => {
         shotgunPellets,
         allShotgun,
         chainsawProjectiles,
+        windUpDamage,
         enemyHpBefore: 5,
         enemyHpAfter: testEnemy.hp,
         enemyDamaged,
@@ -69,5 +76,6 @@ const ok = errors.length === 0
     && result.shotgunPellets >= 6
     && result.allShotgun
     && result.chainsawProjectiles === 0
+    && result.windUpDamage === 0
     && result.enemyDamaged;
 process.exit(ok ? 0 : 1);

@@ -50,8 +50,10 @@ const flame = await page.evaluate(async () => {
     g.player.fireCooldown = 0;
     g.player.bullets = [];
     const e = g.enemies.enemies.find(x => x.alive);
+    // Centred on the line of fire. Level with the player's top it sat 1px from
+    // missing it altogether, and the random spread decided the result.
     e.x = g.player.x + 30;
-    e.y = g.player.y;
+    e.y = g.player._damageOrigin().y - e.h / 2;
     e.hp = 50; e.alive = true;
     e.burnTimer = 0;
     const before = e.hp;
@@ -112,7 +114,7 @@ const shotgun = await page.evaluate(async () => {
     // Enemy directly in front at point-blank.
     const e = g.enemies.enemies.find(x => x.alive);
     e.x = g.player.x + 25;
-    e.y = g.player.y;
+    e.y = g.player._damageOrigin().y - e.h / 2;
     e.hp = 14;            // 4 pellets @ 4.5 dmg = 18, should drop a 14hp enemy
     e.alive = true;
     g.player._shoot();

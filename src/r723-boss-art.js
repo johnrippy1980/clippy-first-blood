@@ -47,8 +47,9 @@ export function r723BossReleasePoint(boss, bodyX = boss.x, jitterX = 0) {
     const data = R723_BOSS_DATA[key];
     if (data?.phase !== 'release' || !data.releasePoint) return null;
     const flipH = boss._artAttackFacing !== data.facing;
-    const anchorX = flipH ? data.canvasWidth - data.anchorX : data.anchorX;
-    const pointX = flipH ? data.canvasWidth - data.releasePoint[0] : data.releasePoint[0];
+    const scale = boss.artScale || 1;
+    const anchorX = (flipH ? data.canvasWidth - data.anchorX : data.anchorX) * scale;
+    const pointX = (flipH ? data.canvasWidth - data.releasePoint[0] : data.releasePoint[0]) * scale;
     // Bonzi's custom template receives an already-rounded body origin; keep
     // that extra rounding step for odd-width mini-bosses (36 × .75 = 27).
     const x = boss.kind === 'BONZI' ? Math.round(bodyX) : bodyX;
@@ -56,6 +57,6 @@ export function r723BossReleasePoint(boss, bodyX = boss.x, jitterX = 0) {
     return {
         key,
         x: Math.round(x + boss.w / 2 - anchorX) + jitterX + pointX,
-        y: Math.round(y + boss.h - data.footY) + data.releasePoint[1],
+        y: Math.round(y + boss.h - data.footY * scale) + data.releasePoint[1] * scale,
     };
 }

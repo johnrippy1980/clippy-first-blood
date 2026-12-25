@@ -1402,7 +1402,9 @@ function makeStage8() {
         wallSpawns: [
             { x: 26 * GAME.TILE, y: ( 8) * GAME.TILE, w: 16, h: 16, drop: 'LIFE' },
             { x: 70 * GAME.TILE, y: ( 9) * GAME.TILE, w: 16, h: 16, drop: 'GRENADE' },
-            { x: 90 * GAME.TILE, y: ( 5) * GAME.TILE, w: 16, h: 16, drop: 'CLIPPY_TAG' },
+            // Straight above the first pillar. One column on, the tag it drops
+            // fell into the pit before anyone could reach it.
+            { x: 89 * GAME.TILE, y: ( 3) * GAME.TILE, w: 16, h: 16, drop: 'CLIPPY_TAG' },
         ],
         // R387+R415: cloud-storm atmosphere — fog + sparks + flickers +
         // DATA RAIN streaks falling across the whole screen + distant
@@ -1593,23 +1595,25 @@ function makeTraining() {
         // Floating zone banners — drawn from game.js _drawPlay when training
         // is active. Each is { x: world-x in px, lines: [string, ...] }.
         banners: [
+            // Names in braces are filled in with the player's own controls.
+            // Keep lines to 25 characters or so: the card sits beside the action.
             // Welcome banner at spawn — sets expectation before lessons start.
             { x:   2 * GAME.TILE, lines: ['TRAINING GROUND',           'YOU CANNOT DIE HERE',
                                           'AMMO IS UNLIMITED',         'WALK RIGHT TO LEARN'] },
-            { x:   4 * GAME.TILE, lines: ['ZONE 1 — MOVEMENT',         'ARROWS TO MOVE',
-                                          'Z TO JUMP',                 'Z AGAIN MID-AIR FOR DOUBLE JUMP'] },
-            { x:  16 * GAME.TILE, lines: ['ZONE 2 — SHOOTING',         'X TO FIRE',
+            { x:   4 * GAME.TILE, lines: ['ZONE 1 — MOVEMENT',         '{move} TO MOVE',
+                                          'PRESS {jump} TO LEAP',      '{jump} TWICE: DOUBLE JUMP'] },
+            { x:  16 * GAME.TILE, lines: ['ZONE 2 — SHOOTING',         'HOLD {shoot} TO SHOOT',
                                           'PICK UP THE WEAPON',        'SHOOT THE STAPLER'] },
-            { x:  30 * GAME.TILE, lines: ['ZONE 3 — COVER',            'HOLD UP NEAR THE TREE',
+            { x:  30 * GAME.TILE, lines: ['ZONE 3 — COVER',            'HOLD {up} NEAR THE TREE',
                                           'BULLETS PASS OVER YOU',     'PEEK OUT TO RETURN FIRE'] },
-            { x:  44 * GAME.TILE, lines: ['ZONE 4 — GRAPPLE + LEDGE',  'C MID-AIR TO REEL IN',
-                                          'OR JUMP NEAR A LEDGE',      'UP/JUMP TO PULL UP'] },
-            { x:  60 * GAME.TILE, lines: ['ZONE 5 — KNIFE DASH',       'PRESS C ON THE GROUND',
-                                          'DASH THROUGH THE CABINETS', 'HOLD DOWN + C TO BACKDASH'] },
+            { x:  44 * GAME.TILE, lines: ['ZONE 4 — GRAPPLE + LEDGE',  '{special} MID-AIR TO REEL IN',
+                                          'OR JUMP NEAR A LEDGE',      '{up} OR {jump} TO PULL UP'] },
+            { x:  60 * GAME.TILE, lines: ['ZONE 5 — KNIFE DASH',       'PRESS {special} ON THE GROUND',
+                                          'DASH THROUGH THE CABINETS', '{down} + {special}: BACKDASH'] },
             { x:  74 * GAME.TILE, lines: ['ZONE 6 — GRENADE',          'PICK UP THE GRENADE',
-                                          'V TO THROW',                'AOE CLEARS CRATES + ENEMIES'] },
+                                          '{grenade} TO THROW',        'THE BLAST CLEARS CRATES'] },
             { x:  90 * GAME.TILE, lines: ['ZONE 7 — STEALTH POUNCE',   'HIDE BEHIND THE TREE',
-                                          'JUMP STRAIGHT UP',          'C MID-AIR TO STAB DOWN'] },
+                                          'JUMP STRAIGHT UP',          '{special} MID-AIR: STAB DOWN'] },
             { x: 102 * GAME.TILE, lines: ['TRAINING COMPLETE',         'WALK THROUGH THE DOOR',
                                           'YOU ARE READY.',            ''] },
         ],
@@ -1961,6 +1965,10 @@ function makeDoomPipelineBlock11() {
     //                 the secret armory with the SHOTGUN ammo cache
     //   EAST: boss arena gated by RED + BLUE keys, irregular shape with
     //         cover pillars Spindler can hide behind
+    //
+    // R728: the gates now hold. Open tiles at (24,8), (30,13), (27,5) and (30,5)
+    // let you walk to the boss with no keys. RED opens the east wing, BLUE is
+    // the only way on from there, and it opens the arena at (26,8).
     const M = [
         // 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
         [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], // 0
@@ -1968,15 +1976,15 @@ function makeDoomPipelineBlock11() {
         [ 1, 0, 4, 4, 0, 0, 0, 0, 1, 0, 3, 3, 0, 3, 3, 0, 1, 0, 3, 3, 0, 3, 3, 0, 1, 0, 0, 0, 0, 0, 0, 1], // 2
         [ 1, 0, 4, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 1], // 3
         [ 1, 0, 4, 0, 0, 0, 0, 0, 1, 0, 3, 3, 0, 3, 3, 0, 1, 0, 3, 3, 0, 3, 3, 0, 1, 0, 1, 0, 0, 0, 0, 1], // 4   N-WEST showers + N-CENTER clone gallery
-        [ 1, 0, 4, 4, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 0, 5, 5, 0, 1], // 5
-        [ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,12, 0, 1, 0, 0, 0, 0, 1], // 6   RED-KEY door at x=24 (boss arena entry)
+        [ 1, 0, 4, 4, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 5, 5, 1, 1], // 5
+        [ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,12, 0, 1, 0, 0, 0, 0, 1], // 6   RED-KEY door at x=24 (east wing)
         [ 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 5, 5, 0, 1], // 7   zigzag pipes
-        [ 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 8
+        [ 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0,14, 0, 0, 0, 0, 1], // 8   BLUE-KEY door at x=26 (boss arena entry)
         [ 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1], // 9
-        [ 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1,14, 1, 0, 0, 0, 0, 1], // 10  BLUE-KEY door at x=25 (alt arena entry)
+        [ 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1,14, 1, 0, 0, 0, 0, 1], // 10  BLUE-KEY door at x=25 (short way back south)
         [ 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 5, 5, 0, 1], // 11
         [ 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1], // 12
-        [ 1, 0, 1, 0, 1, 0, 1, 1,10, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 1], // 13  plain door into HUB
+        [ 1, 0, 1, 0, 1, 0, 1, 1,10, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1], // 13  plain door into HUB
         [ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 14  HUB main passage
         [ 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1], // 15
         [ 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1], // 16
@@ -1986,7 +1994,7 @@ function makeDoomPipelineBlock11() {
         [ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 20  south corridor
         [ 1, 0, 4, 4, 4, 0, 1, 1, 1, 1, 1, 1, 1, 0, 5, 5, 5, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1], // 21  shower S-west, vending S-center
         [ 1, 0, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 22
-        [ 1, 0, 4, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 0, 5, 5, 5, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1], // 23
+        [ 1, 0, 4, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 0, 5, 0, 5, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1], // 23  vending alcove opens south
         [ 1, 0, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 24  spawn corridor east
         [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], // 25
     ];
@@ -1997,7 +2005,9 @@ function makeDoomPipelineBlock11() {
         music: 'bossRushMode',     // R427: faster electronic track for Doom pace
         bgKey: 'bg_sewer',
         doomMap: M,
-        doomStart: { x: 1.5, y: 24.5 },     // R428: spawn far south-west
+        // R428: spawn far south-west. Facing up the west corridor: the default
+        // (east) put the player's nose against a wall.
+        doomStart: { x: 1.5, y: 24.5, angle: -Math.PI / 2 },
         exitAt: { x: 29, y: 6 },             // boss arena, far east
         nextStage: 5,
         ambientProps: [],
@@ -2022,16 +2032,18 @@ function makeDoomPipelineBlock11() {
             // ---- SWITCH ROOM (col 4, row 17) — flips plain doors ----
             // Reached via plain door at col 4, row 19. Switch tile at (4,17).
             { kind: 'ammo', x: 4.5, y: 16.5, weapon: 'shotgun', amount: 24 },
+            // The first door a player meets has something worth opening it for
+            { kind: 'weapon', x: 3.5, y: 18.5, weapon: 'chainsaw' },
             // ---- CENTRAL HUB (row 14, central corridor through zigzag) ----
             { kind: 'clone', x: 11.5, y: 14.5 },
             { kind: 'clone', x: 17.5, y: 14.5 },
             { kind: 'health', x: 21.5, y: 14.5, amount: 4 },
             // ---- CENTRAL ZIGZAG PIPE MAZE (rows 7-13) — patrolling clones ----
-            { kind: 'clone', x: 8.5, y: 12.5 },
+            { kind: 'clone', x: 9.5, y: 12.5 },
             { kind: 'clone', x: 12.5, y: 8.5 },
             { kind: 'clone', x: 18.5, y: 10.5 },
-            { kind: 'clone', x: 22.5, y: 12.5 },
-            { kind: 'ammo', x: 14.5, y: 8.5, weapon: 'mg', amount: 30 },
+            { kind: 'clone', x: 23.5, y: 12.5 },
+            { kind: 'ammo', x: 15.5, y: 8.5, weapon: 'mg', amount: 30 },
             // ---- NORTH-WEST CLONE-TANK GALLERY (rows 2-4, cols 9-15) ----
             // 4 glass tanks visible; clones spawn in front. RED KEY in here.
             { kind: 'key', color: 'red', x: 12.5, y: 3.5 },
@@ -2046,16 +2058,17 @@ function makeDoomPipelineBlock11() {
             // ---- NORTH-EAST CORRIDOR (cols 26-30) ----
             // BLUE KEY in this section
             { kind: 'key', color: 'blue', x: 28.5, y: 4.5 },
-            { kind: 'clone', x: 28.5, y: 3.5 },
+            { kind: 'clone', x: 28.5, y: 2.5 },
             { kind: 'ammo', x: 28.5, y: 1.5, weapon: 'shotgun', amount: 12 },
             // ---- BOSS ARENA (east, rows 5-13, col 24-30) — gated by RED+BLUE ----
-            { kind: 'health', x: 26.5, y: 8.5, amount: 4 },
+            { kind: 'health', x: 30.5, y: 8.5, amount: 4 },
+            { kind: 'health', x: 25.5, y: 9.5, amount: 4 },      // outside the arena door
             { kind: 'ammo', x: 27.5, y: 12.5, weapon: 'shotgun', amount: 24 },
             // R451: exploding barrels — tactical cover + damage tool
-            { kind: 'barrel', x: 26.5, y: 6.5 },
-            { kind: 'barrel', x: 29.5, y: 6.5 },
-            { kind: 'barrel', x: 26.5, y: 11.5 },
-            { kind: 'barrel', x: 29.5, y: 11.5 },
+            { kind: 'barrel', x: 27.5, y: 6.5 },
+            { kind: 'barrel', x: 30.5, y: 6.5 },
+            { kind: 'barrel', x: 27.5, y: 11.5 },
+            { kind: 'barrel', x: 30.5, y: 11.5 },
             { kind: 'boss', x: 28.5, y: 8.5 },
         ],
     };
@@ -2079,25 +2092,29 @@ function makeDoomFloor11() {
     //   BLUE:   in east server hub
     //   Boss door at north center: needs RED + BLUE together; YELLOW gates
     //   entry to the upper exec wing where you find the others.
+    //
+    // R728: made true. YELLOW opens the vault that holds BLUE (it used to need
+    // BLUE itself, with a solid wall behind the door), RED and BLUE stand one
+    // behind the other at the boss door, and the BFG room has a door.
     const M = [
         // 0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
         [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], // 0
         [ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 1  BOSS CHAMBER
         [ 1, 0, 3, 0, 0, 0, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 3, 0, 0, 0, 3, 0, 1], // 2
         [ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 5, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 5, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 3
-        [ 1, 0, 3, 0, 0, 0, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 3, 0, 0, 0, 3, 0, 1], // 4
-        [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,12,14, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], // 5  R430: RED door (col 19) + BLUE door (col 20) — player MUST have both to pass through to boss
+        [ 1, 0, 3, 0, 0, 0, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,14, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 3, 0, 0, 0, 3, 0, 1], // 4  BLUE door (col 19), right behind the RED one
+        [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,12, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], // 5  RED door (col 19) — player MUST have both to pass through to boss
         [ 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 6  upper hallway
         [ 1, 0, 3, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1], // 7
         [ 1, 0, 3, 0, 0, 0, 0, 1, 0, 1, 0, 0, 5, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 5, 5, 5, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 8  exec wing (left) + server hub (mid) + east bathroom strip
-        [ 1, 0, 0, 0, 0, 0, 0,10, 0, 0, 0, 0, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,14, 5, 0, 0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 9  exec door (10) + BLUE door (14) into server hub
+        [ 1, 0, 0, 0, 0, 0, 0,10, 0, 0, 0, 0, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,13, 0, 0, 0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 9  exec door (10) + YELLOW door (13) into the vending vault (BLUE key)
         [ 1, 0, 3, 0, 0, 0, 0, 1, 0, 1, 0, 0, 5, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 5, 5, 5, 5, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1], // 10
         [ 1, 0, 3, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1], // 11
         [ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4, 4, 0, 1, 0, 0, 1], // 12  central passage + NE bathroom block + 4 = red key area
         [ 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0,20, 0, 1, 0,13, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 4, 0, 0, 0, 0, 0, 1], // 13  switch room + YELLOW DOOR (13) gates upper exec
         [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 4, 0, 0, 0, 0, 0, 1], // 14
         [ 1, 0, 0, 0, 0, 1, 0, 4, 4, 4, 4, 0, 1, 0, 4, 0, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 4, 4, 0, 0, 0, 0, 1], // 15  west bathroom (BFG secret) + central bathroom strip + east bathroom continued
-        [ 1, 0, 0, 0, 0, 1, 0, 4, 0, 0, 4, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 16
+        [ 1, 0, 0, 0, 0, 1, 0, 4, 0, 0,10, 0, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], // 16  door (10) into the BFG room
         [ 1, 0, 1, 1, 0, 1, 0, 4, 0, 0, 4, 0, 1, 0, 4, 0, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1], // 17
         [ 1, 0, 1, 0, 0, 0, 0, 4, 4, 4, 4, 0, 1, 0, 4, 4, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1], // 18
         [ 1, 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0, 0, 1], // 19  CUBICLE FARM begins
@@ -2138,28 +2155,28 @@ function makeDoomFloor11() {
             { kind: 'clone', x: 12.5, y: 29.5 },
             { kind: 'clone', x: 28.5, y: 29.5 },
             // ---- CUBICLE FARM (rows 21-28) — full of patrolling clones ----
-            { kind: 'clone', x: 7.5, y: 28.5 },
+            { kind: 'clone', x: 6.5, y: 28.5 },
             { kind: 'clone', x: 11.5, y: 26.5 },
             { kind: 'clone', x: 17.5, y: 24.5 },
             { kind: 'clone', x: 24.5, y: 26.5 },
             { kind: 'clone', x: 30.5, y: 22.5 },
             { kind: 'clone', x: 4.5, y: 24.5 },
             { kind: 'health', x: 35.5, y: 28.5, amount: 4 },
-            { kind: 'ammo', x: 8.5, y: 22.5, weapon: 'mg', amount: 30 },
+            { kind: 'ammo', x: 9.5, y: 22.5, weapon: 'mg', amount: 30 },
+            { kind: 'weapon', x: 20.5, y: 22.5, weapon: 'chainsaw' },
             { kind: 'ammo', x: 27.5, y: 24.5, weapon: 'shotgun', amount: 12 },
-            // ---- WEST BATHROOM SECRET (rows 15-18, cols 7-10) — BFG behind switch ----
-            // Switch at (18,13). Player needs to find west bathroom + flip
-            // switch to open the central bathroom's locked door (10 tile at 19,13).
+            // ---- WEST BATHROOM SECRET (rows 15-18, cols 7-10) — BFG ----
+            // Behind the plain door at (10,16). The switch at (18,13) opens it too.
             { kind: 'weapon', x: 8.5, y: 17.5, weapon: 'bfg' },           // SECRET BFG
-            { kind: 'health', x: 8.5, y: 15.5, amount: 4 },
+            { kind: 'health', x: 9.5, y: 17.5, amount: 4 },
             { kind: 'clone', x: 8.5, y: 16.5 },
             // ---- CENTRAL BATHROOM (rows 15-18, cols 14-15) ----
-            { kind: 'clone', x: 14.5, y: 17.5 },
-            { kind: 'ammo', x: 14.5, y: 16.5, weapon: 'shotgun', amount: 12 },
+            { kind: 'clone', x: 13.5, y: 17.5 },
+            { kind: 'ammo', x: 15.5, y: 16.5, weapon: 'shotgun', amount: 12 },
             // ---- EAST BATHROOM (rows 12-15, cols 33-35) — RED KEY ----
             { kind: 'key', color: 'red', x: 34.5, y: 14.5 },
             { kind: 'clone', x: 34.5, y: 13.5 },
-            { kind: 'clone', x: 34.5, y: 15.5 },
+            { kind: 'clone', x: 35.5, y: 15.5 },
             { kind: 'health', x: 34.5, y: 16.5, amount: 4 },
             // ---- CENTRAL HALLWAY (row 12, 14) — passage between bathrooms + hub ----
             { kind: 'clone', x: 18.5, y: 14.5 },
@@ -2171,16 +2188,16 @@ function makeDoomFloor11() {
             { kind: 'key', color: 'yellow', x: 3.5, y: 9.5 },              // YELLOW KEY
             { kind: 'clone', x: 4.5, y: 9.5 },
             { kind: 'weapon', x: 4.5, y: 11.5, weapon: 'shotgun' },        // shotgun pickup
-            { kind: 'ammo', x: 2.5, y: 8.5, weapon: 'shotgun', amount: 24 },
+            { kind: 'ammo', x: 3.5, y: 8.5, weapon: 'shotgun', amount: 24 },
             // ---- SERVER HUB (rows 7-10, cols 9-29) ----
             { kind: 'clone', x: 10.5, y: 8.5 },
             { kind: 'clone', x: 17.5, y: 9.5 },
             { kind: 'clone', x: 20.5, y: 8.5 },
-            { kind: 'clone', x: 26.5, y: 10.5 },
+            { kind: 'clone', x: 26.5, y: 9.5 },
             // BLUE KEY — east server hub
             { kind: 'key', color: 'blue', x: 27.5, y: 9.5 },               // BLUE KEY
             { kind: 'health', x: 19.5, y: 9.5, amount: 4 },
-            { kind: 'ammo', x: 16.5, y: 7.5, weapon: 'shotgun', amount: 12 },
+            { kind: 'ammo', x: 15.5, y: 7.5, weapon: 'shotgun', amount: 12 },
             // ---- UPPER HALLWAY (row 6) leading to boss door ----
             { kind: 'clone', x: 11.5, y: 6.5 },
             { kind: 'clone', x: 25.5, y: 6.5 },
@@ -2191,14 +2208,14 @@ function makeDoomFloor11() {
             { kind: 'boss', x: 20.5, y: 2.5 },
             { kind: 'ammo', x: 38.5, y: 1.5, weapon: 'shotgun', amount: 24 },
             { kind: 'ammo', x: 1.5, y: 1.5, weapon: 'shotgun', amount: 24 },
-            { kind: 'health', x: 20.5, y: 4.5, amount: 4 },
+            { kind: 'health', x: 15.5, y: 4.5, amount: 4 },
             // R451: exploding barrels arranged around boss arena
             { kind: 'barrel', x: 12.5, y: 1.5 },
             { kind: 'barrel', x: 17.5, y: 3.5 },
             { kind: 'barrel', x: 23.5, y: 3.5 },
             { kind: 'barrel', x: 28.5, y: 1.5 },
-            { kind: 'barrel', x: 10.5, y: 3.5 },
-            { kind: 'barrel', x: 30.5, y: 3.5 },
+            { kind: 'barrel', x: 9.5, y: 3.5 },
+            { kind: 'barrel', x: 31.5, y: 3.5 },
         ],
     };
 }
@@ -2706,12 +2723,18 @@ function makeBeatEmUpBallmer() {
                 { type: 'helicopter', side: 'right', depth: 0.2 },
             ]},
             // Final wave: Ballmer himself + escort. isBoss=true gives him
-            // 3x HP + the boss HP-bar at the bottom of the screen.
+            // 2.4x HP + the boss HP-bar at the bottom of the screen. It was 3x
+            // while he could not hit back.
             // 1.4x size makes him visually distinct from the brawler grunts.
             { spawns: [
-                { type: 'brawler',    side: 'right', depth: 0.5, isBoss: true, name: 'BALLMER', hpMul: 3, wMul: 1.4, hMul: 1.4 },
+                { type: 'brawler',    side: 'right', depth: 0.5, isBoss: true, name: 'BALLMER', hpMul: 2.4, wMul: 1.4, hMul: 1.4 },
                 { type: 'scavenger',  side: 'left',  depth: 0.7 },
             ]},
+        ],
+        // One heart for the staff, one that is still on screen for Ballmer.
+        pickupSpawns: [
+            { x: 90,  y: 182, type: 'LIFE' },
+            { x: 250, y: 176, type: 'LIFE' },
         ],
         clearText: 'BOARDROOM CLEARED',
         bossDisplayName: 'BALLMER',
@@ -2839,7 +2862,7 @@ function makeBeatEmUpMechaGates() {
             // Wave 3 — mid-stage MINI BRUTE breather
             { spawns: [
                 { type: 'brawler',   side: 'right', depth: 0.5,
-                  name: 'BRUTE', hpMul: 2.5, wMul: 1.4, hMul: 1.4 },
+                  name: 'BRUTE', hpMul: 2, wMul: 1.4, hMul: 1.4 },
                 { type: 'scavenger', side: 'left',  depth: 0.7 },
             ]},
             // Wave 4 — drone storm + chopper warning (foreshadow)
@@ -2859,7 +2882,7 @@ function makeBeatEmUpMechaGates() {
             // Wave 6 — MECHA-GATES PHASE 1 LANDS
             { spawns: [
                 { type: 'brawler',   side: 'right', depth: 0.5, isBoss: true,
-                  name: 'MECHA-GATES', hpMul: 5, wMul: 2.6, hMul: 2.6,
+                  name: 'MECHA-GATES', hpMul: 4, wMul: 2.6, hMul: 2.6,
                   isMechaPhase1: true },
             ]},
             // Wave 7 — interstitial: drones harass between phases
@@ -2871,7 +2894,7 @@ function makeBeatEmUpMechaGates() {
             // Wave 8 — MECHA-GATES PHASE 2 (pilot exposed) FINALE
             { spawns: [
                 { type: 'brawler',   side: 'right', depth: 0.5, isBoss: true,
-                  name: 'MECHA-GATES / EXPOSED', hpMul: 3, wMul: 1.4, hMul: 1.4,
+                  name: 'MECHA-GATES / EXPOSED', hpMul: 2.6, wMul: 1.4, hMul: 1.4,
                   isMechaPhase2: true },
             ]},
         ],
@@ -2891,13 +2914,17 @@ function makeBeatEmUpMechaGates() {
             { x: GAME.W * 4.0, wave: 5 },
             { x: GAME.W * 4.6, wave: 6 },
         ],
+        // y is where it lies on the street. From the second fight on, every stop
+        // has something on screen, and the boss has the most. Guns are jammed
+        // here, so there are no weapons to find, only hearts and throws.
         pickupSpawns: [
-            { x: 120,  y: 100, type: 'HOMING' },
-            { x: 380,  y: 100, type: 'LIFE' },
-            { x: 620,  y: 100, type: 'GRENADE' },
-            { x: 860,  y: 100, type: 'LIFE' },
-            { x: 1100, y: 100, type: 'HOMING' },
-            { x: 1340, y: 100, type: 'LIFE' },
+            { x: 600,  y: 180, type: 'LIFE' },
+            { x: 780,  y: 184, type: 'LIFE' },
+            { x: 940,  y: 178, type: 'GRENADE' },
+            { x: 1120, y: 174, type: 'LIFE' },
+            { x: 1290, y: 186, type: 'LIFE' },
+            { x: 1330, y: 176, type: 'GRENADE' },
+            { x: 1410, y: 172, type: 'LIFE' },
         ],
         clearText: 'YOU ARE THE LAST CLIPPY',
         bossDisplayName: 'MECHA-GATES',
