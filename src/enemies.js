@@ -328,9 +328,9 @@ class Bullet {
             return;
         }
         // R632: proximity mine. It falls under gravity until it meets the ground,
-        // then sits inert (vx=vy=0) while its arm-timer counts down. life never
-        // expires on its own — _mineLife holds it indefinitely until it ARMS and
-        // the manager's proximity check trips it (or a player bullet shoots it).
+        // then sits inert (vx=vy=0) while its arm-timer counts down, until the
+        // manager's proximity check trips it, a player bullet shoots it, or its
+        // life (tpl.mineLife) runs out and it is gone without a bang.
         // The actual proximity-detonation is in the manager loop (it needs the
         // player ref Bullet.update lacks), mirroring the mortar/shell split.
         if (this._mine) {
@@ -360,7 +360,6 @@ class Bullet {
                 }
             }
             if (this._mineArm > 0) this._mineArm--;     // arming countdown
-            this.life = this._mineLife || 600;          // hold; never natural-expire
             return;                                      // skip the wall-divot path
         }
         if (level.isSolid(this.x, this.y)) {
@@ -536,8 +535,6 @@ class Bullet {
         if (this._mine) {
             if (drawHazard(ctx, camera, this, sprites, reducedMotion)) return;
             const armed = this._mineArm <= 0;
-            // Mine life is held constant by update(), so using life as a
-            // blink clock left the armed indicator permanently dark.
             const blink = reducedMotion || (armed
                 ? (Math.floor(this.age / 8) % 2) === 0
                 : (Math.floor(this.age / 16) % 2) === 0);
@@ -1223,7 +1220,6 @@ class Enemy {
         mine._mine = true;
         mine._mineArm = tpl.mineArm;
         mine._mineTrigger = tpl.mineTrigger;
-        mine._mineLife = tpl.mineLife;
         mine._mineSettled = false;
         mine._splashR = tpl.splashR;
         mine._splashShots = tpl.splashShots;
@@ -1254,7 +1250,6 @@ class Enemy {
         mine._mine = true;
         mine._mineArm = 0;                 // live immediately — the trap is sprung
         mine._mineTrigger = tpl.mineTrigger;
-        mine._mineLife = tpl.mineLife;
         mine._mineSettled = true;          // no settle bounce; it's planted
         mine._splashR = tpl.splashR;
         mine._splashShots = tpl.splashShots;
@@ -4148,7 +4143,8 @@ export class EnemyManager {
                         this.bullets.splice(si, 1);        // shell is spent
                         particles.floatingText(sx, sy - 8, 'INTERCEPT', '#80e0ff', 28, -0.5, 1);
                         pl.onBulletHit?.(b, null, false);
-                        if (!b.piercing) pl.bullets.splice(bi, 1);
+                        // onBulletHit has taken it out already; what sits there now is another one.
+                        if (!b.piercing && pl.bullets[bi] === b) pl.bullets.splice(bi, 1);
                         break;
                     }
                 }
@@ -4238,7 +4234,7 @@ export class EnemyManager {
                         this.bullets.splice(mi, 1);
                         particles.floatingText(mine.x, mine.y - 8, 'CLEAR', '#80e0ff', 26, -0.5, 1);
                         pl.onBulletHit?.(b, null, false);
-                        if (!b.piercing) pl.bullets.splice(bi, 1);
+                        if (!b.piercing && pl.bullets[bi] === b) pl.bullets.splice(bi, 1);
                         shot = true;
                         break;
                     }
@@ -4496,9 +4492,14 @@ export class EnemyManager {
         for (const b of said.sort((p, q) => p.life - q.life)) {
             if (placed.length === 2) break;
             const w = Math.max(24, b.text.length * 6 + 7);
-            const x = Math.round(Math.max(3, Math.min(GAME.W - w - 3, b.x - w / 2)));
-            let y = Math.max(31, Math.round(b.y) - 20);
-            while (placed.some((o) => Math.abs(o.y - y) < 12 && x < o.x + o.w + 1 && o.x < x + w + 1)) y -= 12;
+            // Left of Clippy's face while that is up: the HUD goes over everything here.
+            const face = this.dangerFace;
+            const across = (y) => {
+                const right = face && y < face.y + face.h + 1 && y + 14 > face.y ? face.x - 1 : GAME.W - 3;
+                return Math.round(Math.max(3, Math.min(right - w, b.x - w / 2)));
+            };
+            let y = Math.max(31, Math.round(b.y) - 20), x = across(y);
+            while (placed.some((o) => Math.abs(o.y - y) < 12 && x < o.x + o.w + 1 && o.x < x + w + 1)) x = across(y -= 12);
             if (y < 31) continue;
             placed.push({ x, y, w });
             // The tail points at him even when the bubble had to move inwards.

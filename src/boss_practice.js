@@ -298,7 +298,7 @@ export class BossPractice {
         const ctx = this.game.ctx;
         drawText(ctx, `${BOSS_PRACTICE_CATALOG.length} PLATFORM BOSSES / SOLO`, 128, 53, '#7295a9', 1, 'center');
         // Boss has a dedicated full-width row; no label/name overlap at 256px.
-        this._row(PRACTICE_SCENES.MENU, 0, this.menuIndex === 0, 68, '', `< ${this.entry.name} >`);
+        this._row(PRACTICE_SCENES.MENU, 0, this.menuIndex === 0, 68, 'BOSS', `< ${this.entry.name} >`);
         drawText(ctx, this.isUnlocked() ? `${this.bossIndex + 1}/${BOSS_PRACTICE_CATALOG.length}  READY TO PRACTICE` : 'LOCKED / ENCOUNTER IN CAMPAIGN',
             128, 88, this.isUnlocked() ? '#78c6a0' : '#d4927e', 1, 'center');
         this._row(PRACTICE_SCENES.MENU, 1, this.menuIndex === 1, 106, 'WEAPON', WEAPONS[this.weaponIndex]);

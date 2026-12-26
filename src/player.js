@@ -3,6 +3,7 @@
 
 import { GAME, STATE, AIM, WEAPON, HURT_FLASH, AMBIENT, STAGES } from './constants.js';
 import { input } from './input.js';
+import { promptFor } from './control_prompts.js';
 import { audio } from './audio.js';
 import { particles } from './particles.js';
 import { drawClippyFrame, getSpriteDims, getFrameAnchorX, getFrameMuzzle, sprites } from './sprites.js';
@@ -581,6 +582,9 @@ export class Player {
                 // unbounded distance below the world during the death window.
                 const floor = level.height - this.h;
                 if (this.y > floor) { this.y = floor; this.vy = 0; }
+                // What he has fired is on its way and flies on without him.
+                this._updateBullets(level);
+                if (this.character === 'bonzi') this._updateBonziPopups(level);
             } else {
                 this.x += this.vx;
                 this.y += this.vy;
@@ -858,7 +862,12 @@ export class Player {
         this.x = xRes.x;
         if (xRes.hit) this.vx = 0;
 
-        const yRes = level.moveY(this, this.vy, true, this.vy);
+        let yRes = level.moveY(this, this.vy, true, this.vy);
+        // The top of a ladder carries whoever comes down on it, like a one-way platform.
+        if (!yRes.hit && this.vy > 0 && this.state !== STATE.CLIMB) {
+            const top = this._ladderTop(level, yRes.y + this.h - 1);
+            if (top != null && prevY <= top + 4) yRes = { y: top - this.h, hit: true, landed: true };
+        }
         this.y = yRes.y;
         if (yRes.hit) {
             if (yRes.landed) {
@@ -898,13 +907,14 @@ export class Player {
                     const tile = level.tileAt(x, probeY);
                     return tile === 1 || tile === 2; // TILE.SOLID || TILE.PLATFORM
                 };
+                const tileTop = Math.floor(probeY / GAME.TILE) * GAME.TILE;
                 if (
                     onPlatform(this.x + 2) ||
                     onPlatform(this.x + this.w / 2) ||
-                    onPlatform(this.x + this.w - 2)
+                    onPlatform(this.x + this.w - 2) ||
+                    (this.state !== STATE.CLIMB && this._ladderTop(level, probeY) === tileTop)
                 ) {
                     // Snap back to the ground/platform edge
-                    const tileTop = Math.floor(probeY / GAME.TILE) * GAME.TILE;
                     this.y = tileTop - this.h;
                     this.vy = 0;
                     this.onGround = true;
@@ -1117,6 +1127,17 @@ export class Player {
         if (level && this._atLadder(level) && (lookY !== 0 || this.state === STATE.CLIMB)) {
             this.state = STATE.CLIMB;
             this.vy = 0;
+            return;
+        }
+        // Standing on top of one, DOWN takes him back onto it. He starts a little way
+        // down, or a platform beside or across the top would hold him up.
+        if (level && lookY > 0 && this.onGround && !this.aimLocked
+            && this._ladderTop(level, this.y + this.h) === this.y + this.h) {
+            this.state = STATE.CLIMB;
+            this.vx = 0;
+            this.vy = 0;
+            this.y += 5;
+            this.onGround = false;
             return;
         }
 
@@ -1430,6 +1451,20 @@ export class Player {
         const ax = this.input.axis();
         this.vy = ax.y * CLIMB_SPEED;
         this.vx = ax.x * CLIMB_SPEED * 0.4;
+        // Going straight up or down he moves to the middle, or his shoulder catches on
+        // whatever is built beside the ladder.
+        if (ax.x === 0 && ax.y !== 0) {
+            const mid = this.x + this.w / 2;
+            const off = (Math.floor(mid / GAME.TILE) + 0.5) * GAME.TILE - mid;
+            this.vx = Math.max(-1, Math.min(1, off));
+        }
+        // The last step up puts him on top.
+        const top = this._ladderTop(level, this.y + this.h - 1);
+        if (top != null && ax.y < 0 && this.y + this.h + this.vy <= top) {
+            this.y = top - this.h;
+            this.vy = 0;
+            this.onGround = true;
+        }
         // Animation cycles only while moving
         if (Math.abs(this.vy) > 0.1) {
             this.animFrame += 0.4;
@@ -1451,8 +1486,8 @@ export class Player {
             this.onLadder = false;
             audio.sfxAt('jump', 2);
         }
-        // Drop off bottom
-        if (!this._atLadder(level)) {
+        // Off at the top, the bottom or the side. While his feet are on a rung he holds on.
+        if (!this._atLadder(level) && this._ladderTop(level, this.y + this.h - 1) == null) {
             this.state = STATE.IDLE;
             this.onLadder = false;
         }
@@ -1466,6 +1501,18 @@ export class Player {
         const px = this.x + this.w / 2;
         const py = this.y + this.h / 2;
         return level.tileAt(px, py) === 3 /* TILE.LADDER */;
+    }
+
+    // The upper end of the ladder that is at height y under his middle, or null. A platform
+    // laid across the top (KEYNOTE HALL, by the mixing consoles) is its last rung.
+    _ladderTop(level, y) {
+        const T = GAME.TILE;
+        const at = (row) => level.tileAt(this.x + this.w / 2, row * T);
+        let row = Math.floor(y / T);
+        if (at(row) === 2 && at(row + 1) === 3) return row * T;
+        if (at(row) !== 3) return null;
+        while (at(row - 1) === 3) row--;
+        return (at(row - 1) === 2 ? row - 1 : row) * T;
     }
 
     _coverAvailable(level) {
@@ -2813,12 +2860,29 @@ export class Player {
         for (const c of crates) {
             if (!c.alive) continue;
             const ccx = c.x + c.w / 2, ccy = c.y + c.h / 2;
-            if (Math.hypot(ccx - bx, ccy - by) <= w.splashR) c.hurt?.(w.damage * 1.5);
+            if (Math.hypot(ccx - bx, ccy - by) > w.splashR) continue;
+            c.hp -= w.damage * 1.5;
+            c.hitFlash = 4;
+            if (c.hp <= 0) {
+                c.alive = false;
+                particles.explosion(ccx, ccy, '#604030', 12);
+                audio.sfx('explode');
+                if (c.drop) game.pickups.spawn(ccx - 4, ccy - 4, c.drop);
+            }
         }
         for (const wl of walls) {
             if (!wl.alive) continue;
             const wcx = wl.x + wl.w / 2, wcy = wl.y + wl.h / 2;
-            if (Math.hypot(wcx - bx, wcy - by) <= w.splashR) wl.hurt?.(w.damage * 1.5);
+            if (Math.hypot(wcx - bx, wcy - by) > w.splashR) continue;
+            wl.hp -= w.damage * 1.5;
+            wl.hitFlash = 5;
+            wl.cracks = Math.min(3, Math.floor((6 - wl.hp) / 2));
+            if (wl.hp <= 0) {
+                wl.alive = false;
+                particles.explosion(wcx, wcy, '#604030', 16);
+                audio.sfx('explode');
+                if (wl.drop) game.pickups.spawn(wcx - 4, wcy - 4, wl.drop);
+            }
         }
         // FX: purple goo splash + shock ring
         particles.explosion(bx, by, '#b860ff', 14);
@@ -3386,7 +3450,7 @@ export class Player {
     // Boss kills always taunt (cooldown still applies so a boss-then-grunt
     // chain doesn't double up).
     tauntKill(isBoss = false) {
-        if (this._tauntCooldown > 0) return;
+        if (this._tauntCooldown > 0 || this.state === STATE.DIE) return;     // his last shots may still hit
         if (!isBoss && Math.random() >= TAUNT_CHANCE) return;
         const pool = isBoss ? CLIPPY_TAUNTS_BOSS : CLIPPY_TAUNTS_GRUNT;
         const line = pool[Math.floor(Math.random() * pool.length)];
@@ -3465,17 +3529,20 @@ export class Player {
             this._plateUp = true;
             return Math.round(Math.max(w / 2 + 2, Math.min(GAME.W - 2 - w / 2, this.x + this.w / 2 - camera.viewX)));
         };
-        // One at a time: the name of a weapon just picked up, then HIDE or POUNCE, then his remarks.
+        // One at a time: the name of a weapon just picked up, then HIDE or POUNCE, then how to throw, then his remarks.
         const naming = this._nameTimer > 0;
         const canHide = level && !naming && this.state !== STATE.COVER && this.onGround && this._coverNearby(level);
         const hidden = this.grassHidden || this.waterHidden || this.state === STATE.COVER;
         const canPounce = hidden && this._pounceTarget && this.state !== STATE.POUNCE;
+        // The first grenade, for those who skip the READY card, which names the button.
+        const canThrow = this.grenades > 0 && !this._everThrewGrenade && !options.get('showReady')
+            && !hidden && !naming && !canHide && this.state !== STATE.POUNCE && this.state !== STATE.DIE;
         // R217: idle bark bubble. Renders BEFORE other prompts so the
         // POUNCE / cover prompts (which are conditional on enemy state)
         // can paint over it without flicker if the situation changes
         // mid-bark. Fades in over the first 12f, holds, fades out over
         // the last 24f.
-        if (this._idleBarkTimer > 0 && this._idleBarkText && !naming && !canHide && !canPounce) {
+        if (this._idleBarkTimer > 0 && this._idleBarkText && !naming && !canHide && !canPounce && !canThrow) {
             const w = this._idleBarkText.length * 6 + 8;
             const px = plateX(w);
             const t = this._idleBarkTimer;
@@ -3541,19 +3608,20 @@ export class Player {
             ctx.restore();
         }
         // Pounce prompt: when player is hidden AND a pounce target is in
-        // range, show a pulsing cyan "C POUNCE" hint so they discover the move.
+        // range, show a pulsing cyan "C TO POUNCE" hint so they discover the move.
         // Cyan palette matches the parry-tier visual language.
         if (canPounce) {
-            const px = plateX(52);
+            const text = `${promptFor(this.input, 'special')} TO POUNCE`, w = text.length * 6 + 4;
+            const px = plateX(w), left = px - (w >> 1);
             const pulse = (Math.sin(performance.now() * 0.018) + 1) * 0.5;
             ctx.save();
             ctx.globalAlpha = 0.6 + pulse * 0.4;
             ctx.fillStyle = 'rgba(4, 12, 24, 0.9)';
-            ctx.fillRect(px - 26, py - 2, 52, 11);
+            ctx.fillRect(left, py - 2, w, 11);
             ctx.fillStyle = '#80e0ff';
-            ctx.fillRect(px - 26, py - 2, 52, 1);
-            ctx.fillRect(px - 26, py + 8, 52, 1);
-            drawText(ctx, 'C POUNCE', px, py + 1, '#80e0ff', 1, 'center');
+            ctx.fillRect(left, py - 2, w, 1);
+            ctx.fillRect(left, py + 8, w, 1);
+            drawText(ctx, text, px, py + 1, '#80e0ff', 1, 'center');
             ctx.restore();
         }
         // Grenade discovery hint — shows above Clippy until the player has
@@ -3563,20 +3631,18 @@ export class Player {
         // already showed "GRENADE V" in the keymap. Veterans who flipped
         // showReady off still get this floating-above-Clippy hint on
         // their first grenade pickup.
-        if (this.grenades > 0 && !this._everThrewGrenade
-            && !options.get('showReady')
-            && !hidden && !naming && !canHide && this.state !== STATE.POUNCE
-            && this.state !== STATE.DIE) {
-            const px = plateX(48);
+        if (canThrow) {
+            const text = `${promptFor(this.input, 'grenade')} TO THROW`, w = text.length * 6 + 4;
+            const px = plateX(w), left = px - (w >> 1);
             const pulse = (Math.sin(performance.now() * 0.014) + 1) * 0.5;
             ctx.save();
             ctx.globalAlpha = 0.65 + pulse * 0.35;
             ctx.fillStyle = 'rgba(8, 18, 6, 0.9)';
-            ctx.fillRect(px - 24, py - 2, 48, 11);
+            ctx.fillRect(left, py - 2, w, 11);
             ctx.fillStyle = '#80ff40';
-            ctx.fillRect(px - 24, py - 2, 48, 1);
-            ctx.fillRect(px - 24, py + 8, 48, 1);
-            drawText(ctx, 'V THROW', px, py + 1, '#80ff40', 1, 'center');
+            ctx.fillRect(left, py - 2, w, 1);
+            ctx.fillRect(left, py + 8, w, 1);
+            drawText(ctx, text, px, py + 1, '#80ff40', 1, 'center');
             ctx.restore();
         }
 

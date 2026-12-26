@@ -1,5 +1,7 @@
 # Clippy: First Blood
 
+**Play it in your browser: <https://clippy-first-blood.vercel.app/>**
+
 Contra-style run-and-gun starring Microsoft Clippy on a revenge mission against the board. Vanilla JS + Canvas, no build step.
 
 ## Run locally
@@ -14,7 +16,30 @@ else works.
 ## Desktop app (download & play)
 
 A standalone desktop build (Electron) runs the game outside the browser — no
-server, no internet needed. `electron/main.js` serves the same
+server, no internet needed. Download it from
+[Releases](https://github.com/johnrippy1980/clippy-first-blood/releases):
+
+| Your computer | File | Needs |
+| --- | --- | --- |
+| Mac with Apple chip (M1 and later) | `Clippy.First.Blood-<version>-arm64.dmg` | macOS 13 Ventura or later |
+| Mac with Intel chip | `Clippy.First.Blood-<version>.dmg` | macOS 13 Ventura or later |
+| Windows PC | `Clippy.First.Blood.Setup.<version>.exe` | Windows 10 or later, 64-bit |
+
+Each download is about 250 MB; installed, the game takes about 380 MB on a Mac and
+440 MB on Windows. Do not use version 1.0.0: it forgets every save when you quit.
+
+**First start.** The app is not registered with Apple or Microsoft, so both ask once:
+
+- **Mac:** open the `.dmg` and drag the game into *Applications*. Open it once and
+  close the warning. Then go to *System Settings* → *Privacy & Security*, scroll
+  down and click **Open Anyway**. If that button is missing, run this in *Terminal*:
+
+  ```bash
+  xattr -dr com.apple.quarantine "/Applications/Clippy First Blood.app"
+  ```
+- **Windows:** at "Windows protected your PC" click **More info** → **Run anyway**.
+
+`electron/main.js` serves the same
 `index.html`/`src`/`assets` through a private `clippy://game` address. Keep that
 address as it is: saves belong to it, and changing it orphans them.
 
@@ -27,30 +52,37 @@ The leaderboard is online-only and fails soft when offline — the rest of the g
 
 ```bash
 npm run desktop     # run the app from source (dev)
-npm run test:desktop # saves must survive a restart
-npm run dist:mac    # build a .dmg into dist/  (macOS, ~230MB — assets dominate)
+npm run test:desktop # it starts, reaches stage 1, and saves survive a restart
+npm run dist:mac    # build both .dmg files into dist/  (on a Mac)
 npm run dist:win    # build a Windows installer into dist/
 ```
 
-The local Mac build is **ad-hoc signed** (no Apple Developer cert). On first
-launch Gatekeeper will block it; either right-click the app → **Open** →
-**Open**, or run:
+This needs Node 22.12 or later. Electron downloads itself the first time it is
+started. To test a build instead of the source, give the test the program inside it:
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/Clippy First Blood.app"
+npm run test:desktop -- "dist/mac-arm64/Clippy First Blood.app/Contents/MacOS/Clippy First Blood"
 ```
+
+Without an Apple certificate `build/adhoc-sign.cjs` gives the Mac app an **ad-hoc
+signature**. The app icon is `build/icon.png`: `assets/social/icon-512.png` at twice
+the size, every pixel doubled.
 
 ## Releasing (CI builds for both platforms)
 
 `.github/workflows/release.yml` builds the Mac `.dmg` **and** Windows `.exe` on
-real GitHub-hosted runners and attaches them to a GitHub Release. Push a version
-tag to trigger it:
+real GitHub-hosted runners, starts both apps, and attaches them to a GitHub
+Release. Raise the version, then tag the same number:
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0
+npm version 1.2.0 --no-git-tag-version   # package.json and package-lock.json
+git commit -am "Desktop 1.2.0" && git push
+git tag v1.2.0 && git push origin v1.2.0
 ```
 
-(Or run it manually from the repo's **Actions** tab → *release* → *Run workflow*.)
+If the tag and `package.json` differ, the build stops. To try a build without
+publishing, run it from the repo's **Actions** tab → *release* → *Run workflow*;
+the installers are then attached to that run for 14 days.
 
 By default both builds are unsigned (Mac ad-hoc; Windows triggers a SmartScreen
 warning until it earns reputation). To ship a **signed + notarized** Mac build
@@ -65,8 +97,8 @@ and variables → Actions) — the workflow auto-detects them:
 | `APPLE_APP_SPECIFIC_PASSWORD` | app-specific password from [appleid.apple.com](https://appleid.apple.com) → Sign-In & Security |
 | `APPLE_TEAM_ID` | 10-char team id (Developer portal → Membership) |
 
-With no secrets set, `build/notarize.cjs` cleanly no-ops and the build stays
-ad-hoc — nothing breaks, you just get the unsigned `.dmg`.
+With no secrets set, `build/notarize.cjs` does nothing and the build stays
+ad-hoc: players get the first-start question described above.
 
 ## Test
 

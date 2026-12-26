@@ -198,9 +198,9 @@ const map = await page.evaluate(async () => {
 });
 check('swapping weapon no longer opens the map', map.swap.join() === '1,false', `weapon ${map.swap[0]}, map ${map.swap[1]}`);
 check('the map has its own button', map.open.join() === '1,true' && map.shut.join() === '1,false', JSON.stringify([map.open, map.shut]));
-check('and says which one', /^B /.test(map.closeKey) && /^LB /.test(map.closePad) && /^SHIELD /.test(map.closeTouch) && /^N /.test(map.closeRebound),
+check('and says which one', /^B /.test(map.closeKey) && /^LB /.test(map.closePad) && /^MAP /.test(map.closeTouch) && /^N /.test(map.closeRebound),
     [map.closeKey, map.closePad, map.closeTouch, map.closeRebound].join(' | '));
-for (const [dev, want] of Object.entries({ keyboard: [/TURN/, /Z .*DOOR/, /B .*MAP/, /CLICK/], gamepad: [/R STICK .*TURN/, /A .*DOOR/, /LB .*MAP/], touch: [/TURN/, /JUMP .*DOOR/, /SHIELD .*MAP/] })) {
+for (const [dev, want] of Object.entries({ keyboard: [/TURN/, /Z .*DOOR/, /B .*MAP/, /CLICK/], gamepad: [/R STICK .*TURN/, /A .*DOOR/, /LB .*MAP/], touch: [/TURN/, /USE .*DOOR/, /MAP SHOWS/] })) {
     check(`the opening hint is right on ${dev}`, map.hint[dev].ok && want.every((w) => w.test(map.hint[dev].text)), map.hint[dev].text);
 }
 

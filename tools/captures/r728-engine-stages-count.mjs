@@ -107,9 +107,10 @@ for (const [stage, name, hit] of [
         // Lose one life to a real hit.
         const e = engine(), p = e.player;
         p.iframes = 0; p.rageFrames = 0; p.rageUsedThisStage = true; p.hp = 1;
+        if (n === 25) p.lives = 0;                      // here his last one, to go through CONTINUE too
         (0, eval)(`(${hitSrc})`)(e);
         out.deaths = g.totalDeaths; out.lifetime = window.__achievements.stats.life.deaths;
-        if (g.transitionTarget === 'gameOver') {        // the turret has no spare lives
+        if (g.transitionTarget === 'gameOver') {        // see above
             step(40); out.over = g.scene; out.overScore = valueOf('SCORE');
             g.gameOverIndex = 0; step(1, 'start');
         }

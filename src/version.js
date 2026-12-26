@@ -2,7 +2,7 @@
 // Bump this in every release commit — tools/validate-assets.mjs fails the
 // test suite if it falls behind the newest R-tag in git history (the old
 // hardcoded stamp in game.js drifted R477 -> R658 before anyone noticed).
-export const RELEASE = 'R730';
+export const RELEASE = 'R731';
 
 // Browsers keep a picture for a day and may show it for a month after that (the
 // cache header in vercel.json), while new code reaches players within a minute. So

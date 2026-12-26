@@ -2,8 +2,9 @@
 // consistent and that the client-sent hash matches a server recomputation.
 // This is the "light version" — it stops casual fake submissions (someone
 // POSTing score=99999, time=1), not a determined attacker. Suspicious runs
-// are stored with verified=false rather than rejected, so they show on an
-// "unverified" board and can be reviewed manually.
+// that carry the game's signature are stored with verified=false rather than
+// rejected: no board shows them, but they can be reviewed manually. A run whose
+// signature does not match was not made by the game and is not stored at all.
 import { createHash } from 'node:crypto';
 
 // Must match the secret used client-side to sign submissions. Not a real
@@ -69,6 +70,7 @@ const MIN_TIME_TRIAL = 8 * 60;
 // value can be stored. Whether the run is believable is validateRun's job.
 const INT_MAX = 2_147_483_647;               // Postgres INTEGER
 const CLEAN = /^[\w .:-]{1,64}$/;
+const CHECKPOINT_KEY = /^\w{1,24}$/;         // the game sends stage4, wave12, timeTrial, death
 export function malformed(run) {
     if (!MODES.has(run.mode)) return 'unknown_mode';
     if (!CLEAN.test(run.runId)) return 'bad_run_id';
@@ -76,7 +78,7 @@ export function malformed(run) {
         if (!Number.isInteger(n) || Math.abs(n) > INT_MAX) return 'out_of_range';
     }
     for (const c of run.checkpoints) {
-        if (!c || typeof c !== 'object' || !CLEAN.test(String(c.key)) || !Number.isFinite(c.frame)) return 'bad_checkpoint';
+        if (!c || typeof c !== 'object' || typeof c.key !== 'string' || !CHECKPOINT_KEY.test(c.key) || !Number.isFinite(c.frame)) return 'bad_checkpoint';
     }
     return null;
 }
@@ -90,10 +92,12 @@ export function computeHash({ runId, mode, score, timeFrames, stagesCleared, che
     return createHash('sha256').update(payload).digest('hex');
 }
 
+export const isSigned = (run) => run.hash === computeHash(run);
+
 // Returns { verified: boolean, reason?: string }. Never throws on bad data —
-// returns verified:false so the run is stored but flagged.
+// returns verified:false so a signed run is stored but flagged.
 export function validateRun(run) {
-    const { mode, score, timeFrames, stagesCleared, checkpoints, hash } = run;
+    const { mode, score, timeFrames, stagesCleared, checkpoints } = run;
 
     if (!MODES.has(mode)) return { verified: false, reason: 'unknown_mode' };
     if (!Number.isFinite(score) || score < 0) return { verified: false, reason: 'bad_score' };
@@ -118,7 +122,7 @@ export function validateRun(run) {
     if (cps.length > MAX_CHECKPOINTS) return { verified: false, reason: 'trail_too_long' };
 
     // Hash must match — proves the trail wasn't hand-edited after signing.
-    if (hash !== computeHash(run)) return { verified: false, reason: 'hash_mismatch' };
+    if (!isSigned(run)) return { verified: false, reason: 'hash_mismatch' };
 
     if (cps.length === 0) return { verified: false, reason: 'no_checkpoints' };
 
@@ -180,6 +184,31 @@ function partitionKey(mode, raw) {
         return `${m[1]}W${m[2]}`;
     }
     return null;
+}
+
+// May a run still be posted to this daily or weekly board? The key is the
+// player's local date, which is at most one day ahead of the server's. Looking
+// back, the game keeps a run it could not send until its next visit however long
+// that takes, so the window is a year. `key` comes from partitionKey.
+const DAY_MS = 86_400_000;
+const DAYS_BACK = 366;
+export function openForPosting(mode, key, now = Date.now()) {
+    const today = Math.floor(now / DAY_MS) * DAY_MS;
+    const year = Number(key.slice(0, 4));
+    let first, last;
+    if (mode === 'daily') {
+        first = last = Date.UTC(year, Number(key.slice(4, 6)) - 1, Number(key.slice(6)));
+        // The 31st of February would silently become a day in March.
+        if (Number.isNaN(first) || new Date(first).toISOString().slice(0, 10).replaceAll('-', '') !== key) return false;
+    } else {
+        // Monday to Sunday. 4 January is always in week 1, and a week belongs to
+        // the year its Thursday is in, so not every year has a week 53.
+        const jan4 = Date.UTC(year, 0, 4);
+        first = jan4 + ((Number(key.slice(5)) - 1) * 7 - (new Date(jan4).getUTCDay() + 6) % 7) * DAY_MS;
+        last = first + 6 * DAY_MS;
+        if (new Date(first + 3 * DAY_MS).getUTCFullYear() !== year) return false;
+    }
+    return first <= today + DAY_MS && last >= today - DAYS_BACK * DAY_MS;
 }
 
 export { MODES, PARTITIONED_MODES, MAX_CHECKPOINTS, partitionKey };

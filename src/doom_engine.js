@@ -12,7 +12,7 @@ import { input } from './input.js';
 import { audio } from './audio.js';
 import { sprites } from './sprites.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
-import { actionPrompt } from './control_prompts.js';
+import { actionPrompt, firstPersonHelp } from './control_prompts.js';
 import { achievements } from './achievements.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { doomProjectileAlive, drawDoomProjectile } from './r724-doom-projectiles.js';
@@ -20,6 +20,7 @@ import { DoomDefeats, DoomHitMasks, drawDoomDefeat } from './r725-doom-defeats.j
 import { drawHurtEdge } from './combat_cues.js';
 import { drawLives } from './hud.js';
 import { DoomPartner } from './doom_partner.js';
+import { relicDamage, relicHurt, relicSpeed, relicWait } from './relics.js';
 
 const W = GAME.W;
 const H = GAME.H;
@@ -33,7 +34,7 @@ const FOV = Math.PI / 3;            // 60° — matches Doom 1
 const MOVE_SPEED = 0.06;            // tiles per frame
 const STRAFE_SPEED = 0.05;
 const TURN_SPEED = 0.045;           // radians per frame
-const prompt = action => actionPrompt(action, { compact: true });
+const prompt = action => actionPrompt(action, { compact: true, scene: 'doomPlay' });
 // R723: art follows the shot, not its warning. This visual clock never
 // gates combat: six firing frames followed by six resting-body frames.
 const BOSS_FIRE_ART_FRAMES = 6;
@@ -178,7 +179,7 @@ export class DoomEngine {
         this.partner = new DoomPartner({
             inSight: () => this._foesInSight(),
             project: (e) => this._project(e),
-            hit: (e, dmg) => this._strike(e, dmg),
+            hit: (e, dmg) => this._strike(e, relicDamage(this.player, dmg)),
         });
         // Spawn entities from stage data (clones, keys, pickups, boss).
         const spawns = stageData.doomEntities || [];
@@ -192,6 +193,7 @@ export class DoomEngine {
             this.entities.push(entity);
         }
         this.bossKind = stageData.doomBoss || null;
+        this.maxCombo = 0;           // for the results
         this._levelCleared = false;
         this._exitT = 0;
         // Use-action edge detector for door interaction (R423e). The 'jump'
@@ -341,12 +343,12 @@ export class DoomEngine {
         const fromX = p.x, fromY = p.y;
         // Forward/back (along view vector)
         if (Math.abs(ax.y) > 0.1) {
-            const sp = MOVE_SPEED * rageMul * (ax.y < 0 ? 1 : -0.7);
+            const sp = MOVE_SPEED * rageMul * (ax.y < 0 ? 1 : -0.7) * relicSpeed(p);
             this._moveBy(Math.cos(p.angle) * sp, Math.sin(p.angle) * sp);
         }
         // Strafe (perpendicular to view vector)
         if (!keysTurn && Math.abs(ax.x) > 0.1) {
-            const sp = STRAFE_SPEED * rageMul * (ax.x > 0 ? 1 : -1);
+            const sp = STRAFE_SPEED * rageMul * (ax.x > 0 ? 1 : -1) * relicSpeed(p);
             // Right perpendicular = (cos(a+90°), sin(a+90°)) = (-sin a, cos a)
             this._moveBy(-Math.sin(p.angle) * sp, Math.cos(p.angle) * sp);
         }
@@ -975,7 +977,7 @@ export class DoomEngine {
                     if (d < hitRadius) {
                         // BFG-tagged bullets: don't double-damage same enemy
                         if (b._hitIds && b._hitIds.has(e)) continue;
-                        e.hp = (e.hp || 4) - (b.dmg || 1);
+                        e.hp = (e.hp || 4) - relicDamage(p, b.dmg || 1);
                         e.hitFlash = 6;
                         didHit = true;
                         if (e.hp <= 0) {
@@ -1023,6 +1025,7 @@ export class DoomEngine {
             p.iframes = Math.max(p.iframes, 12);
             return;
         }
+        dmg = relicHurt(p, dmg);
         p.hp -= dmg;
         p.iframes = 60;
         // R706: report damage to game.stageStats — doom DOES route through
@@ -1138,6 +1141,7 @@ export class DoomEngine {
             this._comboCount = (this._comboCount || 0) + 1;
         }
         this._lastKillT = now;
+        this.maxCombo = Math.max(this.maxCombo, this._comboCount);
         // R470: track Doom-mode max combo for achievement (max-aware)
         const prior = achievements.stats?.doomMaxCombo || 0;
         if (this._comboCount > prior) {
@@ -1309,7 +1313,7 @@ export class DoomEngine {
     _fire() {
         const p = this.player;
         const w = this._activeWeapon();
-        w.cooldown = w.rate;
+        w.cooldown = relicWait(p, w.rate);
         if (w.ammo !== Infinity) {
             const prev = w.ammo;
             w.ammo--;
@@ -1353,7 +1357,7 @@ export class DoomEngine {
             for (const e of this.entities) {
                 if (!e.alive || (e.kind !== 'clone' && e.kind !== 'boss')) continue;
                 if (Math.hypot(e.x - tx, e.y - ty) < 0.7) {
-                    e.hp = (e.hp || 4) - 2;
+                    e.hp = (e.hp || 4) - relicDamage(p, 2);
                     e.hitFlash = 6;
                     if (e.hp <= 0) {
                         this._killEnemy(e);
@@ -1516,7 +1520,7 @@ export class DoomEngine {
             const used = info.kind === 'switch' && this.doorsOpened.has(`switch_${mx},${my}`);
             if (info.kind !== 'exit' && !used) {
                 drawTextOutlined(ctx, locked ? `${info.key} KEYCARD DOOR`
-                    : `${prompt('jump')} TO ${info.kind === 'switch' ? 'USE SWITCH' : 'OPEN'}`,
+                    : `${prompt('jump')} TO ${info.kind === 'switch' ? 'FLIP THE SWITCH' : 'OPEN'}`,
                     W / 2, 120, locked ? '#ffffff' : '#a0c0ff', '#000000', 1, 'center');
             }
         }
@@ -1558,13 +1562,15 @@ export class DoomEngine {
             const startY = ny + 28;
             ctx.globalAlpha = Math.max(0, t - 0.3);
             drawTextOutlined(ctx, `SCORE  ${p.score}`, W / 2, startY, '#ffffff', '#000000', 1, 'center');
-            const aliveClones = this.entities.filter(e => e.alive && e.kind === 'clone').length;
-            const totalEnemies = this.entities.filter(e => e.kind === 'clone' || e.kind === 'puddle').length;
-            const killed = totalEnemies - aliveClones;
-            drawTextOutlined(ctx, `KILLS  ${killed}`, W / 2, startY + 12, '#ffffff', '#000000', 1, 'center');
-            drawTextOutlined(ctx, `KEYS   ${this.keys.size}/3`, W / 2, startY + 24, '#ffffff', '#000000', 1, 'center');
+            // The dead leave the list of entities, and not every stage has three keys or a BFG.
+            const placed = this.data.doomEntities || [];
+            const keys = placed.filter(e => e.kind === 'key').length;
+            drawTextOutlined(ctx, `KILLS  ${p.kills}`, W / 2, startY + 12, '#ffffff', '#000000', 1, 'center');
+            if (keys) drawTextOutlined(ctx, `KEYS   ${this.keys.size}/${keys}`, W / 2, startY + 24, '#ffffff', '#000000', 1, 'center');
             const hasBfg = p.weapons.bfg.owned;
-            drawTextOutlined(ctx, `SECRET ${hasBfg ? 'FOUND' : 'MISSED'}`, W / 2, startY + 36, hasBfg ? '#50ff80' : '#a0a0b0', '#000000', 1, 'center');
+            if (placed.some(e => e.weapon === 'bfg' && e.kind === 'weapon')) {
+                drawTextOutlined(ctx, `SECRET ${hasBfg ? 'FOUND' : 'MISSED'}`, W / 2, startY + 36, hasBfg ? '#50ff80' : '#a0a0b0', '#000000', 1, 'center');
+            }
             ctx.restore();
         }
         // R458/R728: how to play, for the first eight seconds after the spin.
@@ -1576,7 +1582,7 @@ export class DoomEngine {
             else if (input.activeDevice === 'touch') lines.push('ARROWS WALK AND TURN');
             else if (input.pointerLocked) lines.push('MOUSE TO TURN');
             else lines.push(`${prompt('left')} ${prompt('right')} TO TURN`, 'OR CLICK FOR MOUSE LOOK');
-            lines.push(`${prompt('jump')} OPENS DOORS`, `${prompt('shield')} FOR THE MAP`);
+            lines.push(...firstPersonHelp());
             const partner = this.game?.doomPartnerPrompt?.();
             if (partner) lines.push(partner.how);
             const ctx = this.ctx;
@@ -2515,10 +2521,11 @@ export class DoomEngine {
         const hpBarY = y + 13;
         // R690: easy difficulty runs 12 cells. Two rows of six, because the ammo
         // count starts right after the sixth.
-        const cellH = p.maxHp > 6 ? 4 : 10;
+        // With a relic on top it is thirteen: then seven, a pixel closer together.
+        const cellH = p.maxHp > 6 ? 4 : 10, inRow = p.maxHp > 12 ? 7 : 6, step = p.maxHp > 12 ? 7 : 8;
         for (let i = 0; i < p.maxHp; i++) {
             const filled = i < p.hp;
-            const cx = leftX + 4 + (i % 6) * 8, cy = hpBarY + ((i / 6) | 0) * 6;
+            const cx = leftX + 4 + (i % inRow) * step, cy = hpBarY + ((i / inRow) | 0) * 6;
             ctx.fillStyle = filled ? '#ff4040' : '#400808';
             ctx.fillRect(cx, cy, 6, cellH);
             // Top highlight on filled cells

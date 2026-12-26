@@ -3,7 +3,7 @@
 //   POST /api/runs   { runId, name, mode, score, timeFrames,
 //                      stagesCleared, checkpoints, hash }   → submit a run
 import { withSchema } from './_db.js';
-import { validateRun, malformed, MODES, PARTITIONED_MODES, MAX_CHECKPOINTS, partitionKey } from './_validate.js';
+import { validateRun, isSigned, malformed, MODES, PARTITIONED_MODES, MAX_CHECKPOINTS, partitionKey, openForPosting } from './_validate.js';
 
 // Score-ranked boards sort high→low; time-ranked boards sort fast→slow.
 const TIME_RANKED = new Set(['timeTrial']);
@@ -140,7 +140,9 @@ export default async function handler(req, res) {
                 score: Math.floor(Number(body.score) || 0),
                 timeFrames: Math.floor(Number(body.timeFrames) || 0),
                 stagesCleared: Math.floor(Number(body.stagesCleared) || 0),
-                checkpoints: Array.isArray(body.checkpoints) ? body.checkpoints.slice(0, MAX_CHECKPOINTS) : [],
+                // Only what the game sends and signs; anything else is not stored.
+                checkpoints: (Array.isArray(body.checkpoints) ? body.checkpoints : [])
+                    .slice(0, MAX_CHECKPOINTS).map((c) => ({ key: c?.key, frame: c?.frame })),
                 hash: String(body.hash || ''),
             };
             if (!run.runId) return res.status(400).json({ error: 'missing_run_id' });
@@ -159,8 +161,16 @@ export default async function handler(req, res) {
             if (PARTITIONED_MODES.has(run.mode) && !dailyKey) {
                 return res.status(400).json({ error: 'missing_partition_key' });
             }
+            if (dailyKey && !openForPosting(run.mode, dailyKey)) {
+                return res.status(400).json({ error: 'bad_date' });
+            }
 
             const { verified, reason } = validateRun(run);
+            // Not made by the game, so nothing worth a review. The answer is the
+            // one any unverified run gets, so that no client keeps retrying.
+            if (!isSigned(run)) {
+                return res.status(200).json({ ok: true, verified: false, reason, rank: null, total: null });
+            }
 
             // Upsert on run_id so a retry from a flaky connection doesn't
             // create duplicate board entries.

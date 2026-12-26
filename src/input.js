@@ -113,11 +113,12 @@ function rebuildKeymap() {
 }
 
 // Effective keys for an action, case-deduped ('a'/'A' -> 'A'), in a stable
-// order. Used by the CONTROLS menu + READY-screen keymap card.
-export function keysForAction(action) {
+// order. Used by the CONTROLS menu + READY-screen keymap card. With `player`,
+// the keys that one of two players has in DUO: 2 has his own, 1 has the rest.
+export function keysForAction(action, { player = 0 } = {}) {
     const out = [];
-    for (const [k, a] of Object.entries(keymap)) {
-        if (a !== action) continue;
+    for (const [k, a] of Object.entries(player === 2 ? P2_KEYMAP : keymap)) {
+        if (a !== action || player === 1 && P2_KEYMAP[k]) continue;
         const canon = k.length === 1 ? k.toUpperCase() : k;
         if (!out.includes(canon)) out.push(canon);
     }
@@ -713,7 +714,9 @@ class Input {
         const newButton = buttons.some((down, i) => down && (!samePad || !previous.buttons[i]));
         const movedStick = axes.some((value, i) => value !== 0 &&
             (!samePad || !previous.axes[i] || Math.abs(value - previous.axes[i]) >= 0.35));
-        if (newButton || movedStick) this._useDevice('gamepad');
+        // In DUO it is player 2's. The prompts talk to player 1, and arrows go on turning
+        // his view in the first-person stages.
+        if ((newButton || movedStick) && !_duoActive) this._useDevice('gamepad');
         this._promptPadSnapshot = { index: gp.index, buttons, axes };
     }
 
@@ -1130,6 +1133,7 @@ export function isDuoActive() { return _duoActive; }
 // across the boundary.
 export function setDuoActive(on) {
     _duoActive = !!on;
+    if (_duoActive && input.activeDevice === 'gamepad') input._useDevice(input._lastNonPadDevice);
     rebuildKeymap();
     input.releaseAll();
     input2.releaseAll();

@@ -31,6 +31,7 @@ import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { actionPrompt } from './control_prompts.js';
 import { drawHurtEdge } from './combat_cues.js';
+import { relicDamage, relicHurt, relicSpeed, relicWait } from './relics.js';
 
 // ============== Layout ==============
 const RAIL_Y       = GAME.H - 28;            // ground rail y
@@ -659,7 +660,7 @@ export class FpsArena {
         // R418: rage tick + 1.5× movement
         if (p.rageFrames > 0) p.rageFrames--;
         const rageMul = p.rageFrames > 0 ? 1.5 : 1;
-        p.x += ax.x * PLAYER_SPEED * rageMul;
+        p.x += ax.x * PLAYER_SPEED * rageMul * relicSpeed(p);
         if (p.x < PLAYER_X_MIN) p.x = PLAYER_X_MIN;
         if (p.x > PLAYER_X_MAX) p.x = PLAYER_X_MAX;
         // R709: draw-side animation flag — _drawPlayerOne can't poll a
@@ -701,7 +702,7 @@ export class FpsArena {
         if (src.isHeld('shoot') && p.shootCD <= 0) {
             this._fire(p);
             // R418: rage halves fire cooldown
-            p.shootCD = p.rageFrames > 0 ? Math.max(2, Math.floor(BULLET_FIRE_COOLDOWN / 2)) : BULLET_FIRE_COOLDOWN;
+            p.shootCD = relicWait(p, p.rageFrames > 0 ? Math.max(2, Math.floor(BULLET_FIRE_COOLDOWN / 2)) : BULLET_FIRE_COOLDOWN);
         }
     }
 
@@ -732,6 +733,7 @@ export class FpsArena {
                 this.bullets.splice(i, 1);
                 continue;
             }
+            const shooter = this.players[b._pIdx || 0] || this.player;
             // Hit turrets
             let consumed = false;
             for (const t of this.turrets) {
@@ -739,7 +741,7 @@ export class FpsArena {
                 const tx = depthX(t.originX, t.t) - t.w / 2;
                 const ty = depthY(t.t) - t.h;
                 if (b.x >= tx && b.x <= tx + t.w && b.y >= ty && b.y <= ty + t.h) {
-                    t.hp--;
+                    t.hp -= relicDamage(shooter, 1);
                     t.hitFlash = 4;
                     this.bullets.splice(i, 1);
                     consumed = true;
@@ -764,7 +766,7 @@ export class FpsArena {
                 const gw = 16 * depthScale(tt);
                 const gh = 24 * depthScale(tt);
                 if (b.x >= gx && b.x <= gx + gw && b.y >= gy && b.y <= gy + gh) {
-                    g.hp--;
+                    g.hp -= relicDamage(shooter, 1);
                     g.hitFlash = 4;
                     this.bullets.splice(i, 1);
                     consumed = true;
@@ -790,7 +792,7 @@ export class FpsArena {
                     const sx = this.core.x + Math.cos(s.angle) * s.radius - 5;
                     const sy = this.core.y + Math.sin(s.angle) * s.rise - 5;
                     if (b.x >= sx && b.x <= sx + 10 && b.y >= sy && b.y <= sy + 10) {
-                        s.hp--;
+                        s.hp -= relicDamage(shooter, 1);
                         s.hitFlash = 4;
                         this.bullets.splice(i, 1);
                         consumed = true;
@@ -811,7 +813,7 @@ export class FpsArena {
                     const c = this.core;
                     if (b.x >= c.x - c.w / 2 && b.x <= c.x + c.w / 2 &&
                         b.y >= c.y - c.h / 2 && b.y <= c.y + c.h / 2) {
-                        c.hp--;
+                        c.hp -= relicDamage(shooter, 1);
                         c.hitFlash = 4;
                         c._hurtT = 10;
                         this.bullets.splice(i, 1);
@@ -922,6 +924,7 @@ export class FpsArena {
             p.iframes = Math.max(p.iframes, 12);
             return;
         }
+        dmg = relicHurt(p, dmg);
         p.hp -= dmg;
         p.iframes = 60;
         p._hurtT = HURT_FRAMES;

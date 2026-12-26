@@ -31,6 +31,7 @@ import { drawBossBar, drawDangerFace, drawHearts, drawHudIcon, drawLives, weapon
 import { drawHurtEdge } from './combat_cues.js';
 import { hitLight } from './enemies.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
+import { relicDamage, relicHurt, relicSpeed, relicWait } from './relics.js';
 import { actionPrompt } from './control_prompts.js';
 import { compose, playerFrameData } from './r720-player-art.js';
 
@@ -597,7 +598,7 @@ export class BeatEmUp {
         const pressed = a => src.isPressed(a) || !!late?.has(a);
         // R418: rage tick + 1.5× movement boost
         if (p.rageFrames > 0) p.rageFrames--;
-        const rageMul = p.rageFrames > 0 ? 1.5 : 1;
+        const rageMul = (p.rageFrames > 0 ? 1.5 : 1) * relicSpeed(p);
         p.vx = ax.x * PLAYER_SPEED_X * rageMul;
         // R409: depth-axis (y) movement only when grounded — once you
         // jump you commit to your current depth row until landing.
@@ -669,7 +670,7 @@ export class BeatEmUp {
             else p._punchCombo = 0;
             if (pressed('shoot') && p.shootCD <= 0) {
                 this._melee(p, src);
-                p.shootCD = 12;
+                p.shootCD = relicWait(p, 12);
             }
             // R519: throw debris/chair via the grenade button — reaches
             // flying enemies that punches/jumpkick can't hit. Stage starts
@@ -684,7 +685,7 @@ export class BeatEmUp {
             if (src.isHeld('shoot') && p.shootCD <= 0) {
                 this._fire(p, src);
                 // R418: rage halves fire cooldown
-                p.shootCD = p.rageFrames > 0 ? Math.max(2, Math.floor(BULLET_FIRE_COOLDOWN / 2)) : BULLET_FIRE_COOLDOWN;
+                p.shootCD = relicWait(p, p.rageFrames > 0 ? Math.max(2, Math.floor(BULLET_FIRE_COOLDOWN / 2)) : BULLET_FIRE_COOLDOWN);
             }
         }
     }
@@ -781,7 +782,7 @@ export class BeatEmUp {
             // in front of Clippy and not be hit.
             if (Math.abs(dy) > 32) continue;
             // Land the hit
-            e.hp -= dmg;
+            e.hp -= relicDamage(p, dmg);
             this._lightUp(e);
             e._sore = 14;
             // A punched grunt has to wind up again; brawlers and bosses do not
@@ -794,15 +795,7 @@ export class BeatEmUp {
             hitAny = true;
             if (e.hp <= 0) {
                 this._fell(e, Math.sign(dx) || p.facing);
-                p.kills = (p.kills || 0) + 1;
-                // R707: duo boss-kill attribution for RIDE OR DIE
-                if (e.isBoss && this.duo && this.game?.coopStageStats) {
-                    this.game.coopStageStats.bossKillCharacter =
-                        p.pIdx === 1 ? 'bonzi' : 'clippy';
-                }
-                this._lastKillT = this.t;
-                this._comboCount = (this._comboCount || 0) + 1;
-                audio.sfx('enemyDie');
+                this._creditKill(e, p.pIdx);
             }
         }
         // Audio + hitstop
@@ -899,49 +892,13 @@ export class BeatEmUp {
                 if (!e.alive) continue;
                 if (b.x >= e.x && b.x <= e.x + e.w &&
                     b.y >= e.y && b.y <= e.y + e.h) {
-                    e.hp -= (b._damage || 1);
+                    e.hp -= relicDamage(this.players[b._pIdx || 0] || this.player, b._damage || 1);
                     this._lightUp(e);
                     e._sore = 14;
                     this.bullets.splice(i, 1);
                     if (e.hp <= 0) {
                         this._fell(e, Math.sign(b.vx) || 1);
-                        // R456: kill combo + score multiplier (mirrors Doom).
-                        // Chained kills within 4s bump combo counter.
-                        const now = this.t;
-                        if (this._lastKillT == null || (now - this._lastKillT) > 240) {
-                            this._comboCount = 1;
-                        } else {
-                            this._comboCount = (this._comboCount || 0) + 1;
-                        }
-                        this._lastKillT = now;
-                        const multiplier = (this._comboCount >= 5) ? 4 :
-                                           (this._comboCount >= 4) ? 3 :
-                                           (this._comboCount >= 3) ? 2 : 1;
-                        const base = ENEMY_STATS[e.type]?.score || 100;
-                        // R707: credit the bullet's owner (duo P2 fires too)
-                        const owner = this.players[b._pIdx || 0] || this.player;
-                        owner.score += base * multiplier;
-                        // R489: kill counter for achievements
-                        owner.kills = (owner.kills || 0) + 1;
-                        if (e.isBoss && this.duo && this.game?.coopStageStats) {
-                            this.game.coopStageStats.bossKillCharacter =
-                                (b._pIdx === 1) ? 'bonzi' : 'clippy';
-                        }
-                        // Show combo toast when ≥×2
-                        if (multiplier > 1) {
-                            particles.floatingText?.(
-                                e.x + e.w / 2 - this.scroll,
-                                e.y - 6,
-                                `COMBO x${multiplier}!`,
-                                multiplier >= 4 ? '#ff80ff' : multiplier >= 3 ? '#ff8050' : '#ffe070',
-                                60, -0.6, 1);
-                            audio.sfx?.('combo' + Math.min(4, multiplier - 1));
-                            // R566i: bone-crack finisher SFX on 4x combos —
-                            // wet body crunch + sharp bone snap. Sells the
-                            // brutality of a 5+ hit chain ending an enemy.
-                            if (multiplier >= 4) audio.sfx?.('bone_crack');
-                        }
-                        audio.sfx('enemyDie');
+                        this._creditKill(e, b._pIdx);
                         // R420: boss kill → frame-skip hitstop + slow-mo
                         if (e.isBoss) {
                             this._hitStopFrames = Math.max(this._hitStopFrames || 0, 12);
@@ -955,6 +912,47 @@ export class BeatEmUp {
                 }
             }
         }
+    }
+
+    // Points, combo and trophies for one beaten enemy, by shot, throw or fist.
+    _creditKill(e, pIdx) {
+        // R456: kill combo + score multiplier (mirrors Doom).
+        // Chained kills within 4s bump combo counter.
+        const now = this.t;
+        if (this._lastKillT == null || (now - this._lastKillT) > 240) {
+            this._comboCount = 1;
+        } else {
+            this._comboCount = (this._comboCount || 0) + 1;
+        }
+        this._lastKillT = now;
+        const multiplier = (this._comboCount >= 5) ? 4 :
+                           (this._comboCount >= 4) ? 3 :
+                           (this._comboCount >= 3) ? 2 : 1;
+        const base = ENEMY_STATS[e.type]?.score || 100;
+        // R707: credit whoever did it (duo P2 fights too)
+        const owner = this.players[pIdx || 0] || this.player;
+        owner.score += base * multiplier;
+        // R489: kill counter for achievements
+        owner.kills = (owner.kills || 0) + 1;
+        if (e.isBoss && this.duo && this.game?.coopStageStats) {
+            this.game.coopStageStats.bossKillCharacter =
+                (pIdx === 1) ? 'bonzi' : 'clippy';
+        }
+        // Show combo toast when ≥×2
+        if (multiplier > 1) {
+            particles.floatingText?.(
+                e.x + e.w / 2 - this.scroll,
+                e.y - 6,
+                `COMBO x${multiplier}!`,
+                multiplier >= 4 ? '#ff80ff' : multiplier >= 3 ? '#ff8050' : '#ffe070',
+                60, -0.6, 1);
+            audio.sfx?.('combo' + Math.min(4, multiplier - 1));
+            // R566i: bone-crack finisher SFX on 4x combos —
+            // wet body crunch + sharp bone snap. Sells the
+            // brutality of a 5+ hit chain ending an enemy.
+            if (multiplier >= 4) audio.sfx?.('bone_crack');
+        }
+        audio.sfx('enemyDie');
     }
 
     // Hit: one flash, then an even light for as long as more hits land (hitLight).
@@ -1201,6 +1199,7 @@ export class BeatEmUp {
             particles.spawn?.(p.x, p.y, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, 12, '#ff8060', 2, 0);
             return;
         }
+        dmg = relicHurt(p, dmg);
         p.hp -= dmg;
         p.iframes = 60;
         p._hurtT = HURT_T;
@@ -1578,7 +1577,7 @@ export class BeatEmUp {
                 const lines = textWidth(text) * 2 > GAME.W - 8 ? [words.slice(0, half).join(' '), words.slice(half).join(' ')] : [text];
                 lines.forEach((l, i) => drawText(ctx, l, GAME.W / 2, GAME.H / 2 - 8 - (lines.length - 1 - i) * 18, '#ffe070', 2, 'center'));
                 const hint = this.data.nextStage ? '...'
-                    : `PRESS ${actionPrompt('shoot', { compact: true })}`;
+                    : `PRESS ${actionPrompt('shoot', { compact: true, scene: this.meleeMode ? 'beatPlay' : 'beatGun' })}`;
                 const a = 0.6 + 0.4 * Math.sin(t * 0.15);
                 ctx.globalAlpha = a;
                 drawText(ctx, hint, GAME.W / 2, GAME.H / 2 + 12, '#a890b0', 1, 'center');
@@ -1963,7 +1962,7 @@ export class BeatEmUp {
         if (this.meleeMode) {
             const dx = 32, dy = 16;
             // The name of the button that throws, however it is bound or played
-            const key = actionPrompt('grenade', { compact: true }), keyW = textWidth(key);
+            const key = actionPrompt('grenade', { compact: true, scene: 'beatPlay' }), keyW = textWidth(key);
             ctx.fillStyle = 'rgba(0,0,0,0.6)';
             ctx.fillRect(dx, dy, 30 + keyW, 12);
             // What he throws here

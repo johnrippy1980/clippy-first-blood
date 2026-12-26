@@ -52,7 +52,7 @@ const rig = await page.evaluate(() => {
     const g = window.__game, out = {};
     for (const duo of [false, true]) {
         const a = enter(25, 'turretPlay', duo);
-        g.sharedLives = 0;
+        g.sharedLives = a.player.lives = 0;          // R730: alone he has spare lives here too
         a._introT = 0; a.waveBreakT = 0; a.waveIdx = 1; a.waveSpawned = 99; a.monsters.length = 0;
         a._spawnMonster({ speedMul: 1, hpMul: 1 });
         a.monsters[0].t = 0.999; a.player.hp = 1;    // the last of the wave gets through

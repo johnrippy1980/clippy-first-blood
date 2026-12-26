@@ -75,6 +75,7 @@
     <link rel="modulepreload" href="src/combat_cues.js">
     <link rel="modulepreload" href="src/ambient_props.js">
     <link rel="modulepreload" href="src/fps_arena.js">
+    <link rel="modulepreload" href="src/relics.js">
     <link rel="modulepreload" href="src/beatem_up.js">
     <link rel="modulepreload" href="src/doom_engine.js">
     <link rel="modulepreload" href="src/r725-doom-defeats.js">
@@ -107,6 +108,7 @@
         <canvas id="screen" width="256" height="224" tabindex="0" aria-label="Clippy: First Blood game. Press Enter to open the menu. Arrow keys move, Z jumps, X fires. Escape pauses." aria-describedby="hint"></canvas>
         <div id="scanlines"></div>
         <div id="vignette"></div>
+        <div id="load-failed" hidden><p role="alert"></p><button type="button">Reload</button></div>
          </div>
         <div id="touch-overlay" aria-hidden="true">
             <div class="dpad">
@@ -148,7 +150,7 @@
            <div><dt>Grenade</dt><dd><kbd data-key="grenade">V</kbd></dd></div>
            <div><dt>Hold shield</dt><dd><kbd data-key="shield">B</kbd></dd></div>
            <div><dt>Swap weapon</dt><dd><kbd data-key="cycle">Q</kbd></dd></div>
-         </dl></div>
+         </dl><p data-mouse-hand hidden></p></div>
          <div class="guide-tip"><span aria-hidden="true">↳</span><p id="context-tip">New hire? Try Training in the main menu to get your bearings.</p></div>
          <div class="bonzi-clue"><h3 id="bonzi-clue-title">Can you find Bonzi?</h3><p id="bonzi-clue-text">A secret playable partner is out there. Finish Clippy’s story, then check Find Bonzi in the main menu.</p></div>
          <div class="guide-footer"><span id="device-label">Keyboard + mouse ready</span><small id="progress-note">Progress saves on this device.</small></div>
@@ -159,9 +161,20 @@
     <dialog id="controls-dialog" aria-labelledby="controls-title">
       <div class="dialog-heading"><div><span class="file-label">Employee orientation</span><h2 id="controls-title">Read before retaliating.</h2></div><button id="close-help" type="button" aria-label="Close controls">×</button></div>
       <div class="manual-grid">
-        <section><h3>The basics</h3><p><kbd data-key="left">←</kbd> <kbd data-key="right">→</kbd> Move. <kbd data-key="up">↑</kbd> <kbd data-key="down">↓</kbd> Aim vertically.</p><p><kbd data-key="jump">Z</kbd> Jump. Release early for a shorter hop.</p><p><kbd data-key="shoot">X</kbd> Hold to fire. Mouse aims; click fires.</p><p><kbd data-key="special">C</kbd> Special move. <kbd data-key="grenade">V</kbd> Throw a grenade.</p><p><kbd data-key="shield">B</kbd> Hold your shield. Let it recharge between hits.</p><p><kbd data-key="cycle">Q</kbd> Cycle collected weapons.</p></section>
-        <section><h3>A little unfair advantage</h3><p><kbd data-key="down">↓</kbd> + <kbd data-key="jump">Z</kbd> Slide under trouble.</p><p><kbd data-key="down">↓</kbd> + hold <kbd data-key="shoot">X</kbd> Charge the machine gun; release to fire.</p><p><kbd data-key="up">↑</kbd> Hide behind cover. <kbd data-key="aimlock">Shift</kbd> Lock your aim.</p><p>Amber edge arrows warn of incoming fire.</p><p><kbd>Esc</kbd> Pause. <kbd>M</kbd> Toggle sound.</p><p>Use Options to change difficulty, reduce motion, or remap your controls.</p></section>
+        <section><h3>The basics</h3><p><kbd data-key="left">←</kbd> <kbd data-key="right">→</kbd> Move. <kbd data-key="up">↑</kbd> <kbd data-key="down">↓</kbd> Aim vertically.</p><p><kbd data-key="jump">Z</kbd> Jump. Release early for a shorter hop.</p><p><kbd data-key="shoot">X</kbd> Hold to fire. Mouse aims; click fires.</p><p data-mouse-hand hidden></p><p><kbd data-key="special">C</kbd> Special move. <kbd data-key="grenade">V</kbd> Throw a grenade.</p><p><kbd data-key="shield">B</kbd> Hold your shield. Let it recharge between hits.</p><p><kbd data-key="cycle">Q</kbd> Cycle collected weapons.</p></section>
+        <section><h3>A little unfair advantage</h3><p><kbd data-key="down">↓</kbd> + <kbd data-key="jump">Z</kbd> Slide under trouble.</p><p><kbd data-key="down">↓</kbd> + hold <kbd data-key="shoot">X</kbd> Charge the machine gun; release to fire.</p><p><kbd data-key="up">↑</kbd> Hide behind cover. <kbd data-key="aimlock">Shift</kbd> Lock your aim.</p><p>In the first-person stages <kbd data-key="jump" data-view="doomPlay">Z</kbd> opens doors and <kbd data-key="shield" data-view="doomPlay">B</kbd> shows the map.</p><p>Amber edge arrows warn of incoming fire.</p><p><kbd>Esc</kbd> Pause. <kbd>M</kbd> Toggle sound.</p><p>Use Options to change difficulty, reduce motion, or remap your controls.</p></section>
       </div>
+      <section class="duo-keys"><h3>Two players (CO-OP: DUO)</h3>
+        <table>
+          <thead><tr><td></td><th scope="col">Move</th><th scope="col">Jump</th><th scope="col">Fire</th><th scope="col">Dash</th><th scope="col">Grenade</th><th scope="col">Shield</th></tr></thead>
+          <tbody>
+            <tr data-player="1"><th scope="row">Player 1</th><td><kbd data-duo="move"></kbd></td><td><kbd data-duo="jump"></kbd></td><td><kbd data-duo="shoot"></kbd></td><td><kbd data-duo="special"></kbd></td><td><kbd data-duo="grenade"></kbd></td><td><kbd data-duo="shield"></kbd></td></tr>
+            <tr data-player="2"><th scope="row">Player 2</th><td><kbd data-duo="move"></kbd></td><td><kbd data-duo="jump"></kbd></td><td><kbd data-duo="shoot"></kbd></td><td><kbd data-duo="special"></kbd></td><td><kbd data-duo="grenade"></kbd></td><td><kbd data-duo="shield"></kbd></td></tr>
+            <tr data-player="2" data-pad><th scope="row">or controller</th><td><kbd data-duo="move"></kbd></td><td><kbd data-duo="jump"></kbd></td><td><kbd data-duo="shoot"></kbd></td><td><kbd data-duo="special"></kbd></td><td><kbd data-duo="grenade"></kbd></td><td><kbd data-duo="shield"></kbd></td></tr>
+          </tbody>
+        </table>
+        <p>With two players the controller always belongs to player 2. Player 1 also aims and fires with the mouse.</p>
+      </section>
       <div class="controller-note"><h3>Controller or touchscreen?</h3><p>Controller defaults: left stick moves, A jumps, X fires, B uses special, Y throws grenades, LB shields, RB locks aim. Right stick aims. Start pauses. Remap in Options → Controls.</p><p>Touch controls appear automatically. Hold Fire and use the arrows to aim. Turn your phone sideways to move the controls beside the action. In CO-OP: TAG, tap Tag to swap Clippy and Bonzi during platform stages. The timer shows when your partner is ready. Tap menu items directly.</p></div>
       <p id="help-pause-note">Close this guide to return to the game.</p>
     </dialog>
@@ -169,6 +182,35 @@
     <noscript>
         <p style="color:#fff;text-align:center;padding:2rem">This game needs JavaScript. Sorry.</p>
     </noscript>
+    <script>
+    // Says so when the game cannot start. An ordinary script, and in the page
+    // itself, because it has to work when the modules do not arrive.
+    (function () {
+        var box = document.getElementById('load-failed'), label = document.getElementById('scene-label');
+        var arrived = 0, quiet = 0;
+        function failed() {
+            if (window.__game || !box.hidden) return;
+            box.hidden = false;
+            box.firstChild.textContent = 'The game could not load. Check your connection, then reload the page.';
+            label.textContent = 'Not loaded';
+        }
+        box.lastChild.onclick = function () { location.reload(); };
+        // One missing file is enough for the browser to give up on all of them.
+        window.addEventListener('error', function (e) { if (/\/src\/main\.js/.test(e.target.src)) failed(); }, true);
+        // By now every module has run or never will, so this finds the rest: files
+        // of two releases that do not fit together, an error while starting.
+        window.addEventListener('load', failed);
+        // A file the server never answers for ends in neither. On a slow line files
+        // keep arriving; only a minute and a half without a single one counts.
+        var watch = setInterval(function () {
+            if (window.__game) { box.hidden = true; clearInterval(watch); return; }
+            var n = performance.getEntriesByType('resource').length;
+            quiet = n === arrived ? quiet + 1 : 0;
+            arrived = n;
+            if (quiet > 180) failed();
+        }, 500);
+    })();
+    </script>
     <script type="module" src="src/main.js"></script>
 </body>
 </html>
