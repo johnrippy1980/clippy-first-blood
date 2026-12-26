@@ -48,7 +48,7 @@ const r = await page.evaluate(async () => {
 
     // Render `frames` frames and note, for each, what was on the screen.
     const watch = (frames, { shield = false } = {}) => {
-        const seen = { body: '', reticle: '', shots: '', grenade: '', shield: '' };
+        const seen = { body: '', reticle: '', shots: '', grenade: '', shield: '', head: '', under: '' };
         for (let i = 0; i < frames; i++) {
             step(1);
             const cam = g.camera, gx = p.x + 40, gy = p.y - 40;
@@ -59,8 +59,18 @@ const r = await page.evaluate(async () => {
             bodies = shots = 0;
             g.render();
             const dot = pixel(input.mouseX, input.mouseY), can = pixel(gx - cam.viewX, gy - cam.viewY);
-            const tick = pixel(p.x + p.w / 2 - cam.viewX, p.y + p.h / 2 - 22 - cam.viewY);
+            // R729: the bubble is round his painted body, its strength marks above it.
+            const tick = pixel(p.x + p.w / 2 - cam.viewX, p.y + p.h - 48 - cam.viewY);
             seen.body += bodies ? 1 : 0;
+            // R729: ducked, his bandana shows above the surface and nothing of him below it.
+            const surface = Math.floor((p.y + p.h - 2) / T) * T - cam.viewY, red = (from, rows) => {
+                const d = g.ctx.getImageData(Math.round(p.x + p.w / 2 - cam.viewX) - 16, Math.round(from), 32, rows).data;
+                let n = 0;
+                for (let k = 0; k < d.length; k += 4) if (d[k] > 150 && d[k + 1] < 60 && d[k + 2] < 60) n++;
+                return n;
+            };
+            seen.head += red(surface - 14, 14) > 8 ? 1 : 0;
+            seen.under += red(surface + 2, 13) || pixel(p.x + p.w / 2 - cam.viewX, surface + 6)[0] > 120 ? 0 : 1;
             seen.reticle += dot[0] > 200 && dot[1] > 180 && dot[2] < 160 ? 1 : 0;
             seen.shots += shots === 3 ? 1 : 0;
             seen.grenade += Math.abs(can[0] - 80) < 30 && Math.abs(can[1] - 96) < 30 && Math.abs(can[2] - 48) < 30 ? 1 : 0;
@@ -105,10 +115,13 @@ check('reached the stage, on dry ground and in water', r.scene === 'play' && r.s
 for (const [when, s] of Object.entries(r)) {
     if (!s?.reticle) continue;
     for (const [what, frames] of Object.entries(s)) {
-        if (what === 'body' || !frames) continue;
+        if (['body', 'head', 'under'].includes(what) || !frames) continue;
         check(`${when}: the ${what} stay${what === 'shots' ? '' : 's'} put`, !frames.includes('0'), frames);
     }
-    if (when === 'ducked in water') check(`${when}: Clippy is under the surface`, !s.body.includes('1'), s.body);
+    if (when === 'ducked in water') {
+        check(`${when}: Clippy is under the surface`, !s.under.includes('0'), s.under);
+        check(`${when}: only his head looks out`, !s.head.includes('0'), s.head);
+    }
     else check(`${when}: Clippy himself still flickers`, /0/.test(s.body) && /1/.test(s.body), s.body);
 }
 check('no page errors', !errors.length, errors.slice(0, 2).join('; '));

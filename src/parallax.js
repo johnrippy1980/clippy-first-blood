@@ -12,7 +12,7 @@
 
 import { options } from './options.js';
 import { GAME, THEME, AMBIENT } from './constants.js';
-import { sprites } from './sprites.js';
+import { sprites, loopOf } from './sprites.js';
 import { audio } from './audio.js';
 
 const BG_KEY_FOR_THEME = {
@@ -44,16 +44,13 @@ export class Parallax {
         this._spawnMotes();
         // R307: extra atmospheric depth layers.
         // - embers: bigger, glowing, drift on wind. Per-theme.
-        // - windowLights: pseudo-random window flicker pulses on building bgs.
         // - lightning: full-screen pulse for stormy themes (Cloud, Mecha).
         // - foregroundSilhouettes: dark close-camera layer (leaves/vines/banners)
         //   drawn AFTER the player to sell foreground depth.
         this.embers = [];
-        this.windowLights = [];
         this._lightningT = 0;
         this._lightningCooldown = 0;
         this._spawnEmbers();
-        this._spawnWindowLights();
     }
     setTheme(theme) {
         this.theme = theme;
@@ -65,9 +62,8 @@ export class Parallax {
         // R227: clear any per-stage bg override on theme change.
         this.bgKeyOverride = null;
         this._spawnMotes();
-        // R307: respawn embers + window lights per theme.
+        // R307: respawn embers per theme.
         this._spawnEmbers();
-        this._spawnWindowLights();
         this._lightningT = 0;
         this._lightningCooldown = 240 + Math.random() * 480;
     }
@@ -78,11 +74,27 @@ export class Parallax {
         this.bgKeyOverride = key;
     }
 
+    // The air of the place. Stage 21 borrows the keynote theme for its rules but is
+    // a burning city: ash and embers there, no spotlights and no confetti.
+    get mood() {
+        return this.theme === THEME.KEYNOTE && this.bgKeyOverride?.startsWith('bg_apocalypse') ? THEME.FOUNDER : this.theme;
+    }
+    // The backdrop is chosen after the theme. Where it changes the mood, the air changes too:
+    // stage 21 kept the few wisps of a keynote hall instead of its embers.
+    get bgKeyOverride() { return this._bgKey; }
+    set bgKeyOverride(key) {
+        const mood = this.mood;
+        this._bgKey = key;
+        if (this.mood === mood) return;
+        this._spawnMotes();
+        this._spawnEmbers();
+    }
+
     // Per-theme atmospheric motes spec. drift = pixel/frame, jitter = wobble.
     // Drawn additively over the painted bg before player/enemies, so they
     // read as "air in the room" not particles in front of gameplay.
     _moteSpec() {
-        switch (this.theme) {
+        switch (this.mood) {
             case THEME.JUNGLE:     return { count: 10, color: '#9aa8ff', size: 1, drift: 0.18, vyMin: -0.10, vyMax:  0.10, jitter: 0.4, alpha: 0.42 };
             case THEME.BREAKROOM:  return { count: 8,  color: '#ffb070', size: 1, drift: 0.25, vyMin: -0.30, vyMax: -0.05, jitter: 0.6, alpha: 0.32 }; // rising steam wisps
             case THEME.SERVERROOM: return { count: 12, color: '#80c0ff', size: 1, drift: 0.30, vyMin: -0.05, vyMax:  0.05, jitter: 0.2, alpha: 0.52 }; // horizontal data motes
@@ -143,7 +155,7 @@ export class Parallax {
         // reserved for outdoor / fire-lit / supernatural themes only.
         // Indoor (BREAKROOM, SERVERROOM, BOARDROOM) — handled by motes only.
         // KEYNOTE keeps a low-count haze (stage fog machine — indoor-appropriate).
-        switch (this.theme) {
+        switch (this.mood) {
             case THEME.JUNGLE:
                 // Outdoor jungle near a burning founder's compound — fireflies
                 // by day, embers blown in by night.
@@ -229,80 +241,6 @@ export class Parallax {
         ctx.restore();
     }
 
-    // R307: WINDOW LIGHTS — pseudo-random distant building windows that
-    // flicker on/off. Per-theme positions baked at spawn; flicker pattern
-    // driven by per-window phase + seeded blink intervals.
-    _windowLightSpec() {
-        switch (this.theme) {
-            case THEME.JUNGLE:
-                // Distant office park windows seen between trees
-                return { count: 8, color: '#ffd060', alpha: 0.4, sizeW: 2, sizeH: 2,
-                         yBand: [0.55, 0.75], blinkRate: 0.005 };
-            case THEME.BREAKROOM:
-                return null;  // indoor — no distant windows
-            case THEME.SERVERROOM:
-                return null;  // indoor
-            case THEME.BOARDROOM:
-                // Indoor boardroom — bg painting already shows lightning
-                // storm through windows; adding free-floating dots would
-                // bleed into wall/curtain areas. Skip.
-                return null;
-            case THEME.KEYNOTE:
-                return null;  // indoor stage hall
-            case THEME.FOUNDER:
-                // Outdoor — fire-lit windows in distant burning compound.
-                return { count: 10, color: '#ff8030', alpha: 0.55, sizeW: 2, sizeH: 2,
-                         yBand: [0.30, 0.65], blinkRate: 0.012 };
-            case THEME.CLOUD:
-                return null;
-            case THEME.SEWER:
-                return null;  // underground
-            case THEME.REALITY:
-                // Indoor Reality Distortion stage hall — no exterior windows.
-                return null;
-            default:
-                return null;
-        }
-    }
-    _spawnWindowLights() {
-        this.windowLights.length = 0;
-        const s = this._windowLightSpec();
-        if (!s) return;
-        for (let i = 0; i < s.count; i++) {
-            const [y0, y1] = s.yBand;
-            this.windowLights.push({
-                x: Math.random() * GAME.W,
-                y: GAME.H * (y0 + Math.random() * (y1 - y0)),
-                phase: Math.random() * Math.PI * 2,
-                on: Math.random() > 0.3,
-                blinkAt: this.t + 100 + Math.random() * 600,
-            });
-        }
-    }
-    _updateWindowLights() {
-        const s = this._windowLightSpec();
-        if (!s) return;
-        for (const w of this.windowLights) {
-            if (this.t >= w.blinkAt) {
-                w.on = !w.on;
-                w.blinkAt = this.t + 30 + Math.random() / s.blinkRate;
-            }
-        }
-    }
-    _drawWindowLights(ctx) {
-        const s = this._windowLightSpec();
-        if (!s) return;
-        ctx.save();
-        ctx.fillStyle = s.color;
-        for (const w of this.windowLights) {
-            if (!w.on) continue;
-            const flick = 0.7 + 0.3 * Math.sin((this.t + w.phase * 60) * 0.4);
-            ctx.globalAlpha = s.alpha * flick;
-            ctx.fillRect(w.x | 0, w.y | 0, s.sizeW, s.sizeH);
-        }
-        ctx.restore();
-    }
-
     // R307: LIGHTNING — full-screen white flash pulse for stormy themes.
     // Fires every 4-12 seconds with a 2-3 frame strike + slower 12-frame fade.
     _lightningSpec() {
@@ -310,12 +248,12 @@ export class Parallax {
         // KEYNOTE, BOARDROOM) shouldn't strobe like a thunderstorm even if
         // their static paintings include storm imagery.
         if (this.theme === THEME.CLOUD) {
-            return { color: 'rgba(200, 220, 255, 0.55)', minGap: 240, maxGap: 720 };
+            return { color: '200,220,255', minGap: 240, maxGap: 720 };
         }
         // Mecha-Gates uses KEYNOTE theme but should ALSO flash for "burning city"
         // — handled by bgKeyOverride hook.
         if (this.bgKeyOverride === 'bg_apocalypse' || this.bgKeyOverride === 'bg_apocalypse_street') {
-            return { color: 'rgba(255, 180, 120, 0.45)', minGap: 180, maxGap: 480 };
+            return { color: '255,180,120', minGap: 180, maxGap: 480 };
         }
         return null;
     }
@@ -336,11 +274,18 @@ export class Parallax {
         let a;
         if (this._lightningT > 12) a = (16 - this._lightningT) / 4;
         else a = this._lightningT / 12;
+        // R729: light in the sky that fades out downwards, behind the fight. It
+        // used to wash the whole picture, Clippy and all, at half strength.
+        if (this._sky?.color !== s.color) {
+            this._sky = { color: s.color, light: ctx.createLinearGradient(0, 0, 0, GAME.H * 0.7) };
+            this._sky.light.addColorStop(0, `rgba(${s.color},0.28)`);
+            this._sky.light.addColorStop(1, `rgba(${s.color},0)`);
+        }
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = s.color;
+        ctx.fillStyle = this._sky.light;
         ctx.globalAlpha = Math.max(0, Math.min(1, a));
-        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        ctx.fillRect(0, 0, GAME.W, GAME.H * 0.7);
         ctx.restore();
     }
 
@@ -468,9 +413,8 @@ export class Parallax {
         if (isDarkTheme) this._updateBats();
         if (isDarkTheme) this._updateOwls(playerWorldX, playerWorldY);
         this._updateMotes();
-        // R307: extra atmospheric layers — embers, window flicker, lightning.
+        // R307: extra atmospheric layers — embers, lightning.
         this._updateEmbers();
-        this._updateWindowLights();
         this._updateLightning();
     }
 
@@ -583,28 +527,30 @@ export class Parallax {
         }
     }
 
-    // Draw painted-bitmap background with horizontal parallax-scroll.
-    // The bitmap is scaled to GAME.H and tiled so it covers the visible width
-    // even on long levels. Returns true if a painted bg was drawn.
+    // Painted backdrop, scrolling at 0.45 of the camera. The picture is stored at
+    // the height it is shown at and joined at its ends (see loopOf in sprites.js),
+    // so copies side by side show no cut. Returns true if it was drawn.
     _paintedBg(ctx, camera, key, scrollFactor = 0.45) {
-        if (!sprites.has(key)) return false;
-        const img = sprites.images.get(key);
-        // Fit to game height, keep aspect
-        const scale = GAME.H / img.height;
-        const tileW = img.width * scale;
-        const offset = (camera.viewX * scrollFactor) % tileW;
-        ctx.imageSmoothingEnabled = true;
-        for (let x = -offset; x < GAME.W + tileW; x += tileW) {
-            ctx.drawImage(img, x | 0, 0, Math.ceil(tileW), GAME.H);
-        }
+        const name = loopOf(key);
+        if (!sprites.has(name)) return false;
+        const natural = sprites.images.get(name);
+        const w = Math.round(natural.width * GAME.H / natural.height);
+        const offset = Math.round(camera.viewX * scrollFactor) % w;
+        this._bgX = -offset;
+        this._bgW = w;
+        const lay = (n) => {
+            // Drawn as it is where it fits: a picture is cheaper to draw than a canvas.
+            const own = sprites.images.get(n), img = own.height === GAME.H ? own : sprites.fitted(n, w, GAME.H);
+            for (let x = -offset; x < GAME.W; x += w) ctx.drawImage(img, x, 0);
+        };
+        lay(name);
         // R362: cross-fade DARK variant if one exists for this bg key.
         // Same flicker model as the beat-em-up engine — slow breathe +
         // 4-frame noise, clamped to 0.6 alpha so the painting never
         // goes pitch-black. Works for stage 21 (bg_apocalypse) the
         // same way it works for stages 20/22 (bg_apocalypse_street).
-        const darkKey = key + '_dark';
-        if (sprites.has(darkKey)) {
-            const dark = sprites.images.get(darkKey);
+        const dark = name === key ? `${key}_dark` : `${key}_dark_loop`;
+        if (sprites.has(dark)) {
             this._bgFlickT = (this._bgFlickT || 0) + 1;
             if ((this._bgFlickT & 3) === 0) {
                 this._bgFlickNoise = Math.random();
@@ -614,12 +560,9 @@ export class Parallax {
             const alpha = Math.min(0.60, 0.18 + slow * 0.20 + noise * 0.22);
             ctx.save();
             ctx.globalAlpha = alpha;
-            for (let x = -offset; x < GAME.W + tileW; x += tileW) {
-                ctx.drawImage(dark, x | 0, 0, Math.ceil(tileW), GAME.H);
-            }
+            lay(dark);
             ctx.restore();
         }
-        ctx.imageSmoothingEnabled = false;
         return true;
     }
 
@@ -630,7 +573,7 @@ export class Parallax {
         // A boss room that is still downloading must not blank the backdrop: keep
         // the stage's own painting until it arrives.
         const own = BG_KEY_FOR_THEME[this.theme];
-        const key = this.bgKeyOverride && sprites.has(this.bgKeyOverride) ? this.bgKeyOverride : own;
+        const key = this.bgKeyOverride && sprites.has(loopOf(this.bgKeyOverride)) ? this.bgKeyOverride : own;
         if (key && this._paintedBg(ctx, camera, key)) {
             // Per-theme overlay tuning. r100 — the painted plates are already
             // dark-toned by design; the old 0.18/0.32 darken-on-top was
@@ -647,21 +590,24 @@ export class Parallax {
                 [THEME.FOUNDER]:    { topA: 0.10, botA: 0.20, tint: null },
                 [THEME.CLOUD]:      { topA: 0.08, botA: 0.16, tint: null },
             }[this.theme] || { topA: 0.10, botA: 0.20, tint: null };
-            ctx.fillStyle = `rgba(0,0,0,${tune.topA})`;
-            ctx.fillRect(0, 0, GAME.W, GAME.H * 0.55);
-            ctx.fillStyle = `rgba(0,0,0,${tune.botA})`;
-            ctx.fillRect(0, GAME.H * 0.55, GAME.W, GAME.H * 0.45);
+            // R729: a shade that deepens towards the floor over eight steps of one or
+            // two grey levels, which nobody sees. In one step it left a straight edge
+            // across the middle of every painting; a gradient costs far more to fill.
+            for (let i = 0, y = 0; i < 10; i++) {
+                const next = i === 9 ? GAME.H : 86 + i * 9;
+                ctx.fillStyle = `rgba(0,0,0,${(tune.topA + (tune.botA - tune.topA) * i / 9).toFixed(3)})`;
+                ctx.fillRect(0, y, GAME.W, next - y);
+                y = next;
+            }
             if (tune.tint) {
                 ctx.fillStyle = tune.tint;
                 ctx.fillRect(0, 0, GAME.W, GAME.H);
             }
             this._drawDepthHaze(ctx);
-            // R307: window-lights flicker BEHIND motes so they read as
-            // "distant building lights" not "in-air particles."
-            this._drawWindowLights(ctx);
             this._drawMotes(ctx);
             this._drawEmbers(ctx);
             this._drawSignatureEffect(ctx);
+            this._drawLightning(ctx);
             return;
         }
         switch (this.theme) {
@@ -674,7 +620,6 @@ export class Parallax {
             case THEME.CLOUD:      this._cloudBack(ctx, camera); break;
         }
         this._drawDepthHaze(ctx);
-        this._drawWindowLights(ctx);
         this._drawMotes(ctx);
         this._drawEmbers(ctx);
         this._drawSignatureEffect(ctx);
@@ -706,7 +651,7 @@ export class Parallax {
             [THEME.FOUNDER]:    '#ffa050',
             [THEME.CLOUD]:      '#ffffff',
         };
-        const tint = FRONT_TINT[this.theme] || '#ffffff';
+        const tint = FRONT_TINT[this.mood] || '#ffffff';
         const ox = camera.viewX * 1.3;
         for (const m of this._depthMotes) {
             m.y += m.vy;
@@ -737,19 +682,19 @@ export class Parallax {
             [THEME.FOUNDER]:    { color: '210, 100, 60',  bandY: 0.30, bandH: 0.34, alpha: 0.15 }, // ember orange
             [THEME.CLOUD]:      { color: '180, 200, 230', bandY: 0.35, bandH: 0.36, alpha: 0.12 }, // pale sky
         };
-        const spec = HAZE[this.theme];
+        const spec = HAZE[this.mood];
         if (!spec) return;
         const yTop = GAME.H * spec.bandY;
         const yBot = yTop + GAME.H * spec.bandH;
         // Cache gradient per theme — createLinearGradient on every frame is
         // wasteful and the colors don't animate.
-        if (!this._hazeGrad || this._hazeGradTheme !== this.theme) {
+        if (!this._hazeGrad || this._hazeGradTheme !== this.mood) {
             const g = ctx.createLinearGradient(0, yTop, 0, yBot);
             g.addColorStop(0,   `rgba(${spec.color}, 0)`);
             g.addColorStop(0.5, `rgba(${spec.color}, ${spec.alpha})`);
             g.addColorStop(1,   `rgba(${spec.color}, 0)`);
             this._hazeGrad = g;
-            this._hazeGradTheme = this.theme;
+            this._hazeGradTheme = this.mood;
         }
         ctx.fillStyle = this._hazeGrad;
         ctx.fillRect(0, yTop, GAME.W, yBot - yTop);
@@ -759,64 +704,45 @@ export class Parallax {
     // beat per dramatic theme, drawn over the painted bg but before the
     // tile layer + player so gameplay reads always sit on top.
     _drawSignatureEffect(ctx) {
-        switch (this.theme) {
+        switch (this.mood) {
             case THEME.JUNGLE:    this._jungleGodRay(ctx); break;
             case THEME.BREAKROOM: this._breakroomFluo(ctx); break;
-            case THEME.SERVERROOM:this._serverFlicker(ctx); break;
-            case THEME.BOARDROOM: this._boardroomSparkle(ctx); break;
-            case THEME.KEYNOTE:   this._keynoteSpotBeam(ctx); break;
+            case THEME.KEYNOTE:   this._keynoteSpotBeam(ctx); this._keynoteConfetti(ctx); break;
             case THEME.FOUNDER:   this._founderEmberGlow(ctx); break;
             case THEME.CLOUD:     this._cloudMatrixRain(ctx); break;
-            case THEME.SEWER:     this._sewerDripSplash(ctx); break;
             case THEME.REALITY:   this._realityRipple(ctx); break;
         }
     }
 
-    // Failing fluorescent strip across the ceiling — occasional brief dim
-    // pass with a 1-pixel-tall pale-yellow bar. Sells dying office lights.
+    // Failing fluorescent light — the whole room dims for 5 frames every ~80.
+    // Not for players who asked for less motion.
     _breakroomFluo(ctx) {
-        // Brief dim every ~80 frames, lasting 5 frames. Inverted at peak.
-        const phase = this.t % 80;
-        if (phase < 5) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'multiply';
-            ctx.globalAlpha = 0.45;
-            ctx.fillStyle = '#404040';
-            ctx.fillRect(0, 0, GAME.W, GAME.H);
-            ctx.restore();
-        }
-        // Ceiling tube glow — thin pale-yellow stripe near top
+        if (this.t % 80 >= 5 || options.get('reducedMotion')) return;
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.10;
-        ctx.fillStyle = '#fff8a0';
-        ctx.fillRect(0, 6, GAME.W, 2);
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = 0.45;
+        ctx.fillStyle = '#404040';
+        ctx.fillRect(0, 0, GAME.W, GAME.H);
         ctx.restore();
     }
 
-    // Chandelier crystal twinkle — 3 deterministic-position sparkle pixels
-    // that fade in/out at offset phases. Drawn at ceiling-band height.
-    _boardroomSparkle(ctx) {
-        const positions = [
-            { x: GAME.W * 0.22, y: 28 },
-            { x: GAME.W * 0.50, y: 22 },
-            { x: GAME.W * 0.78, y: 30 },
-        ];
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        for (let i = 0; i < positions.length; i++) {
-            const p = positions[i];
-            const phase = (this.t * 0.03 + i * 2.1);
-            const tw = Math.max(0, Math.sin(phase));
-            if (tw < 0.3) continue;
-            ctx.globalAlpha = tw * 0.7;
-            ctx.fillStyle = '#fff8d0';
-            // Cross sparkle
-            const x = p.x | 0, y = p.y | 0;
-            ctx.fillRect(x, y - 1, 1, 3);
-            ctx.fillRect(x - 1, y, 3, 1);
+    // A beam of light, painted once: soft to both sides, gone at its lower end.
+    // `lean` px it moves sideways on the way down, `top` and `foot` its widths.
+    _beam(key, color, strength, lean, top, foot) {
+        if (this[key]) return this[key];
+        const w = Math.ceil(Math.abs(lean) + Math.max(top, foot)), c = document.createElement('canvas');
+        c.width = w; c.height = GAME.H;
+        const g = c.getContext('2d');
+        for (let y = 0; y < GAME.H; y++) {
+            const k = y / GAME.H, half = (top + (foot - top) * k) / 2, mid = Math.max(top, foot) / 2 + (lean < 0 ? -lean : 0) + lean * k;
+            const row = g.createLinearGradient(mid - half, 0, mid + half, 0), a = strength * (1 - k) ** 1.3;
+            row.addColorStop(0, `rgba(${color},0)`);
+            row.addColorStop(0.5, `rgba(${color},${a.toFixed(3)})`);
+            row.addColorStop(1, `rgba(${color},0)`);
+            g.fillStyle = row;
+            g.fillRect(0, y, w, 1);
         }
-        ctx.restore();
+        return (this[key] = c);
     }
 
     // Matrix-rain digital drip — vertical 1px green streamers that fall and
@@ -848,28 +774,13 @@ export class Parallax {
         ctx.restore();
     }
 
-    // Slow diagonal moonlight god-ray from upper-right corner.
-    // Drawn via 'lighter' so it adds light where the painted bg already
-    // hints at moonlight, instead of overwriting it.
+    // Moonlight falling between the trees. It belongs to the painting and scrolls
+    // with it; it used to hang in front of the screen like a pane of glass.
     _jungleGodRay(ctx) {
-        const drift = Math.sin(this.t * 0.005) * 4;
+        const ray = this._beam('_ray', '168,184,255', 0.26, 110, 34, 74);
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.10;
-        ctx.fillStyle = '#a0b8ff';
-        // Diagonal band: rotate -30° around upper-right anchor
-        ctx.translate(GAME.W * 0.78 + drift, 0);
-        ctx.rotate(-Math.PI / 5);
-        ctx.fillRect(-20, 0, 40, GAME.H * 2);
-        ctx.restore();
-        // A second thinner inner beam for layered depth
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.08;
-        ctx.fillStyle = '#d8e8ff';
-        ctx.translate(GAME.W * 0.78 + drift, 0);
-        ctx.rotate(-Math.PI / 5);
-        ctx.fillRect(-8, 0, 16, GAME.H * 2);
+        for (let x = (this._bgX || 0) + 118; x < GAME.W; x += this._bgW || GAME.W * 2) ctx.drawImage(ray, x, 0);
         ctx.restore();
     }
 
@@ -887,89 +798,28 @@ export class Parallax {
         ctx.restore();
     }
 
-    // Two crossed stage spotlights. Slow oscillation, very low alpha.
+    // Two stage spotlights, swinging slowly.
     _keynoteSpotBeam(ctx) {
-        const a = Math.sin(this.t * 0.008);
-        const x1 = GAME.W * 0.3 + a * 12;
-        const x2 = GAME.W * 0.7 - a * 12;
+        const beam = this._beam('_spot', '160,112,255', 0.24, 0, 14, 64), a = Math.sin(this.t * 0.008) * 12;
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.08;
-        ctx.fillStyle = '#a070ff';
-        // Triangle from top to wide bottom — fake spotlight cone via 4 stacked rects
-        for (let i = 0; i < 4; i++) {
-            const w = 10 + i * 6;
-            const y = (GAME.H / 4) * i;
-            ctx.fillRect(x1 - w / 2, y, w, GAME.H / 4);
-            ctx.fillRect(x2 - w / 2, y, w, GAME.H / 4);
-        }
+        ctx.drawImage(beam, Math.round(GAME.W * 0.3 + a - 32), 0);
+        ctx.drawImage(beam, Math.round(GAME.W * 0.7 - a - 32), 0);
         ctx.restore();
     }
 
-    // Server room LED flicker — occasional brief column-wide cyan flash
-    // on a pseudo-random column, simulating bad rack power.
-    _serverFlicker(ctx) {
-        // R309: multi-column server-rack LED flicker. 6 fixed columns at
-        // deterministic positions, each blinking at its own rate. Sells a
-        // wall of blade servers behind the action without breaking the
-        // painted bg. Cheap (no allocation, no per-frame randomness).
-        if (!this._serverCols) {
-            this._serverCols = [];
-            for (let i = 0; i < 6; i++) {
-                this._serverCols.push({
-                    x: 18 + i * ((GAME.W - 36) / 5) | 0,
-                    rate: 0.04 + (i % 3) * 0.03,
-                    phase: i * 7.3,
-                    color: (i & 1) ? '#a0d0ff' : '#80f0ff',
-                });
-            }
-        }
+    // What is left of the confetti, drifting down behind the fight: single pixels,
+    // dim, and none in the light blue of Gates's shots. (It fell in front of
+    // everything, in 2px squares, and could be taken for enemy fire.)
+    _keynoteConfetti(ctx) {
+        this._confetti ||= Array.from({ length: 16 }, (_, i) => ({ x: Math.random() * GAME.W, y: Math.random() * GAME.H, c: ['#ff6080', '#a0ff60', '#ffe060'][i % 3] }));
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        for (const c of this._serverCols) {
-            // sin^4 → most of the time dim, brief sharp blinks
-            const v = Math.sin(this.t * c.rate + c.phase);
-            const intensity = v > 0 ? v * v * v * v : 0;
-            if (intensity < 0.15) continue;
-            ctx.globalAlpha = 0.22 * intensity;
-            ctx.fillStyle = c.color;
-            // Single-column thin vertical line evokes a tower of blinking LEDs
-            ctx.fillRect(c.x, 4, 1, GAME.H * 0.55);
-            // Brighter dot at the "active" LED
-            ctx.globalAlpha = 0.55 * intensity;
-            const dotY = (8 + ((this.t * 0.5 + c.phase * 9) % (GAME.H * 0.45))) | 0;
-            ctx.fillRect(c.x, dotY, 1, 1);
+        ctx.globalAlpha = 0.35;
+        for (const f of this._confetti) {
+            ctx.fillStyle = f.c;
+            ctx.fillRect((f.x + this.t * 0.6) % GAME.W | 0, (f.y + this.t * 0.4) % GAME.H | 0, 1, 1);
         }
         ctx.restore();
-    }
-
-    // R309: occasional water-drip splash on the sewer floor. Cheap impact
-    // ring that pulses outward 1-2 times per second from a wandering point.
-    _sewerDripSplash(ctx) {
-        if (!this._dripState) {
-            this._dripState = { nextAt: 30, x: GAME.W / 2, y: GAME.H - 18, life: 0 };
-        }
-        const s = this._dripState;
-        s.life--;
-        if (s.life <= 0 && this.t >= s.nextAt) {
-            s.x = 12 + Math.random() * (GAME.W - 24);
-            s.y = GAME.H * 0.62 + Math.random() * GAME.H * 0.30;
-            s.life = 18;
-            s.nextAt = this.t + 30 + (Math.random() * 60) | 0;
-        }
-        if (s.life > 0) {
-            const k = 1 - s.life / 18;
-            const r = 2 + k * 6;
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.5 * (1 - k);
-            ctx.strokeStyle = '#a0e0a0';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.restore();
-        }
     }
 
     // R309: Reality Distortion Field ripple — a horizontal sinusoidal
@@ -1002,12 +852,10 @@ export class Parallax {
         // rects (vines/cables/curtains) get suppressed below via the
         // separate `_drawForegroundSilhouettes` skip — that one DID
         // double-frame the painted scenes.
-        switch (this.theme) {
+        switch (this.mood) {
             case THEME.JUNGLE:     this._jungleFront(ctx, camera); break;
             case THEME.BREAKROOM:  this._breakroomFront(ctx, camera); break;
-            case THEME.SERVERROOM: this._serverroomFront(ctx, camera); break;
             case THEME.BOARDROOM:  this._boardroomFront(ctx, camera); break;
-            case THEME.KEYNOTE:    this._keynoteFront(ctx, camera); break;
             case THEME.FOUNDER:    this._founderFront(ctx, camera); break;
             case THEME.CLOUD:      this._cloudFront(ctx, camera); break;
         }
@@ -1015,8 +863,8 @@ export class Parallax {
         this.drawOwlRoosts(ctx, camera);
         this.drawBats(ctx, camera);
         // R307: foreground silhouettes (vines / banners / cables / curtains)
-        // and lightning flashes go LAST — over the painted bg + ambient
-        // layer so they read as the closest thing to the camera.
+        // go LAST — over the painted bg + ambient layer so they read as the
+        // closest thing to the camera.
         // R403: suppress when a painted bg is loaded. The painted scenes
         // already include framing elements (cave entrances, curtain edges,
         // pipe drips) baked into the art. Drawing the legacy procedural
@@ -1024,11 +872,10 @@ export class Parallax {
         // over the painted environment. Only fall back to procedural if
         // the painted bg failed to load.
         const paintedKey = this.bgKeyOverride || BG_KEY_FOR_THEME[this.theme];
-        const hasPainted = paintedKey && sprites.has(paintedKey);
+        const hasPainted = paintedKey && sprites.has(loopOf(paintedKey));
         if (!hasPainted) {
             this._drawForegroundSilhouettes(ctx, camera);
         }
-        this._drawLightning(ctx);
     }
 
     // Painted sky: top + bottom + 1px noise dither band to fake gradient depth.
@@ -1289,26 +1136,6 @@ export class Parallax {
             }
         }
     }
-    _serverroomFront(ctx, camera) {
-        // Hanging cables (parallax 0.9x) — gentle sway
-        const ox = (camera.viewX * 0.9) | 0;
-        ctx.fillStyle = '#080812';
-        for (let i = 0; i < 14; i++) {
-            const cx = ((i * 38 - ox) % (GAME.W + 40) + GAME.W + 40) % (GAME.W + 40) - 20;
-            const sway = Math.sin(this.t / 30 + i) * 1.5;
-            const len = 40 + ((i * 13) % 36);
-            for (let y = 0; y < len; y++) {
-                const offset = (y / len) * sway;
-                ctx.fillRect((cx + offset) | 0, y, 1, 1);
-            }
-        }
-        // Occasional spark
-        if ((this.t % 90) < 4) {
-            const sx = (this.t * 7) % GAME.W;
-            ctx.fillStyle = '#fff'; ctx.fillRect(sx, 40 + (this.t % 80), 2, 2);
-        }
-    }
-
     // ===================== BOARDROOM =====================
     _boardroomBack(ctx, camera) {
         this._paintedSky(ctx, '#180810', '#301820', '#503030');
@@ -1374,15 +1201,6 @@ export class Parallax {
                 ctx.fillRect(x + 3 - w / 2, y, w, 1);
             }
             ctx.globalAlpha = 1;
-        }
-    }
-    _keynoteFront(ctx, camera) {
-        // Confetti drifting
-        for (let i = 0; i < 16; i++) {
-            const x = (i * 23 + this.t * 0.6) % GAME.W;
-            const y = (i * 17 + this.t * 0.4) % GAME.H;
-            ctx.fillStyle = i % 4 === 0 ? '#ff6080' : (i % 4 === 1 ? '#80c0ff' : (i % 4 === 2 ? '#a0ff60' : '#ffe060'));
-            ctx.fillRect(x | 0, y | 0, 2, 2);
         }
     }
 
@@ -1461,14 +1279,6 @@ export class Parallax {
         }
     }
     _cloudFront(ctx, camera) {
-        // Glow lines
-        ctx.globalAlpha = 0.15;
-        ctx.fillStyle = '#7af0ff';
-        for (let i = 0; i < 3; i++) {
-            const y = (this.t * (1 + i) * 0.7) % GAME.H;
-            ctx.fillRect(0, y | 0, GAME.W, 1);
-        }
-        ctx.globalAlpha = 1;
         // Foreground data-glyph wisps (parallax 1.05x — moves faster than player)
         const ox = (camera.viewX * 1.05) | 0;
         for (let i = 0; i < 24; i++) {

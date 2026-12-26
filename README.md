@@ -107,6 +107,19 @@ npm run art:encode       # writes assets/bg/bg_jungle.webp (needs: brew install 
 Sprites in `assets/sprites/` stay PNG: hit boxes are measured from their edges.
 After adding, removing or renaming a file in `src/`, run `npm run preloads`.
 
+Most sprites, grounds and the backdrop loops (`assets/bg/loop/`) are cut from paintings
+by `tools/process-r729-*.py`, one script per area (Python 3 with numpy, pillow and
+scipy). The full-size originals are in `_reference/` and `_staging/`, most of them not in
+git: keep a copy of both. The platform stages draw joined copies of the backdrops, so
+after changing one in `sourceart/bg/` also run
+`python3 tools/process-r729-stages.py backdrops`.
+
+Browsers keep pictures for a day and longer. A picture that changes under its old file
+name therefore has to be listed under `REPAINTED` in `src/version.js`, or returning
+players see the old one with the new code. Files that only the release before still used
+stay for one more release. `npm run test:assets` checks the first and lists the second
+(`node tools/validate-assets.mjs --unused`).
+
 ## Layout
 
 - `src/` — engine

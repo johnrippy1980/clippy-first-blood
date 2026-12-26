@@ -24,11 +24,13 @@ import { input, input2 } from './input.js';
 import { audio } from './audio.js';
 import { achievements } from './achievements.js';
 import { sprites } from './sprites.js';
+import { drawBossBar, drawDangerFace, drawHearts, drawHudIcon, drawLives, weaponIcon } from './hud.js';
 import { particles } from './particles.js';
 import { RAGE_BARKS } from './player.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { actionPrompt } from './control_prompts.js';
+import { drawHurtEdge } from './combat_cues.js';
 
 // ============== Layout ==============
 const RAIL_Y       = GAME.H - 28;            // ground rail y
@@ -39,7 +41,6 @@ const PLAYER_X_MIN = 12;
 const PLAYER_X_MAX = GAME.W - PLAYER_W - 12;
 
 const VANISH_X     = GAME.W / 2;              // vanishing point x (center)
-const VANISH_Y     = 64;                      // vanishing point y (upper-mid)
 const BACK_WALL_Y  = 56;                      // top of corridor floor
 
 const BULLET_SPEED         = 4.5;
@@ -50,9 +51,6 @@ const TURRET_W = 28, TURRET_H = 22;
 const TURRET_HP = 6;
 const TURRET_FIRE_PERIOD = 80;
 const TURRET_BULLET_SPEED = 1.7;
-// At true distance the painting is 13px tall, a smudge firing out of an empty
-// room. Draw it about the size of the box that takes the shots.
-const TURRET_ART = 2.2;
 
 const GRUNT_HP = 3;
 const GRUNT_FIRE_PERIOD = 120;
@@ -75,6 +73,16 @@ function depthX(originX, t) {
     // Linear interp from vanishing point to the entity's anchor x at depth 1.
     return VANISH_X + (originX - VANISH_X) * t;
 }
+// The runners and everything that hits them are reckoned on a flat floor that begins
+// at BACK_WALL_Y, but shown on the painted one of the room (_onFloor), where they are
+// bigger at the far end.
+const runnerScale = (t) => 0.4 + 0.6 * t;
+// Their picture is a strip of ready sizes, 14 to 34 rows tall (process-r729-corridor.py).
+const RUNNER_CELL = 26, RUNNER_MIN = 14, RUNNER_MAX = 34;
+
+// Tip of the rifle in each picture from behind: right of his middle, above his feet.
+const RIFLE_TIP = { idle: [11, 38], run_1: [9, 38], run_2: [9, 33], run_3: [9, 38], run_4: [10, 32], jump: [10, 33] };
+const HURT_FRAMES = 18;           // how long the hit picture stays before he blinks
 
 export class FpsArena {
     constructor(stageData, ctx, game) {
@@ -130,7 +138,6 @@ export class FpsArena {
 
         this.bullets = [];
         this.enemyBullets = [];
-        this.particles = [];
 
         // R265: per-segment backdrops so the corridor visibly transitions
         // as the player advances. Defaults to sewer→lab progression; the
@@ -270,10 +277,11 @@ export class FpsArena {
             } else {
                 // Default — boss fight with core + 3 orbiting shields.
                 const coreHp = this._scaledBossHp(CORE_HP);
+                const body = this.data.core;     // a boss shown at full height says where he is
                 this.core = {
                     x: GAME.W / 2,
-                    y: BACK_WALL_Y + 18,
-                    w: 32, h: 24,
+                    y: body?.y ?? BACK_WALL_Y + 18,
+                    w: 32, h: body?.h ?? 24,
                     hp: coreHp, maxHp: coreHp, alive: true,
                     fireT: 0, hitFlash: 0,
                 };
@@ -287,6 +295,7 @@ export class FpsArena {
                     this.shields.push({
                         angle: (i / 3) * Math.PI * 2,
                         radius,
+                        rise: body?.orbit ?? radius,     // a tall boss: the ring stretches upwards only
                         hp: this._scaledHp(SHIELD_HP), alive: true, hitFlash: 0,
                     });
                 }
@@ -353,6 +362,34 @@ export class FpsArena {
     get bgImg() {
         const key = this.bgKeys[Math.min(this.segment, this.bgKeys.length - 1)];
         return sprites.images.get(key) || sprites.images.get(this.data.bgKey) || null;
+    }
+
+    // Row of the screen where the painted floor of a room begins.
+    _floorY(segment = this.segment) { return this.data.bgViews?.[segment]?.[4] ?? 100; }
+
+    // Feet of a runner at t (0 the far end, 1 the rail).
+    _runnerY(t) { const far = this._floorY(); return far + (RAIL_Y - far) * t; }
+
+    // A room ready to be drawn 1:1: its part of the painting reduced once, darker
+    // towards the edges so the eye goes to the far end of the floor.
+    _room(segment = this.segment) {
+        if (this._rooms?.[segment]) return this._rooms[segment];
+        const key = this.bgKeys[Math.min(segment, this.bgKeys.length - 1)], view = this.data.bgViews?.[segment];
+        const img = sprites.images.get(key);
+        if (!img) return null;
+        const wide = Math.min(img.width, img.height * GAME.W / GAME.H), high = wide * GAME.H / GAME.W;
+        const small = sprites.fitted(key, GAME.W, GAME.H, view ? { x: view[0], y: view[1], w: view[2], h: view[3] }
+            : { x: (img.width - wide) / 2, y: (img.height - high) / 2, w: wide, h: high });
+        const room = document.createElement('canvas'), c = room.getContext('2d'), y = this._floorY(segment) - 8;
+        room.width = GAME.W; room.height = GAME.H;
+        c.drawImage(small, 0, 0);
+        const edge = c.createRadialGradient(VANISH_X, y, 40, VANISH_X, y, 190);
+        edge.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        edge.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
+        c.fillStyle = edge;
+        c.fillRect(0, 0, GAME.W, GAME.H);
+        if (!sprites.blank(key)) (this._rooms ||= [])[segment] = room;
+        return room;
     }
 
     // R307: drift ambient embers — they rise toward the vanishing point with
@@ -443,8 +480,9 @@ export class FpsArena {
             if (this._slowMoSkip) return;
         }
         this.t++;
-        // R567j: BOSS APPROACHING nameplate countdown
-        if (this._bossNameplateT > 0) this._bossNameplateT--;
+        // R567j: BOSS APPROACHING nameplate countdown. Twice as fast when a portrait
+        // follows, which it would cover.
+        if (this._bossNameplateT > 0) this._bossNameplateT -= this.phase === 'bossEntry' && this.data.bossPortraitKey ? 2 : 1;
         // R307: ambient embers + lightning. Always tick — visual depth on
         // every frame regardless of phase.
         this._tickAmbientEmbers();
@@ -468,6 +506,7 @@ export class FpsArena {
         }
         if (this.phase === 'clear') {
             this.clearT = (this.clearT || 0) + 1;
+            this._windDown();
             // R280/R283: auto-advance to the next FPS stage if one is configured.
             // Stage 6 (office approach) → stage 7 (Ballmer arena). Route
             // through STAGE_CARD so the painted arena reveal cinematic fires.
@@ -504,7 +543,7 @@ export class FpsArena {
             this._tickPlayers();         // players still strafe during dolly
             this._tickBullets();
             this._tickEnemyBullets();    // residual shots
-            this._tickParticles();
+            this._tickShake();
             if (this.advanceT >= 60) {
                 this.segment++;
                 this._loadSegment(this.segment);
@@ -553,7 +592,25 @@ export class FpsArena {
             // happen during the eject sequence.
             this._tickMechaEject();
         }
-        this._tickParticles();
+        this._tickShake();
+    }
+
+    // The stage is won: shots fly on, a jump comes down, and the boss goes up in
+    // several blasts instead of freezing in the first.
+    _windDown() {
+        this._tickBullets();
+        this._tickShake();
+        for (const p of this.players) {
+            p._moving = false;
+            if (p._hurtT > 0) p._hurtT--;
+            if (p.y >= RAIL_Y - PLAYER_H) continue;
+            p.vy = (p.vy || 0) + 0.32;
+            p.y = Math.min(RAIL_Y - PLAYER_H, p.y + p.vy);
+        }
+        const c = this.core;
+        if (c && this.clearT <= 36 && this.clearT % 9 === 0) {
+            particles.explosion(c.x + (Math.random() - 0.5) * c.w, c.y + (Math.random() - 0.5) * c.h, '#ffa040', 22);
+        }
     }
 
     // R709: tick every living player against their own input device;
@@ -625,6 +682,7 @@ export class FpsArena {
             p.jumpsLeft = 2;
         }
         if (p.iframes > 0) p.iframes--;
+        if (p._hurtT > 0) p._hurtT--;
         if (p.shootCD > 0) p.shootCD--;
         if (src.isHeld('shoot') && p.shootCD <= 0) {
             this._fire(p);
@@ -643,6 +701,8 @@ export class FpsArena {
             y: p.y + 4,
             vx, vy,
             life: 90,
+            // Seen leaving the rifle on his right shoulder; it flies up the middle, where he aims.
+            tip: p.pIdx === 1 ? 0 : 10 - p.facing * 3,
             _pIdx: p.pIdx || 0,   // R709: kill attribution
         });
         audio.sfx('mg');
@@ -696,9 +756,11 @@ export class FpsArena {
                     consumed = true;
                     if (g.hp <= 0) {
                         g.alive = false;
-                        this._scoreKill(750, gx + gw / 2, gy, b._pIdx || 0);
+                        // Where he is seen: on the painted floor, see _onFloor
+                        const at = this._runnerY(tt) - 12 * runnerScale(tt);
+                        this._scoreKill(750, gx + gw / 2, at - gh / 2, b._pIdx || 0);
                         audio.sfx('enemyDie');
-                        this._explosion(gx + gw / 2, gy + gh / 2, '#a8c060');
+                        this._explosion(gx + gw / 2, at, '#a8c060', tt < 0.5 ? 0.5 : 1);
                     } else {
                         audio.sfx('hit');
                     }
@@ -712,7 +774,7 @@ export class FpsArena {
                 for (const s of this.shields) {
                     if (!s.alive) continue;
                     const sx = this.core.x + Math.cos(s.angle) * s.radius - 5;
-                    const sy = this.core.y + Math.sin(s.angle) * s.radius - 5;
+                    const sy = this.core.y + Math.sin(s.angle) * s.rise - 5;
                     if (b.x >= sx && b.x <= sx + 10 && b.y >= sy && b.y <= sy + 10) {
                         s.hp--;
                         s.hitFlash = 4;
@@ -737,6 +799,7 @@ export class FpsArena {
                         b.y >= c.y - c.h / 2 && b.y <= c.y + c.h / 2) {
                         c.hp--;
                         c.hitFlash = 4;
+                        c._hurtT = 10;
                         this.bullets.splice(i, 1);
                         if (c.hp <= 0) {
                             // R308: Mecha-Gates has a phase 2 — pilot ejects
@@ -760,11 +823,10 @@ export class FpsArena {
                                         (b._pIdx === 1) ? 'bonzi' : 'clippy';
                                 }
                                 audio.sfx('bossDie');
-                                this._explosion(c.x, c.y, '#ff60a0');
-                                // R314: chunky shake on boss death — three
-                                // staggered bursts feel like one big detonation
-                                this._explosion(c.x - 12, c.y + 5, '#ffa040');
-                                this._explosion(c.x + 12, c.y - 5, '#ffa040');
+                                // The first of several blasts, see _windDown. His last shots go with him.
+                                particles.explosion(c.x, c.y, '#ff60a0', 24);
+                                for (const s of this.enemyBullets) particles.hitSpark(s.x, s.y, '#ffb060');
+                                this.enemyBullets.length = 0;
                                 this._shake(7, 26);
                                 // R420: hitstop + slow-mo on FPS boss kill
                                 this._hitStopFrames = Math.max(this._hitStopFrames || 0, 14);
@@ -848,6 +910,7 @@ export class FpsArena {
         }
         p.hp -= dmg;
         p.iframes = 60;
+        p._hurtT = HURT_FRAMES;
         // R706: report damage so the noDamage medal isn't free (see beatem_up)
         if (this.game) this.game.stageStats.damageTaken += dmg;
         audio.sfx('playerHit');
@@ -866,10 +929,10 @@ export class FpsArena {
         p.rageUsedThisStage = true;
         audio.sfx?.('powerup');
         audio.sfx?.('explosion');
-        particles.floatingText?.(p.x + p.w / 2, p.y - 10, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
+        particles.floatingText?.(p.x + p.w / 2, p.y - 14, 'RAGE!!', '#ff3030', 70, -0.35, 1.4);
         // R418b: bark so the player reads WHY they're invuln
         const bark = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
-        particles.floatingText?.(p.x + p.w / 2, p.y - 26, bark, '#ffe070', 150, -0.35, 1);
+        particles.floatingText?.(p.x + p.w / 2, p.y - 30, bark, '#ffe070', 150, -0.35, 1);
         for (let i = 0; i < 16; i++) {
             const a = (i / 16) * Math.PI * 2;
             particles.spawn?.(p.x + p.w / 2, p.y + p.h / 2,
@@ -919,6 +982,9 @@ export class FpsArena {
             return;
         }
         audio.sfx('playerHit');
+        // What he was stays lying where he fell while the next life blinks in.
+        this._fallen = { x: this.player.x + this.player.w / 2, at: this.t };
+        this.player._hurtT = 0;
         this.player.hp = this.player.maxHp;
         this.player.iframes = 120;     // 2s of grace
         // Briefly recenter the player so they don't respawn standing in a
@@ -993,6 +1059,7 @@ export class FpsArena {
         pl.jumpsLeft = 2;
         pl.hp = pl.maxHp;
         pl.iframes = 90;   // generous re-entry — the fight kept going here
+        pl._hurtT = 0;
         pl.rageFrames = 0;
         pl._duoDownT = null;
         pl._duoReviveBoost = false;
@@ -1042,13 +1109,14 @@ export class FpsArena {
             if (tt >= 1) {
                 g.alive = false;
                 const cx = depthX(g.originX, 1);
-                this._explosion(cx, RAIL_Y - 12, '#a8c060');
+                particles.explosion(cx, RAIL_Y - 12, '#a8c060', 22);
                 // Splash damage — R709: test EVERY living player, the
                 // blast doesn't care who it lands next to.
                 for (const p of this.players) {
                     if (p._duoDownT != null || p.hp <= 0) continue;
                     const dx = cx - (p.x + p.w / 2);
                     if (Math.abs(dx) < 24 && p.iframes <= 0) {
+                        this._lastHitAngle = dx > 0 ? 0 : Math.PI;      // from that side
                         this._damagePlayer(1, p);
                     }
                 }
@@ -1068,6 +1136,7 @@ export class FpsArena {
                     x: cx, y: cy,
                     vx: 0, vy: 1.4,
                     life: 200,
+                    ofRunner: true,       // drawn along the painted floor, see _onFloor
                     isFloppy: !!this.data.gruntBulletAnimKey,
                     spinT: 0,
                 });
@@ -1099,10 +1168,11 @@ export class FpsArena {
                 if (p.iframes <= 0 && playerFeetY > dangerTop && playerFeetY < dangerBot) {
                     // R418: route through shared path so rage gates lightning too
                     const before = p.hp;
+                    this._lastHitAngle = Math.PI / 2;                   // from below
                     this._damagePlayer(1, p);
                     if (p.hp !== before) {
                         audio.sfx?.('thunder');
-                        this._explosion?.(p.x + p.w / 2, p.y + p.h - 4, '#a0e0ff');
+                        particles.hitBurst(p.x + p.w / 2, p.y + p.h - 4, '#a0e0ff');
                         if (this._shake) this._shake(4, 12);
                     }
                 }
@@ -1129,6 +1199,7 @@ export class FpsArena {
         const c = this.core;
         if (!c || !c.alive) return;
         if (c.hitFlash > 0) c.hitFlash--;
+        if (c._hurtT > 0) c._hurtT--;
         c.fireT++;
         // R308: phase-2 Mecha-Gates fires faster via fireCdMul shrinkage
         const firePeriod = CORE_FIRE_PERIOD * (c.fireCdMul || 1);
@@ -1148,10 +1219,11 @@ export class FpsArena {
             } else {
                 for (let i = -2; i <= 2; i++) {
                     this.enemyBullets.push({
-                        x: c.x, y: c.y + c.h / 2,
+                        x: c.x, y: this.data.core ? BACK_WALL_Y + 30 : c.y + c.h / 2,
                         vx: i * 0.6,
                         vy: 1.8,
                         life: 220,
+                        isSyringe: this.data.bossKind === 'SPINDLER',
                     });
                 }
             }
@@ -1206,55 +1278,13 @@ export class FpsArena {
         this._shakeT = Math.max(this._shakeT || 0, frames);
     }
 
-    // R314: richer explosion FX. Same call signature as before; spawns:
-    //   - an expanding shockwave ring (marked _ring)
-    //   - a slow-rising smoke puff (marked _smoke)
-    //   - 22 colored sparks (faster + more spread than before)
-    //   - 6 dark debris chunks with gravity (marked _debris)
-    _explosion(x, y, color) {
-        // Shockwave ring — drawn as an expanding circle outline in _tickParticles.
-        this.particles.push({
-            x, y, vx: 0, vy: 0,
-            life: 18, maxLife: 18,
-            color: '#ffffff',
-            _ring: true, ringR: 2, ringRMax: 22,
-        });
-        // Smoke puff — slow rising dark cloud
-        for (let i = 0; i < 5; i++) {
-            this.particles.push({
-                x: x + (Math.random() - 0.5) * 6,
-                y: y + (Math.random() - 0.5) * 4,
-                vx: (Math.random() - 0.5) * 0.4,
-                vy: -0.3 - Math.random() * 0.4,
-                life: 40 + (Math.random() * 20) | 0,
-                color: '#303030',
-                _smoke: true,
-            });
-        }
-        // Bright sparks (existing pattern, bumped count + speed)
-        for (let i = 0; i < 22; i++) {
-            const a = Math.random() * Math.PI * 2;
-            const s = 1.2 + Math.random() * 3;
-            this.particles.push({
-                x, y,
-                vx: Math.cos(a) * s,
-                vy: Math.sin(a) * s,
-                life: 28 + (Math.random() * 10) | 0,
-                color,
-            });
-        }
-        // Debris chunks — heavy dark fragments with gravity
-        for (let i = 0; i < 6; i++) {
-            const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI;
-            const s = 1 + Math.random() * 2;
-            this.particles.push({
-                x, y,
-                vx: Math.cos(a) * s,
-                vy: Math.sin(a) * s,
-                life: 50,
-                color: '#1a1208',
-                _debris: true,
-            });
+    // Painted fireball, small for what is far down the corridor, with sparks in
+    // the colour of what broke. The shared effects run on after the stage is won.
+    _explosion(x, y, color, scale = 1) {
+        particles.spriteBurst(x, y, scale, 5, 'fx_explosion');
+        for (let i = 0; i < 14; i++) {
+            const a = Math.random() * Math.PI * 2, s = (0.8 + Math.random() * 2) * scale;
+            particles.spawn(x, y, Math.cos(a) * s, Math.sin(a) * s, 16 + Math.random() * 14, i % 3 ? color : '#ffe070', scale < 1 ? 1 : 2, 0.08);
         }
     }
 
@@ -1330,38 +1360,12 @@ export class FpsArena {
         }
     }
 
-    _tickParticles() {
+    _tickShake() {
         // R314: shake decay
         if (this._shakeT > 0) {
             this._shakeT--;
             this._shakeAmp *= 0.90;
             if (this._shakeT <= 0) { this._shakeAmp = 0; }
-        }
-        for (let i = this.particles.length - 1; i >= 0; i--) {
-            const p = this.particles[i];
-            if (p._ring) {
-                // Shockwave — expand outward, fade with life
-                p.ringR += (p.ringRMax - p.ringR) * 0.25;
-                p.life--;
-                if (p.life <= 0) this.particles.splice(i, 1);
-                continue;
-            }
-            if (p._smoke) {
-                // Smoke — slow drift, no extra gravity; size grows over life
-                p.x += p.vx;
-                p.y += p.vy;
-                p.vy *= 0.98;
-                p.life--;
-                if (p.life <= 0) this.particles.splice(i, 1);
-                continue;
-            }
-            // Default particle (spark / debris) — gravity, with extra for debris
-            p.x += p.vx;
-            p.y += p.vy;
-            p.vy += p._debris ? 0.18 : 0.08;
-            if (p._debris) p.vx *= 0.985;     // air resistance for chunks
-            p.life--;
-            if (p.life <= 0) this.particles.splice(i, 1);
         }
     }
 
@@ -1372,26 +1376,13 @@ export class FpsArena {
         // restoring so it remains stable while the world rattles.
         const hasShake = (this._shakeAmp || 0) > 0.1;
         if (hasShake) {
+            this._drawRoom(ctx);      // under the shaken one, or its edges would show the last frame
             ctx.save();
             const sx = (Math.random() - 0.5) * 2 * this._shakeAmp;
             const sy = (Math.random() - 0.5) * 2 * this._shakeAmp;
             ctx.translate(sx | 0, sy | 0);
         }
-        // Background — painted backdrop scaled to cover.
-        if (this.bgImg) {
-            ctx.imageSmoothingEnabled = false;
-            const scale = Math.max(GAME.W / this.bgImg.width, GAME.H / this.bgImg.height);
-            const dw = this.bgImg.width * scale;
-            const dh = this.bgImg.height * scale;
-            ctx.drawImage(this.bgImg, (GAME.W - dw) / 2, (GAME.H - dh) / 2, dw, dh);
-        } else {
-            ctx.fillStyle = '#080a14';
-            ctx.fillRect(0, 0, GAME.W, GAME.H);
-        }
-        // Corridor depth overlay — converging floor + ceiling ribs, vanishing
-        // point in the center-upper area. Sells the "into-the-screen" framing
-        // even if the bg image is flat.
-        this._drawCorridor();
+        this._drawRoom(ctx);
         // R307: drifting ambient embers/sparks behind the action.
         this._drawAmbientEmbers(ctx);
         // Segment indicator (top-center)
@@ -1410,14 +1401,21 @@ export class FpsArena {
         if (this.core && this.core.isPhase2 && this.core.hp === this.core.maxHp && (this.t % 30) < 18) {
             drawText(ctx, 'PHASE 2', GAME.W / 2, BACK_WALL_Y + 50, '#ff60a0', 1, 'center');
         }
-        // Player bullets
+        // Player bullets: the platform stages' round, turned into its flight.
+        const round = sprites.images.get('proj_bullet_2');
         for (const b of this.bullets) {
-            ctx.fillStyle = '#ffe070';
-            ctx.fillRect(b.x, b.y, 2, 6);
+            const x = Math.round(b.x + 1 + (b.tip || 0) * Math.max(0, 1 - (90 - b.life) / 9));
+            const y = Math.round((this.grunts.length ? this._onFloor(b.y, 12) : b.y) + 3);
+            if (round) this._drawTurned(ctx, round, x, y, Math.atan2(b.vy, b.vx));
+            else {
+                ctx.fillStyle = '#ffe070';
+                ctx.fillRect(x - 1, y - 3, 2, 6);
+            }
         }
-        // Enemy bullets — chairs (R271) and floppy disks (R270) get painted
-        // spinning sprites; regular shots stay as pixel rects.
+        // Enemy bullets — chairs (R271), floppy disks (R270) and syringes are what
+        // was thrown; everything else is the red round of the first-person stages.
         for (const b of this.enemyBullets) {
+            const x = Math.round(b.x), y = Math.round(b.ofRunner ? this._onFloor(b.y, 14) : b.y);
             if (b.isChair) {
                 const frameIdx = (Math.floor(b.spinT / 4) % 4) + 1;
                 const chairImg = sprites.images.get('chair_' + frameIdx);
@@ -1432,100 +1430,45 @@ export class FpsArena {
                     ctx.fillStyle = '#a0a0a0';
                     ctx.fillRect(b.x - 8, b.y - 8, 16, 16);
                 }
-            } else if (b.isFloppy) {
-                const frameIdx = (Math.floor(b.spinT / 3) % 4) + 1;
-                const floppyImg = sprites.images.get('floppy_' + frameIdx);
-                if (floppyImg) {
-                    ctx.imageSmoothingEnabled = false;
-                    const drawW = 12, drawH = 10;
-                    ctx.drawImage(floppyImg, 0, 0, floppyImg.width, floppyImg.height,
-                                  Math.round(b.x - drawW / 2),
-                                  Math.round(b.y - drawH / 2),
-                                  drawW, drawH);
-                } else {
-                    ctx.fillStyle = '#202020';
-                    ctx.fillRect(b.x - 4, b.y - 3, 8, 6);
-                }
-            } else {
+                continue;
+            }
+            // A runner's shot grows on its way here, like the runner.
+            const name = b.isFloppy ? 'floppy_' + ((Math.floor(b.spinT / 3) % 4) + 1)
+                : b.isSyringe ? 'r724_syringe_flight_' + ((this.t >> 2) % 4 + 1)
+                : 'r724_doom_hostile_' + ((this.t >> 2) % 2 + 1);
+            let img = sprites.images.get(name);
+            if (img && b.ofRunner) {
+                const h = Math.round((b.isFloppy ? 12 : 16) * runnerScale(Math.max(0, Math.min(1, (b.y - 52.5) / 129.5))));
+                img = sprites.fitted(name, h * img.width / img.height, h);
+            }
+            if (img) this._drawTurned(ctx, img, x, y, b.isSyringe ? Math.atan2(b.vy, b.vx) : 0);
+            else {
                 ctx.fillStyle = '#ff8040';
-                ctx.fillRect(b.x - 1, b.y - 1, 3, 3);
+                ctx.fillRect(x - 1, y - 1, 3, 3);
             }
         }
-        // R314: particles render in three flavors —
-        //   _ring  → expanding ring outline (shockwave)
-        //   _smoke → soft 3x3 grey blob, growing transparent
-        //   _debris→ small dark 2x2 chunk with gravity-induced spin
-        //   default→ 2x2 spark with linear fade
-        for (const p of this.particles) {
-            if (p._ring) {
-                const a = p.life / (p.maxLife || 18);
-                ctx.save();
-                ctx.globalAlpha = a;
-                ctx.strokeStyle = p.color;
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.arc(p.x, p.y, p.ringR, 0, Math.PI * 2);
-                ctx.stroke();
-                ctx.restore();
-            } else if (p._smoke) {
-                const a = Math.min(0.6, p.life / 50);
-                ctx.globalAlpha = a;
-                ctx.fillStyle = p.color;
-                // Three offset cells make a fluffier puff
-                ctx.fillRect((p.x | 0) - 1, (p.y | 0) - 1, 3, 3);
-                ctx.fillRect((p.x | 0) + 1, (p.y | 0), 2, 2);
-                ctx.fillRect((p.x | 0) - 2, (p.y | 0) + 1, 2, 2);
-            } else if (p._debris) {
-                const a = Math.min(1, p.life / 50);
-                ctx.globalAlpha = a;
-                ctx.fillStyle = p.color;
-                ctx.fillRect(p.x | 0, p.y | 0, 2, 2);
-            } else {
-                const a = Math.min(1, p.life / 32);
-                ctx.globalAlpha = a;
-                ctx.fillStyle = p.color;
-                ctx.fillRect(p.x, p.y, 2, 2);
-            }
-        }
-        ctx.globalAlpha = 1;
         // Player (last — always on top)
         this._drawPlayer();
         // R709: downed duo soul markers over the player layer
         if (this.duo) this._drawDuoSouls(ctx);
-        // Advance transition — dolly forward flash
-        if (this.phase === 'advance') {
-            const a = 0.35 * (1 - Math.abs(this.advanceT - 30) / 30);
-            ctx.fillStyle = `rgba(80, 120, 200, ${a})`;
-            ctx.fillRect(0, 0, GAME.W, GAME.H);
-            drawText(ctx, 'ADVANCING', GAME.W / 2, 90, '#a0d8ff', 1, 'center');
-        }
-        // R280: door-approach phase — glowing door at the vanishing point.
-        // R297: name on the door reads from stage data (bossDisplayName)
-        // so it doesn't say "STEVE BALLMER" on the Gates corridor approach.
-        // R333: skip the door entirely on apocalypse-themed corridors —
-        // post-apocalypse cityscape doesn't have a "CEO office door" at
-        // the end. Without an override, the door label is configurable.
+        // R280: door-approach phase. The painting has its own goal at the far end:
+        // light breathes around it, and it comes closer while he runs.
+        // R333: the label is configurable via stage data.
         if (this.phase === 'doorApproach') {
-            const isApocalypse = (this.data.bgKey === 'bg_apocalypse');
-            if (!isApocalypse) {
-                const cx = GAME.W / 2;
-                const cy = BACK_WALL_Y + 8;
-                const t = this.doorT || 0;
-                const glow = 0.5 + 0.5 * Math.sin(t * 0.12);
-                ctx.fillStyle = '#1a1010';
-                ctx.fillRect(cx - 10, cy - 4, 20, 28);
-                ctx.strokeStyle = `rgba(255, 200, 80, ${0.4 + glow * 0.5})`;
-                ctx.lineWidth = 1;
-                ctx.strokeRect(cx - 10, cy - 4, 20, 28);
-                ctx.fillStyle = '#ffe070';
-                ctx.fillRect(cx + 6, cy + 12, 2, 2);
-                // R333: door label is configurable via stage data (was hardcoded
-                // 'CEO'). Stages can pass doorLabel to override.
-                const doorTopLabel = this.data.doorLabel || 'CEO';
-                drawText(ctx, doorTopLabel, cx, cy - 12, '#ffe070', 1, 'center');
-                const doorName = this.data.bossDisplayName || this.data.bossKind || 'BOSS';
-                drawText(ctx, doorName, GAME.W / 2, GAME.H - 40, '#ff80a0', 1, 'center');
-            }
+            const z = this._zoom(), at = this._floorY() - 8;
+            const y = at + ((this.data.bgViews?.[this.segment]?.[5] ?? at - 12) - at) * z;
+            const glow = ctx.createRadialGradient(VANISH_X, y, 0, VANISH_X, y, 44 * z);
+            glow.addColorStop(0, 'rgba(255, 214, 130, 0.55)');
+            glow.addColorStop(1, 'rgba(255, 190, 90, 0)');
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = 0.45 + 0.35 * Math.sin((this.doorT || 0) * 0.12);
+            ctx.fillStyle = glow;
+            ctx.fillRect(VANISH_X - 44 * z, y - 44 * z, 88 * z, 88 * z);
+            ctx.restore();
+            if (this.data.doorLabel) drawTextOutlined(ctx, this.data.doorLabel, VANISH_X, Math.round(y - 32 * z), '#ffe070', '#000000', 1, 'center');
+            const doorName = this.data.bossDisplayName || this.data.bossKind || 'BOSS';
+            drawTextOutlined(ctx, doorName, GAME.W / 2, GAME.H - 18, '#ff80a0', '#000000', 1, 'center');
         }
         // R290: boss entry telegraph. Lower-half panel slides up showing the
         // painted boss portrait + name (matches the platformer BOSS_INTRO
@@ -1547,15 +1490,12 @@ export class FpsArena {
             ctx.stroke();
             // Painted boss portrait — slides up from below across t=20..50
             const portraitKey = this.data.bossPortraitKey;
-            const img = portraitKey ? sprites.images.get(portraitKey) : null;
+            const img = portraitKey && t > 20 ? sprites.images.get(portraitKey) : null;
             if (img) {
                 const slideK = Math.max(0, Math.min(1, (t - 20) / 30));
                 const eased = 1 - Math.pow(1 - slideK, 3);
-                const pH = Math.min(120, GAME.H * 0.6);
-                const pW = pH * (img.width / img.height);
-                const pY = GAME.H - pH * eased;
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(img, GAME.W / 2 - pW / 2, pY, pW, pH);
+                const pH = Math.round(GAME.W * img.height / img.width);
+                ctx.drawImage(sprites.fitted(portraitKey, GAME.W, pH), 0, Math.round(GAME.H - pH * eased));
             }
             // Boss name banner — slides in from right at t > 35
             if (t > 35) {
@@ -1595,43 +1535,14 @@ export class FpsArena {
         // R465: directional damage indicator
         if (this._damageIndicatorT > 0) {
             this._damageIndicatorT--;
-            const t = this._damageIndicatorT / 30;
-            const ang = this._lastHitAngle || 0;
-            const cx = GAME.W / 2, cy = GAME.H / 2;
-            const radius = Math.min(GAME.W, GAME.H) * 0.42;
-            const ax = cx + Math.cos(ang) * radius;
-            const ay = cy + Math.sin(ang) * radius;
-            ctx.save();
-            ctx.globalAlpha = t * 0.85;
-            const grad = ctx.createRadialGradient(ax, ay, 0, ax, ay, 50);
-            grad.addColorStop(0, '#ff3030');
-            grad.addColorStop(0.5, '#c01010');
-            grad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(ax, ay, 50, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
+            drawHurtEdge(ctx, this._lastHitAngle || 0, this._damageIndicatorT / 30);
         }
-        // R469: HUD Clippy face — only during DANGER / RAGE
+        // R469: HUD Clippy face — only during DANGER / RAGE, below the combo
         {
             const p = this.player;
-            let faceKey = null;
-            if ((p.rageFrames || 0) > 0) faceKey = 'doom_face_rage';
-            else if (p.hp <= 1) faceKey = 'doom_face_hurt3';
-            else if (p.hp <= 2) faceKey = 'doom_face_hurt2';
-            if (faceKey) {
-                const faceImg = sprites.images?.get(faceKey);
-                if (faceImg?.complete && faceImg.naturalWidth > 0) {
-                    ctx.save();
-                    ctx.imageSmoothingEnabled = false;
-                    const fx = GAME.W - 28 - 4, fy = 38;
-                    // R667: face-panel hurt jitter respects reduced-motion.
-                    const shake = (p.iframes > 30 && !options.get('reducedMotion')) ? ((Math.random() - 0.5) * 2) | 0 : 0;
-                    ctx.drawImage(faceImg, fx + shake, fy + shake, 24, 24);
-                    ctx.restore();
-                }
-            }
+            // R667: face-panel hurt jitter respects reduced-motion.
+            const shake = (p.iframes > 30 && !options.get('reducedMotion')) ? ((Math.random() - 0.5) * 3) | 0 : 0;
+            drawDangerFace(ctx, p, GAME.W - 32, 48, { shake });
         }
         // R465: combo HUD — top-right
         if (this._lastKillT != null) {
@@ -1678,7 +1589,8 @@ export class FpsArena {
         // Stage-clear overlay
         if (this.phase === 'clear') {
             const t = this.clearT || 0;
-            ctx.fillStyle = `rgba(0,0,0,${Math.min(0.7, t * 0.02)})`;
+            // After a boss it stays light long enough to see him go down.
+            ctx.fillStyle = `rgba(0,0,0,${Math.max(0, Math.min(0.7, (this.core ? t - 40 : t) * 0.02))})`;
             ctx.fillRect(0, 0, GAME.W, GAME.H);
             if (t > 60) {
                 // R297: clear text driven by stage data so "CORE BREACHED"
@@ -1710,147 +1622,48 @@ export class FpsArena {
     }
 
     // ============== Visual subroutines ==============
-    _drawCorridor() {
-        const ctx = this.ctx;
-        // Dim vignette pushing the eye toward the vanishing point — sells
-        // the "into-the-screen" framing on top of the painted backdrop.
-        const grad = ctx.createRadialGradient(
-            VANISH_X, VANISH_Y, 20,
-            VANISH_X, VANISH_Y, Math.max(GAME.W, GAME.H) * 0.7
-        );
-        grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        grad.addColorStop(1, 'rgba(0, 0, 0, 0.55)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, GAME.W, GAME.H);
-        // Dolly offset during advance — pulse the perspective lines outward.
-        const adv = (this.phase === 'advance') ? (this.advanceT / 60) : 0;
-        // Floor lines — perspective ribs converging to vanishing point.
-        ctx.strokeStyle = 'rgba(255, 220, 160, 0.32)';
-        ctx.lineWidth = 1;
-        for (let i = 0; i < 6; i++) {
-            const t = 0.15 + i * 0.17 + adv * 0.15;
-            if (t > 1) continue;
-            const y = depthY(t);
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(VANISH_X, VANISH_Y);
-            ctx.lineTo(GAME.W, y);
-            ctx.stroke();
+    // Going on to the next room, the painting comes closer to the far end of its floor.
+    _zoom() {
+        if (options.get('reducedMotion')) return 1;
+        if (this.phase === 'advance') return 1 + 0.24 * (this.advanceT / 60) ** 2;
+        if (this.doorT > 0) return 1 + 0.35 * Math.min(1, this.doorT / 180);
+        return 1;
+    }
+
+    _drawRoom(ctx) {
+        const room = this._room(), z = this._zoom(), y = this._floorY() - 8;
+        if (!room) {
+            ctx.fillStyle = '#080a14';
+            ctx.fillRect(0, 0, GAME.W, GAME.H);
+            return;
         }
-        // Wall ribs — diagonal lines from screen corners toward vanishing.
-        ctx.strokeStyle = 'rgba(120, 180, 240, 0.28)';
-        for (const edge of [0, GAME.W]) {
-            for (let i = 0; i < 4; i++) {
-                const xOff = (edge === 0 ? -1 : 1) * (60 + i * 30 + adv * 20);
-                ctx.beginPath();
-                ctx.moveTo(edge + xOff, GAME.H);
-                ctx.lineTo(VANISH_X, VANISH_Y);
-                ctx.stroke();
-            }
+        ctx.imageSmoothingEnabled = z > 1;
+        ctx.drawImage(room, VANISH_X * (1 - z), y * (1 - z), GAME.W * z, GAME.H * z);
+        ctx.imageSmoothingEnabled = false;
+        // The next room fades in at the end of the walk.
+        const next = this.phase === 'advance' && this.advanceT > 44 ? this._room(this.segment + 1) : null;
+        if (next) {
+            ctx.globalAlpha = Math.min(1, (this.advanceT - 44) / 15);
+            ctx.drawImage(next, 0, 0);
+            ctx.globalAlpha = 1;
         }
-        // R537/R538: procedural wall ornaments — sconces / signs / ceiling
-        // pipes that scroll past at the wall rib depths. Sells "I am
-        // moving through a real corridor with detail," not just abstract
-        // perspective lines. Theme-adaptive: BOARDROOM = corporate signs,
-        // KEYNOTE = stage rigging, SEWER = dripping pipes, default = vents.
-        const theme = this.data.theme;
-        const isBoardroom = theme === undefined ? false :
-            (this.data.bgKey?.includes('office') || this.data.bgKey?.includes('hq') ||
-             this.data.bgKey?.includes('boardroom'));
-        const isKeynote = this.data.bgKey?.includes('keynote');
-        const isSewer = this.data.bgKey?.includes('sewer') || this.data.bgKey?.includes('lab');
-        // 3 depth bands of ornaments: far, mid, near. Each spawns ornaments
-        // on both walls at varying t positions, scrolling subtly with adv.
-        const ornaments = [
-            { t: 0.32, side: 'left',  kind: 'sconce' },
-            { t: 0.32, side: 'right', kind: 'sign' },
-            { t: 0.50, side: 'left',  kind: 'sign' },
-            { t: 0.50, side: 'right', kind: 'sconce' },
-            { t: 0.70, side: 'left',  kind: 'sconce' },
-            { t: 0.70, side: 'right', kind: 'sign' },
-        ];
-        for (const o of ornaments) {
-            const t = o.t + adv * 0.05;
-            if (t > 0.95) continue;
-            const scale = 0.18 + t * t * 0.82;   // matches depth scale
-            // Project onto the wall edge — wall goes from screen-edge at y=GAME.H
-            // toward (VANISH_X, VANISH_Y). Find the wall-y at this depth.
-            const wallY = depthY(t) - 28 * scale;
-            const wallX = o.side === 'left'
-                ? VANISH_X * (1 - t)             // left wall at depth t
-                : GAME.W - (GAME.W - VANISH_X) * (1 - t);
-            const ow = 12 * scale;
-            const oh = 14 * scale;
-            ctx.save();
-            ctx.globalAlpha = 0.55 + t * 0.35;
-            if (o.kind === 'sconce') {
-                // Wall sconce — lamp housing + soft glow underneath
-                ctx.fillStyle = '#404048';
-                ctx.fillRect(wallX - ow / 2, wallY, ow, oh * 0.6);
-                ctx.fillStyle = '#ffe070';
-                ctx.fillRect(wallX - ow / 3, wallY + 2 * scale, ow * 0.67, 2 * scale);
-                // Bloom
-                ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = 0.3 + t * 0.2;
-                const blr = 8 * scale;
-                const bg = ctx.createRadialGradient(wallX, wallY + 2, 0, wallX, wallY + 2, blr);
-                bg.addColorStop(0, '#ffe070');
-                bg.addColorStop(1, 'rgba(0,0,0,0)');
-                ctx.fillStyle = bg;
-                ctx.beginPath();
-                ctx.arc(wallX, wallY + 2, blr, 0, Math.PI * 2);
-                ctx.fill();
-            } else if (o.kind === 'sign') {
-                // Theme-aware sign
-                if (isBoardroom) {
-                    // Corporate plaque — gold rectangle with text bars
-                    ctx.fillStyle = '#806040';
-                    ctx.fillRect(wallX - ow / 2, wallY, ow, oh * 0.7);
-                    ctx.fillStyle = '#c0a060';
-                    ctx.fillRect(wallX - ow / 2, wallY, ow, 1);
-                    ctx.fillStyle = '#1a1410';
-                    for (let i = 0; i < 3; i++) {
-                        ctx.fillRect(wallX - ow / 3 + i * (ow / 4),
-                                     wallY + 3 * scale, ow / 6, 1);
-                    }
-                } else if (isKeynote) {
-                    // Stage rigging — black truss with hanging cable
-                    ctx.fillStyle = '#202028';
-                    ctx.fillRect(wallX - ow / 2, wallY, ow, 2 * scale);
-                    ctx.strokeStyle = '#404048';
-                    ctx.beginPath();
-                    ctx.moveTo(wallX, wallY + 2 * scale);
-                    ctx.lineTo(wallX, wallY + oh);
-                    ctx.stroke();
-                    ctx.fillStyle = '#a0a0a0';
-                    ctx.fillRect(wallX - 1, wallY + oh - 2, 2, 2);
-                } else if (isSewer) {
-                    // Pipe junction — vertical pipe + valve
-                    ctx.fillStyle = '#5a4838';
-                    ctx.fillRect(wallX - 1, wallY, 2, oh);
-                    ctx.fillStyle = '#806040';
-                    ctx.fillRect(wallX - ow / 4, wallY + oh / 2, ow / 2, 2 * scale);
-                } else {
-                    // Generic vent — louvered rectangle
-                    ctx.fillStyle = '#303040';
-                    ctx.fillRect(wallX - ow / 2, wallY, ow, oh * 0.6);
-                    ctx.fillStyle = '#101018';
-                    for (let i = 0; i < 3; i++) {
-                        ctx.fillRect(wallX - ow / 2, wallY + 2 + i * 2 * scale, ow, 1);
-                    }
-                }
-            }
-            ctx.restore();
-        }
-        // Back wall (boss room) — visible only in segment 3.
-        if (this.segment === 3) {
-            ctx.fillStyle = 'rgba(20, 8, 32, 0.85)';
-            ctx.fillRect(VANISH_X - 48, BACK_WALL_Y - 12, 96, 24);
-            // Door frame around the core
-            ctx.strokeStyle = '#ff60a0';
-            ctx.lineWidth = 1;
-            ctx.strokeRect(VANISH_X - 48, BACK_WALL_Y - 12, 96, 24);
-        }
+    }
+
+    // From the flat reckoning to the painted floor: the row on which to show a shot at
+    // row y that flies `up` px above the floor. A shot meets a runner in the picture in
+    // the very tick it meets him in the reckoning, and the game plays as it always did.
+    _onFloor(y, up) {
+        const t = (y - depthY(0) + up * depthScale(0)) / (depthY(1) - depthY(0) - up * (depthScale(1) - depthScale(0)));
+        return t < 1 ? this._runnerY(t) - up * runnerScale(t) : y;
+    }
+
+    _drawTurned(ctx, img, x, y, angle) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(x, y);
+        if (angle) ctx.rotate(angle);
+        ctx.drawImage(img, -(img.width >> 1), -(img.height >> 1));
+        ctx.restore();
     }
 
     _drawSegmentTag() {
@@ -1867,7 +1680,8 @@ export class FpsArena {
         const left = 12 + this.player.maxHp * 8, right = GAME.W - 32;
         let label = labels[this.segment] || '';
         if (textWidth(label) > right - left - 4) label = label.split(' / ').pop();
-        drawText(ctx, label, (left + right) / 2, 6, '#80a0c0', 1, 'center');
+        // The boss's entrance and the walk to the next room have their own titles.
+        if (this.phase !== 'bossEntry' && this.phase !== 'advance') drawText(ctx, label, (left + right) / 2, 6, '#80a0c0', 1, 'center');
         // R474: big segment-intro overlay during the 60f 'advance' phase.
         // Letterbox bars slide in + the upcoming segment label scales up so
         // the transition feels intentional instead of a quiet backdrop swap.
@@ -1884,18 +1698,15 @@ export class FpsArena {
             ctx.fillStyle = 'rgba(0, 0, 0, 0.9)';
             ctx.fillRect(0, 0, GAME.W, barH * barT);
             ctx.fillRect(0, GAME.H - barH * barT, GAME.W, barH * barT);
-            // Next-segment label (we're advancing INTO this.segment+1)
-            const nextLabel = labels[this.segment + 1] || labels[this.segment] || '';
-            const fadeIn = Math.min(1, this.advanceT / 18);
+            // Done here, and what comes next (we're advancing INTO this.segment+1).
+            // The room's own name alone: the whole label is wider than the screen.
+            const nextLabel = (labels[this.segment + 1] || labels[this.segment] || '').split(' / ').pop();
+            const fadeIn = Math.min(1, this.advanceT / 12);
             const fadeOut = Math.min(1, (60 - this.advanceT) / 12);
-            const labelA = Math.min(fadeIn, fadeOut);
-            ctx.globalAlpha = labelA;
-            // Slight scale pulse on intro
-            const scale = 2;
-            drawTextOutlined(ctx, nextLabel, GAME.W / 2, GAME.H / 2 - 6, '#ffe070', '#000000', scale, 'center');
-            // Tiny "ADVANCING" subtitle below
-            ctx.globalAlpha = labelA * 0.6;
-            drawText(ctx, 'ADVANCING...', GAME.W / 2, GAME.H / 2 + 12, '#80a0c0', 1, 'center');
+            ctx.globalAlpha = Math.min(fadeIn, fadeOut);
+            drawTextOutlined(ctx, `SEGMENT ${this.segment + 1} CLEAR`, GAME.W / 2, 72, '#7cf49a', '#000000', 1, 'center');
+            drawTextOutlined(ctx, nextLabel, GAME.W / 2, 86, '#ffe070', '#000000', 2, 'center');
+            drawTextOutlined(ctx, 'ADVANCING', GAME.W / 2, 108, '#a0d8ff', '#000000', 1, 'center');
             ctx.restore();
         }
     }
@@ -1950,7 +1761,7 @@ export class FpsArena {
             }
             // Until the second pulse, say what to do about it. This is the only
             // place in the corridor where jumping matters.
-            if (!(b.pulses > 1)) {
+            if (!(b.pulses > 1) && this.phase === 'fight') {
                 const key = actionPrompt('jump', { compact: true });
                 // The touch button is itself called JUMP
                 drawTextOutlined(ctx, `${key === 'JUMP' ? key : `${key} TO JUMP`} THE LASER`,
@@ -1964,14 +1775,8 @@ export class FpsArena {
         const img = sprites.images.get(this.spriteKeys.turret);
         for (const t of this.turrets) {
             if (!t.alive) continue;
-            const scale = depthScale(t.t);
-            const th = t.h * scale * TURRET_ART;
-            // R471: preserve source sprite aspect ratio — was using t.w * scale
-            // for width which forced 28×22 dest on a 20×22 source, producing a
-            // 1.4× horizontal stretch that grew with depthScale. Now derive
-            // width from source aspect, fall back to t.w if no sprite.
-            const aspect = img ? (img.naturalWidth / img.naturalHeight) : (t.w / t.h);
-            const tw = th * aspect;
+            // One picture, made for this distance and drawn as it is.
+            const tw = img ? img.width : t.w, th = img ? img.height : t.h;
             // R520: pre-fire glow + recoil bob for stationary turrets.
             // Frames-to-fire counts down from TURRET_FIRE_PERIOD. In the
             // last 15 frames a red charge-glow pulses below the turret;
@@ -2003,18 +1808,19 @@ export class FpsArena {
                 ctx.restore();
             }
             if (img) {
+                ctx.save();
                 ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(img, 0, 0, img.width, img.height,
-                              Math.round(tx), Math.round(ty), tw, th);
+                ctx.translate(Math.round(tx), Math.round(ty));
+                // The one on the right looks into the corridor too.
+                if (t.originX > VANISH_X) { ctx.translate(tw, 0); ctx.scale(-1, 1); }
+                ctx.drawImage(img, 0, 0, tw, th);
                 if (t.hitFlash > 0 && t.hitFlash % 2 === 0) {
                     // Hit-flash overlay — lighten composite for a 1-frame pop
-                    ctx.save();
                     ctx.globalCompositeOperation = 'lighter';
                     ctx.globalAlpha = 0.65;
-                    ctx.drawImage(img, 0, 0, img.width, img.height,
-                                  Math.round(tx), Math.round(ty), tw, th);
-                    ctx.restore();
+                    ctx.drawImage(img, 0, 0, tw, th);
                 }
+                ctx.restore();
             } else {
                 // Procedural fallback if sprite missing
                 ctx.fillStyle = t.hitFlash > 0 ? '#ffffff' : '#3a2818';
@@ -2025,71 +1831,41 @@ export class FpsArena {
 
     _drawGrunts() {
         const ctx = this.ctx;
-        const img = sprites.images.get(this.spriteKeys.grunt);
+        const strip = sprites.images.get(this.spriteKeys.grunt);
         for (const g of this.grunts) {
             if (!g.alive || g.runT < g.spawnDelay) continue;
             const tt = Math.min(1, (g.runT - g.spawnDelay) / GRUNT_RUN_FRAMES);
-            const scale = depthScale(tt);
-            const gh = 32 * scale;
-            // R471: aspect-correct width from sprite source (lab_grunt is 32×40,
-            // so aspect = 0.8). Was hardcoded 24/32 = 0.75 which squished the
-            // sprite ~6% horizontally — visible at near-camera scale.
-            const aspect = img ? (img.naturalWidth / img.naturalHeight) : (24 / 32);
-            const gw = gh * aspect;
-            // R350: running animation — vertical bob + horizontal weave +
-            // pre-fire crouch make grunts feel alive instead of just zooming
-            // toward the camera. Bob amplitude scales with depth so far-away
-            // grunts only twitch and near grunts visibly stride.
-            const stride = g.runT * 0.42;
-            const bobY = Math.sin(stride) * (3 * scale);
-            const swayX = Math.sin(stride * 0.5 + g.originX * 0.01) * (2 * scale);
-            // Crouch dip in the 12 frames before a fire event
+            const scale = runnerScale(tt);
+            const rows = Math.max(RUNNER_MIN, Math.min(RUNNER_MAX, Math.round(32 * scale) + 2));
+            const x = Math.round(depthX(g.originX, tt)), feet = Math.round(this._runnerY(tt)) + 1;
+            // He is painted with one leg up, so turning the picture over is a step,
+            // and between two steps he is off the ground.
+            const stride = g.runT / 8, up = Math.round(Math.abs(Math.sin(stride * Math.PI)) * 2.4 * scale);
+            // Drops his shoulders in the 12 frames before he throws
             const framesToFire = GRUNT_FIRE_PERIOD - g.fireT;
-            const crouching = framesToFire > 0 && framesToFire < 12;
-            const crouchY = crouching ? (12 - framesToFire) * 0.5 * scale : 0;
-            const gx = depthX(g.originX, tt) - gw / 2 + swayX;
-            const gy = depthY(tt) - gh + bobY + crouchY;
-            if (img) {
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(img, 0, 0, img.width, img.height,
-                              Math.round(gx), Math.round(gy), gw, gh);
-                if (g.hitFlash > 0 && g.hitFlash % 2 === 0) {
-                    ctx.save();
-                    ctx.globalCompositeOperation = 'lighter';
-                    ctx.globalAlpha = 0.65;
-                    ctx.drawImage(img, 0, 0, img.width, img.height,
-                                  Math.round(gx), Math.round(gy), gw, gh);
-                    ctx.restore();
-                }
-            } else {
+            const dip = framesToFire > 0 && framesToFire < 12 ? 1 : 0;
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+            ctx.fillRect(x - Math.round(6 * scale), feet - 2, Math.round(12 * scale), 2);
+            if (!strip) {
                 ctx.fillStyle = g.hitFlash > 0 ? '#ffffff' : '#a8c060';
-                ctx.fillRect(gx, gy, gw, gh);
+                ctx.fillRect(x - 8 * scale, feet - rows, 16 * scale, rows);
+                continue;
             }
-            // Muzzle flash overlay for ~6 frames after firing
-            if (g.muzzleT > 0) {
-                const mx = depthX(g.originX, tt) + swayX;
-                const my = gy + gh * 0.55;
-                ctx.save();
+            const cell = (rows - RUNNER_MIN) * RUNNER_CELL, half = RUNNER_CELL / 2;
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.translate(x, feet - up + dip - RUNNER_MAX);
+            if (Math.floor(stride) & 1) ctx.scale(-1, 1);
+            ctx.drawImage(strip, cell, 0, RUNNER_CELL, RUNNER_MAX, -half, 0, RUNNER_CELL, RUNNER_MAX);
+            if (g.hitFlash > 0 && g.hitFlash % 2 === 0) {
                 ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = g.muzzleT / 6;
-                ctx.fillStyle = '#ffe070';
-                ctx.fillRect((mx - 3 * scale) | 0, (my - 2 * scale) | 0,
-                             (6 * scale) | 0, (4 * scale) | 0);
-                ctx.fillStyle = '#fff';
-                ctx.fillRect((mx - 1) | 0, (my - 1) | 0, 2, 2);
-                ctx.restore();
+                ctx.globalAlpha = 0.65;
+                ctx.drawImage(strip, cell, 0, RUNNER_CELL, RUNNER_MAX, -half, 0, RUNNER_CELL, RUNNER_MAX);
             }
-            // Tiny dust puff under feet on every other stride frame
-            if (((g.runT >> 2) & 3) === 0 && tt > 0.15 && tt < 0.95) {
-                const dx = depthX(g.originX, tt) + swayX;
-                const dy = depthY(tt) - 1;
-                ctx.save();
-                ctx.globalAlpha = 0.35 * (1 - tt);
-                ctx.fillStyle = '#9a8b6a';
-                ctx.fillRect((dx - 3 * scale) | 0, (dy) | 0,
-                             (6 * scale) | 0, Math.max(1, scale | 0));
-                ctx.restore();
-            }
+            ctx.restore();
+            // Whoever does not throw something shows a flash
+            const flash = g.muzzleT > 0 && !this.data.gruntBulletAnimKey ? sprites.images.get('fx_muzzle_1') : null;
+            if (flash) this._drawTurned(ctx, flash, x, feet - Math.round(14 * scale), Math.PI / 2);
         }
     }
 
@@ -2145,9 +1921,69 @@ export class FpsArena {
         if (!this.core) return;
         const ctx = this.ctx;
         const c = this.core;
+        if (this.data.core) this._drawBossBody(c);
+        else if (c.alive) this._drawCoreBody(c);
         if (!c.alive) return;
-        // Core body — painted sprite with subtle pulse-glow when shields are
-        // down (core exposed = takes damage = aura visible).
+        // Shields — orbiting nodes (painted sprite)
+        const shieldImg = sprites.images.get(this.spriteKeys.shield);
+        for (const s of this.shields) {
+            if (!s.alive) continue;
+            const sx = c.x + Math.cos(s.angle) * s.radius;
+            const sy = c.y + Math.sin(s.angle) * s.rise;
+            if (shieldImg) {
+                ctx.imageSmoothingEnabled = false;
+                const sw = shieldImg.width, sh = shieldImg.height;
+                const dx = Math.round(sx - sw / 2);
+                const dy = Math.round(sy - sh / 2);
+                ctx.drawImage(shieldImg, 0, 0, shieldImg.width, shieldImg.height,
+                              dx, dy, sw, sh);
+                if (s.hitFlash > 0 && s.hitFlash % 2 === 0) {
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'lighter';
+                    ctx.globalAlpha = 0.7;
+                    ctx.drawImage(shieldImg, 0, 0, shieldImg.width, shieldImg.height,
+                                  dx, dy, sw, sh);
+                    ctx.restore();
+                }
+            } else {
+                ctx.fillStyle = s.hitFlash > 0 ? '#ffffff' : '#a060ff';
+                ctx.fillRect(sx - 5, sy - 5, 10, 10);
+            }
+        }
+        // HP bar
+        this._drawBossHp();
+    }
+
+    // A boss at full height, his feet on the painted floor: resting, arm raised in the
+    // 20 frames before he fires, struck, and going down once the fight is won.
+    _drawBossBody(c) {
+        const ctx = this.ctx, base = this.spriteKeys.core;
+        const pose = !c.alive ? '_death' : c.fireT >= CORE_FIRE_PERIOD - 20 ? '_fire' : c._hurtT > 0 ? '_hurt' : '';
+        const key = sprites.images.get(base + pose) ? base + pose : base;
+        const img = sprites.images.get(key);
+        if (!img) return;
+        const tremble = pose === '_fire' ? (this.t >> 1) & 1 : 0;
+        const x = Math.round(c.x - img.width / 2) + tremble, y = this.data.core.feet - img.height;
+        ctx.imageSmoothingEnabled = false;
+        if (c.alive && this.shields.every(s => !s.alive)) {
+            // Open to hits: a pulsing edge around him
+            const rim = sprites.silhouette(key, '#ff60a0');
+            ctx.globalAlpha = 0.45 + 0.4 * Math.sin(this.t * 0.18);
+            for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1]]) ctx.drawImage(rim, x + dx, y + dy);
+            ctx.globalAlpha = 1;
+        }
+        ctx.drawImage(img, x, y);
+        if (c.alive && c.hitFlash > 0 && c.hitFlash % 2 === 0) {
+            ctx.globalAlpha = 0.55;
+            ctx.drawImage(sprites.silhouette(key, '#ffffff'), x, y);
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    // Core body — painted sprite with subtle pulse-glow when shields are
+    // down (core exposed = takes damage = aura visible).
+    _drawCoreBody(c) {
+        const ctx = this.ctx;
         const coreImg = sprites.images.get(this.spriteKeys.core);
         const allShieldsDead = this.shields.every(s => !s.alive);
         // R516: subtle hover-bob + pre-fire lean so the static painted boss
@@ -2191,111 +2027,92 @@ export class FpsArena {
             ctx.fillStyle = c.hitFlash > 0 ? '#ffffff' : '#400820';
             ctx.fillRect(c.x - c.w / 2, c.y - c.h / 2, c.w, c.h);
         }
-        // Shields — orbiting nodes (painted sprite)
-        const shieldImg = sprites.images.get(this.spriteKeys.shield);
-        for (const s of this.shields) {
-            if (!s.alive) continue;
-            const sx = c.x + Math.cos(s.angle) * s.radius;
-            const sy = c.y + Math.sin(s.angle) * s.radius;
-            if (shieldImg) {
-                ctx.imageSmoothingEnabled = false;
-                // R471: aspect-correct shield dimension (was forcing 14×14
-                // square on 11×16 source = 27% horizontal stretch)
-                const sh = 14;
-                const sw = sh * (shieldImg.naturalWidth / shieldImg.naturalHeight);
-                const dx = Math.round(sx - sw / 2);
-                const dy = Math.round(sy - sh / 2);
-                ctx.drawImage(shieldImg, 0, 0, shieldImg.width, shieldImg.height,
-                              dx, dy, sw, sh);
-                if (s.hitFlash > 0 && s.hitFlash % 2 === 0) {
-                    ctx.save();
-                    ctx.globalCompositeOperation = 'lighter';
-                    ctx.globalAlpha = 0.7;
-                    ctx.drawImage(shieldImg, 0, 0, shieldImg.width, shieldImg.height,
-                                  dx, dy, sw, sh);
-                    ctx.restore();
-                }
-            } else {
-                ctx.fillStyle = s.hitFlash > 0 ? '#ffffff' : '#a060ff';
-                ctx.fillRect(sx - 5, sy - 5, 10, 10);
-            }
-        }
-        // HP bar
-        this._drawBossHp();
     }
 
     _drawPlayer() {
-        // R709: draw every living player; downed duo players render as a
-        // soul marker instead (see _drawDuoSouls, drawn from draw()).
+        // R709: draw every living player; downed duo players lie where they fell
+        // with a soul marker over them (see _drawDuoSouls, drawn from draw()).
+        const f = this._fallen;
+        if (f && this.t - f.at < 60) this._drawDown(0, f.x, Math.min(1, (60 - (this.t - f.at)) / 20));
         for (const p of this.players) {
-            if (p._duoDownT != null) continue;
-            this._drawPlayerOne(p);
+            if (p._duoDownT != null) this._drawDown(p.pIdx, p.x + p.w / 2, 1);
+            else this._drawPlayerOne(p);
         }
+    }
+
+    _drawDown(pIdx, x, alpha) {
+        const img = sprites.images.get(pIdx === 1 ? 'r725_bonzi_death_settled' : 'r729_back_clippy_down');
+        if (!img) return;
+        this.ctx.globalAlpha = alpha;
+        this.ctx.drawImage(img, Math.round(x - img.width / 2), RAIL_Y + 1 - img.height);
+        this.ctx.globalAlpha = 1;
     }
 
     _drawPlayerOne(p) {
         const ctx = this.ctx;
-        const flicker = p.iframes > 0 && (p.iframes % 4 < 2);
+        // The hit itself is shown first, then he blinks.
+        const flicker = p.iframes > 0 && !(p._hurtT > 0) && (p.iframes % 4 < 2);
         if (flicker) return;
-        // R263: back-facing Clippy sprites for the Contra-base "into the
-        // screen" framing. PNGs expected at assets/sprites/:
-        //   clippy_back_idle.png
-        //   clippy_back_run_1.png .. clippy_back_run_4.png
-        // Add the keys to src/sprites.js once assets exist. Until then the
-        // fallback chain renders the side-facing run frames so the player
-        // sprite still appears (just not back-facing).
         // R709: reads the per-player _moving flag (set in _tickPlayer) —
         // polling the global input device here would animate P1's sprite
-        // off P2's stick. Duo P2 uses the bonzi_back set (2 run frames).
-        const isMoving = !!p._moving;
-        let sourceKey;
-        if (p.pIdx === 1) {
-            sourceKey = isMoving
-                ? `bonzi_back_run_${(Math.floor(p.runFrame) % 2) + 1}`
-                : 'bonzi_back_idle';
-        } else {
-            const backFrames = ['clippy_back_run_1', 'clippy_back_run_2',
-                                'clippy_back_run_3', 'clippy_back_run_4'];
-            sourceKey = isMoving
-                ? backFrames[Math.floor(p.runFrame) % backFrames.length]
-                : 'clippy_back_idle';
-        }
+        // off P2's stick. Between rooms and towards the door he runs by himself.
+        const walks = this.phase === 'advance' || this.phase === 'doorApproach' || (this.phase === 'clear' && !this.core);
+        const airborne = p.y < RAIL_Y - PLAYER_H - 1;
+        const step = Math.floor(p._moving ? p.runFrame : this.t * 0.2);
+        let pose = p._moving || walks ? (p.pIdx === 1 ? `run_${step % 2 + 1}` : `run_${step % 4 + 1}`) : 'idle';
+        if (p.pIdx !== 1 && airborne) pose = 'jump';
+        if (p.pIdx !== 1 && p._hurtT > 0) pose = 'hurt';
+        const key = `r729_back_${p.pIdx === 1 ? 'bonzi' : 'clippy'}_${pose}`;
         // Fallback chain: back-facing sprite → side-facing sprite → solid rect
-        const img = sprites.images.get(sourceKey)
-                 || sprites.images.get(isMoving ? 'run_1' : 'idle');
-        const dx = Math.round(p.x);
-        const dy = Math.round(p.y);
-        if (img) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, 0, 0, img.width, img.height, dx, dy, p.w, p.h);
-        } else {
+        const img = sprites.images.get(key) || sprites.images.get('idle');
+        // The two running pictures with both knees bent are the push-off: two pixels up.
+        const mid = Math.round(p.x + p.w / 2), feet = Math.round(p.y + p.h) + (/^run_[24]$/.test(pose) && p.pIdx !== 1 ? -1 : 1);
+        if (!img) {
             ctx.fillStyle = '#80889a';
             ctx.fillRect(p.x, p.y, p.w, p.h);
+            return;
         }
-        // R418: rage overlay — flash + glow halo
-        if (p.rageFrames > 0) {
-            const tail = Math.min(1, p.rageFrames / 45);
-            const phase = (performance.now() * 0.025) | 0;
-            const flashCol = (phase % 2 === 0) ? '#ff2020' : '#ffffff';
-            ctx.save();
-            ctx.globalAlpha = 0.45 * tail;
-            ctx.fillStyle = flashCol;
-            ctx.fillRect(dx, dy, p.w, p.h);
-            ctx.restore();
+        // His own size, feet on the rail; the box that takes the hits stays 24x36.
+        const dx = mid - (img.width >> 1), dy = feet - img.height;
+        ctx.fillStyle = `rgba(0, 0, 0, ${airborne ? 0.25 : 0.4})`;
+        ctx.fillRect(mid - 9, RAIL_Y - 1, 18, 2);
+        // R418: rage — his own shape glows and changes colour
+        const raging = p.rageFrames > 0, tail = Math.min(1, p.rageFrames / 45);
+        if (raging) {
+            const y = feet - 20, glow = ctx.createRadialGradient(mid, y, 4, mid, y, 32);
+            glow.addColorStop(0, 'rgba(255, 64, 32, 0.8)');
+            glow.addColorStop(1, 'rgba(255, 64, 32, 0)');
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = (0.3 + 0.2 * Math.sin(performance.now() * 0.02)) * tail;
-            ctx.fillStyle = '#ff4020';
-            ctx.beginPath();
-            ctx.arc(p.x + p.w / 2, p.y + p.h / 2, p.h * 0.95, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.globalAlpha = (0.55 + 0.2 * Math.sin(this.t * 0.2)) * tail;
+            ctx.fillStyle = glow;
+            ctx.fillRect(mid - 32, y - 32, 64, 64);
+            ctx.restore();
+        }
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(img, dx, dy);
+        if (raging) {
+            const white = !options.get('reducedMotion') && (this.t >> 3) & 1;
+            ctx.globalAlpha = 0.45 * tail;
+            ctx.drawImage(sprites.silhouette(sprites.images.get(key) ? key : 'idle', white ? '#ffffff' : '#ff2020'), dx, dy);
+            ctx.globalAlpha = 1;
+        }
+        // Three frames of fire at the tip of the rifle with every shot
+        const tip = p.pIdx === 1 ? null : RIFLE_TIP[pose];
+        const rate = raging ? Math.floor(BULLET_FIRE_COOLDOWN / 2) : BULLET_FIRE_COOLDOWN;
+        const flash = tip && p.shootCD > rate - 3 ? sprites.images.get(`fx_muzzle_${(this.t & 1) + 1}`) : null;
+        if (flash) {
+            ctx.save();
+            ctx.translate(mid + tip[0], feet - tip[1]);
+            ctx.rotate(-Math.PI / 2);
+            ctx.drawImage(flash, 0, -(flash.height >> 1));
             ctx.restore();
         }
         // Aim indicator — small chevron above the head matching facing.
         // R709: P2's chevron goes purple (matches the turret P2 reticle)
         // so the pair can tell their aim markers apart.
         const cx = p.x + p.w / 2 + p.facing * 4;
-        const cy = p.y - 4;
+        const cy = p.y - 12;
         ctx.fillStyle = p.pIdx === 1 ? '#c060ff' : '#ffe070';
         ctx.fillRect(cx - 1, cy, 2, 4);
         if (p.facing !== 0) {
@@ -2327,107 +2144,67 @@ export class FpsArena {
     }
 
     _drawBossHp() {
-        const ctx = this.ctx;
-        const c = this.core;
-        const barW = GAME.W - 32;
-        const x = 16, y = GAME.H - 10;
-        ctx.fillStyle = '#2a0a14';
-        ctx.fillRect(x, y, barW, 4);
-        const fill = (c.hp / c.maxHp) * barW;
         const allShieldsDead = this.shields.every(s => !s.alive);
-        ctx.fillStyle = allShieldsDead
-            ? (c.hp < c.maxHp * 0.3 ? '#ff3040' : '#ff60a0')
-            : '#603048';   // dim while shielded
-        ctx.fillRect(x, y, fill, 4);
         // R268: per-stage boss labels — stage data can override the
         // shielded / exposed text (e.g. Ballmer stage shows "BALLMER /
         // RAGING" → "BALLMER / EXPOSED" instead of generic "CORE").
         const labels = this.data.bossLabels || { shielded: 'CORE / SHIELDED', exposed: 'EXPOSED CORE' };
         const tag = allShieldsDead ? labels.exposed : labels.shielded;
-        drawText(ctx, tag, GAME.W / 2, y - 8, '#e0c0ff', 1, 'center');
+        drawBossBar(this.ctx, this.core, { name: tag, shielded: !allShieldsDead });   // dim while shielded
     }
 
     _drawHUD() {
         const ctx = this.ctx;
-        // R313: HP cells with bezel + low-HP pulse so the HUD reads as a
+        // R313: hearts with bezel + low-HP pulse so the HUD reads as a
         // designed element, not raw debug rects.
-        const lowHp = this.player.hp <= 2;
-        const pulse = lowHp && ((this.t >> 3) & 1) === 0;
-        // R690: cell count follows maxHp (difficulty scales it 4/6/12)
+        // R690: heart count follows maxHp (difficulty scales it 4/6/12)
         const cells = this.player.maxHp;
-        // Bezel — dark backplate slightly larger than the cells
-        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        // Bezel — dark backplate slightly larger than the hearts
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
         ctx.fillRect(4, 4, 8 + cells * 8, 10);
         // Top + bottom highlight + shadow
         ctx.fillStyle = 'rgba(255, 200, 100, 0.55)';
         ctx.fillRect(4, 4, 8 + cells * 8, 1);
         ctx.fillStyle = 'rgba(0,0,0,0.85)';
         ctx.fillRect(4, 13, 8 + cells * 8, 1);
-        // Cells
-        for (let i = 0; i < cells; i++) {
-            const hot = i < this.player.hp;
-            if (hot) {
-                ctx.fillStyle = lowHp ? (pulse ? '#ffe070' : '#ff4040') : '#ff4040';
-            } else {
-                ctx.fillStyle = '#3a1018';
-            }
-            ctx.fillRect(6 + i * 8, 6, 6, 6);
-            // 1px top highlight on filled cells
-            if (hot) {
-                ctx.fillStyle = 'rgba(255,255,255,0.45)';
-                ctx.fillRect(6 + i * 8, 6, 6, 1);
-            }
-        }
+        drawHearts(ctx, 8, 6, this.player.hp, cells);
         if (this.duo && this.players[1]) {
             // R709: duo HUD — P2's HP cells stack under P1's (purple, the
             // shared Bonzi accent), and the per-player lives bezel becomes
             // the SHARED lives pool (game.sharedLives).
             const p2 = this.players[1];
-            const lowHp2 = p2._duoDownT == null && p2.hp <= 2;
-            const pulse2 = lowHp2 && ((this.t >> 3) & 1) === 0;
-            ctx.fillStyle = 'rgba(0,0,0,0.55)';
+            ctx.fillStyle = 'rgba(0,0,0,0.6)';
             ctx.fillRect(4, 15, 8 + cells * 8, 10);
             ctx.fillStyle = 'rgba(192, 96, 255, 0.55)';
             ctx.fillRect(4, 15, 8 + cells * 8, 1);
             ctx.fillStyle = 'rgba(0,0,0,0.85)';
             ctx.fillRect(4, 24, 8 + cells * 8, 1);
-            for (let i = 0; i < cells; i++) {
-                const hot = p2._duoDownT == null && i < p2.hp;
-                if (hot) {
-                    ctx.fillStyle = lowHp2 ? (pulse2 ? '#ffe070' : '#c060ff') : '#c060ff';
-                } else {
-                    ctx.fillStyle = '#241030';
-                }
-                ctx.fillRect(6 + i * 8, 17, 6, 6);
-                if (hot) {
-                    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-                    ctx.fillRect(6 + i * 8, 17, 6, 1);
-                }
-            }
+            drawHearts(ctx, 8, 17, p2._duoDownT == null ? p2.hp : 0, cells, { full: '#c060ff', empty: '#241030' });
             // Shared lives pool bezel
             const pool = Math.max(0, this.game?.sharedLives ?? 0);
-            ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            ctx.fillRect(4, 29, 18, 8);
-            drawText(ctx, 'x' + pool, 6, 31, '#ffcc80', 1, 'left');
+            ctx.fillStyle = 'rgba(0,0,0,0.6)';
+            ctx.fillRect(4, 27, 45, 12);
+            drawLives(ctx, 6, 28, pool, '#ffcc80');
+            drawHudIcon(ctx, weaponIcon('MG'), 32, 29);
             // Down-status lines — P2 under the segment bezel (right), P1
             // under the left bezels. Mirrors the beat R707 corner HUD.
             if (p2._duoDownT != null) {
                 const txt = p2._duoDownT > 0 ? `P2 IN ${Math.ceil(p2._duoDownT / 60)}s` : 'P2 DOWN';
-                drawText(ctx, txt, GAME.W - 6, 18,
-                         p2._duoReviveBoost ? '#7cf49a' : '#ff6080', 1, 'right');
+                drawTextOutlined(ctx, txt, GAME.W - 6, 18,
+                         p2._duoReviveBoost ? '#7cf49a' : '#ff6080', '#0a0612', 1, 'right');
             }
             const p1 = this.players[0];
             if (p1._duoDownT != null) {
                 const txt = p1._duoDownT > 0 ? `P1 IN ${Math.ceil(p1._duoDownT / 60)}s` : 'P1 DOWN';
-                drawText(ctx, txt, 6, 40,
-                         p1._duoReviveBoost ? '#7cf49a' : '#ff6080', 1, 'left');
+                drawTextOutlined(ctx, txt, 6, 42,
+                         p1._duoReviveBoost ? '#7cf49a' : '#ff6080', '#0a0612', 1, 'left');
             }
         } else {
-            // Lives counter with bezel
-            const lives = Math.max(0, this.player.lives);
-            ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            ctx.fillRect(4, 18, 18, 8);
-            drawText(ctx, 'x' + lives, 6, 20, '#ffcc80', 1, 'left');
+            // Lives counter and the gun he carries, with bezel
+            ctx.fillStyle = 'rgba(0,0,0,0.6)';
+            ctx.fillRect(4, 16, 45, 12);
+            drawLives(ctx, 6, 17, Math.max(0, this.player.lives), '#ffcc80');
+            drawHudIcon(ctx, weaponIcon('MG'), 32, 18);
         }
         // Right side — bezeled segment count
         const segTxt = (this.segment + 1) + ' / 4';
@@ -2441,7 +2218,7 @@ export class FpsArena {
             const name = this.data.bossDisplayName || 'BOSS';
             const a = 0.5 + 0.5 * Math.sin(this.t * 0.2);
             ctx.globalAlpha = a;
-            drawText(ctx, name, GAME.W / 2, 6, '#ff60a0', 1, 'center');
+            drawTextOutlined(ctx, name, GAME.W / 2, 6, '#ff60a0', '#1a0010', 1, 'center');
             ctx.globalAlpha = 1;
         }
     }

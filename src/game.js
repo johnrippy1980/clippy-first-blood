@@ -21,20 +21,21 @@ import { BeatEmUp } from './beatem_up.js';
 import { DoomEngine } from './doom_engine.js';
 import { TurretArena } from './turret_arena.js';
 import { Player } from './player.js';
-import { EnemyManager } from './enemies.js';
+import { EnemyManager, FACES_RIGHT } from './enemies.js';
 import { PickupManager } from './pickups.js';
 import { Parallax } from './parallax.js';
-import { drawHUD } from './hud.js';
+import { drawHUD, drawStamp, hudCornerEnd, HUD_ART } from './hud.js';
 import { incomingThreats, drawIncomingThreats } from './combat_cues.js';
 import { exitKeyMarker, bossMarker, drawObjectiveMarker } from './exit_key_objective.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { sprites, getFrameAnchorX } from './sprites.js';
-import { registerArt, stageArt, aheadArt, laterArt, TITLE_ART, STORY_ART } from './art.js';
+import { registerArt, stageArt, aheadArt, laterArt, TITLE_ART, LOGO_ART, STORY_ART, ACHIEVEMENT_ART } from './art.js';
 import { achievements, ACHIEVEMENT_LIST } from './achievements.js';
 import { leaderboard } from './leaderboard.js';
 import { downloadShareCard } from './sharecard.js';
 import { dailyChallenge } from './daily.js';
 import { ghost } from './ghost.js';
+import { ghostArtFrame } from './r720-player-art.js';
 import { options, DIFFICULTY_ORDER, difficultyMults } from './options.js';
 
 const SCENE = {
@@ -80,6 +81,9 @@ const SCENE = {
     // + best streak before committing to the run. Player confirms with START.
     DAILY_BRIEF: 'dailyBrief',
 };
+// How long the last painting is shown by itself before the results come up under it.
+const ENDING_ALONE = 150;
+
 // Where a run ends and its score is posted.
 const RESULT_SCENES = new Set([SCENE.STAGE_CLEAR, SCENE.GAME_OVER, SCENE.GAME_COMPLETE]);
 
@@ -285,6 +289,33 @@ const CLIPPY_COUNTER_BARK = {
     BONZI:               ['UNINSTALL THIS.',          ''],
 };
 
+// R729: how a boss's painting fills the picture between the bars. `view` is the
+// part of it on his own card: how much of its width (1 = all of it) and where that
+// begins, from the left and from the top. `reply` is the same for Clippy's card. He
+// stands on the left there, so the boss has to be on the right; a fourth value
+// mirrors the painting. `at` is where the figure from the fight stands (centre,
+// feet). A boss without it is in his painting already, and one of him is enough.
+const BOSS_FRAME = {
+    COPIER_3000:         { view: [.86, .07, .05], reply: [.72, 0, .07] },
+    SHREDDER:            { view: [.86, .10, .06], reply: [.76, 0, .06], at: [196, 185] },
+    CTRL_ALT_DEL:        { view: [.92, .04, .05], reply: [.78, 0, .08], at: [196, 185] },
+    SPINDLER:            { view: [1, 0, 0],       reply: [.78, .13, .01, true] },   // mirrored: his name on the wall stays outside
+    BALLMER:             { view: [.92, .04, .06], reply: [.80, 0, .08], at: [212, 185] },
+    GATES:               { view: [.92, .045, .06], reply: [.80, 0, .08], at: [128, 180] },
+    CLIPPY_2:            { view: [.92, .04, .04], reply: [.80, 0, .06], at: [128, 184] },
+    GAUNTLET:            { view: [.92, .04, .10], reply: [.80, 0, .12], at: [190, 185] },
+    ALGORITHM:           { view: [.92, .06, .05], reply: [.80, 0, .05], at: [128, 158] },
+    JOBS:                { view: [.92, .04, 0],   reply: [.72, 0, .01] },
+    HELICOPTER:          { view: [.96, .02, .06], reply: [.80, 0, .06] },
+    MECHA_GATES:         { view: [1, 0, 0],       reply: [.80, .05, .01, true] },
+    SPINDLER_UZIS:       { view: [1, 0, .04],     reply: [.76, 0, .06] },
+    SPINDLER_WHEELCHAIR: { view: [1, 0, .03],     reply: [.76, 0, .05] },
+    SERVER_TOWER:        { view: [1, 0, .015],    reply: [.76, 0, .02] },
+    BONZI:               { view: [.86, .14, .02], reply: [.86, .08, .02] },
+};
+BOSS_FRAME.GAUNTLET_FULL = BOSS_FRAME.GAUNTLET;
+const BOSS_BAR = 36;   // height of the bars; name and words are on them, off the picture
+
 // R476: stage → cinematic-card sprite key. Used by the stage-card
 // transition cinematic AND now the stage-select tile thumbnails so each
 // tile shows a tiny preview of its painted backdrop. Single source of
@@ -306,26 +337,35 @@ const STAGE_CARD_KEYS = {
     9: 'card_keynote_corridor',
     10: 'card_gates_arena_2026',
     11: 'card_founder_2026',
-    12: 'card_bossrush_2026',
-    13: 'card_cloud_2026',
+    // R729: 12 and 13 show Clippy again. Their R400 paintings had a commando and
+    // a caped swordsman in his place.
+    12: 'card_bossrush',
+    13: 'card_cloud',
     14: 'card_recyclebin_2026',
-    15: 'card_breakroom',
+    15: 'card_jungle_2026',
     16: 'card_doom_floor11',
-    17: 'card_recyclebin_2026',
+    17: 'card_jungle_2026',
     18: 'card_reality_2026',
-    19: 'card_pipeline',
+    19: 'card_spindler_lab',
     20: 'card_mecha_approach',
     21: 'card_mecha_reveal',
-    // R567m: MECHA-GATES FINAL gets the wrecked-mech painting
-    // (was sharing card_mecha_reveal with stage 21).
-    22: 'card_mecha_gates_final',
+    // R729: the mech as you meet it. The wreck gave the ending away.
+    22: 'boss_intro_MECHA_GATES',
     23: 'card_doom_block11',
     // R567m: BOSS RUSH MODE gets the colored-boss-doors painting
     // (was sharing card_bossrush_2026 with stage 12).
     24: 'card_bossrush_arena',
     // R567l: bespoke HOLD THE LINE turret-emplacement painting.
     25: 'card_holdtheline',
+    26: 'bonzi_boss_plate',
+    27: 'card_serverroom',
 };
+
+// Where a stage's painting hangs behind its intro: rows from the top, and for two of
+// them where it begins from the left and how large it is. Without an entry it starts
+// right below the upper bar; where Clippy is in it, he should be seen, not just his
+// bandana, and the words should not run across a face.
+const INTRO_VIEW = { 2: [4], 3: [-6], 5: [0], 7: [-6, 0], 8: [-14], 12: [10], 13: [30], 26: [64, -36, 1.2], 27: [-6] };
 
 // The medals a stage can award. Boss arenas have no foes to clear, and only
 // stages that hide a CLIPPY TAG (or the BFG, on Floor 11) have a secret to
@@ -629,7 +669,9 @@ export class Game {
         // ?art=lazy and ?art=all pick a mode by hand.
         const mode = new URLSearchParams(location.search).get('art');
         const everything = mode === 'all' || (mode !== 'lazy' && navigator.webdriver === true);
-        await sprites.load(everything ? sprites.names : TITLE_ART);
+        const title = sprites.load(everything ? sprites.names : TITLE_ART);
+        sprites.load(LOGO_ART);
+        await title;
         this.assetsReady = true;
         window.addEventListener('online', () => { sprites.retryFailed(); audio.retryMusic(); leaderboard.sendPending(); });
         leaderboard.sendPending();   // runs that could not be posted last time
@@ -642,11 +684,11 @@ export class Game {
     // ---- art for the stage about to start. The stage card stays up until it is
     // here, with a limit so a dead connection cannot hold the game forever.
     _requestStageArt(n) {
-        this._stageArt = stageArt(n, { coop: this.coopMode });
+        this._stageArt = [...HUD_ART, ...stageArt(n, { coop: this.coopMode })];
         this._artWaitT = 0;
         this._introGo = false;
         this._aheadAsked = false;
-        sprites.load(this._stageArt);
+        sprites.load(this._stageArt, { first: true });
     }
 
     _stageArtReady() {
@@ -694,7 +736,7 @@ export class Game {
             const want = wantDuo ? input2 : input;
             if (this.players[1].input !== want) this.players[1].input = want;
         }
-        if (RESULT_SCENES.has(this.scene) || this.scene === SCENE.LEADERBOARD) this._tickUnlockToasts();
+        if ((RESULT_SCENES.has(this.scene) && !this._endingAlone()) || this.scene === SCENE.LEADERBOARD) this._tickUnlockToasts();
         if (!this._tickNamePrompt()) switch (this.scene) {
             case SCENE.BOOT:         this._tickBoot(); break;
             case SCENE.TITLE:        this._tickTitle(); break;
@@ -921,7 +963,8 @@ export class Game {
         }
 
         this._drawNamePrompt();
-        if (RESULT_SCENES.has(this.scene) || this.scene === SCENE.LEADERBOARD) this._drawUnlockToasts();
+        // The ending has a line of its own for notices, clear of the painting.
+        if ((RESULT_SCENES.has(this.scene) && this.scene !== SCENE.GAME_COMPLETE) || this.scene === SCENE.LEADERBOARD) this._drawUnlockToasts();
 
         // Hit-pause emphasis: while time is frozen for a few frames, paint a
         // radial vignette pulse + tint overlay. Pure "this hit mattered" beat;
@@ -994,6 +1037,7 @@ export class Game {
             ctx.fillStyle = `rgba(0,0,0,${a})`;
             ctx.fillRect(0, 0, GAME.W, GAME.H);
         }
+        this.showPicture?.();       // see picture.js
     }
 
     // ============== boot ==============
@@ -1132,6 +1176,14 @@ export class Game {
             // Darken slightly for title readability
             ctx.fillStyle = 'rgba(0,0,0,0.12)';
             ctx.fillRect(0, 0, GAME.W, GAME.H);
+            // The sky comes out of the dark instead of starting at a straight edge.
+            if (!this._titleSkyFade) {
+                this._titleSkyFade = ctx.createLinearGradient(0, 26, 0, 56);
+                this._titleSkyFade.addColorStop(0, '#000');
+                this._titleSkyFade.addColorStop(1, 'rgba(0,0,0,0)');
+            }
+            ctx.fillStyle = this._titleSkyFade;
+            ctx.fillRect(0, 26, GAME.W, 30);
         } else {
             // Procedural fallback
             for (let y = 0; y < GAME.H; y++) {
@@ -1154,28 +1206,21 @@ export class Game {
             }
         }
 
-        // Animated bullet tracers streaking horizontally behind the title text
-        ctx.globalAlpha = 1;
+        // Behind a menu the picture is only a backdrop: that menu has its own logo.
+        if (this.scene !== SCENE.TITLE) return;
         const tb = this.titleBlink;
-        for (let i = 0; i < 5; i++) {
-            const offset = (i * 67 + tb * 4) % (GAME.W + 80);
-            const tx = GAME.W - offset;
-            const ty = 18 + (i * 13) % 60;
-            ctx.fillStyle = i % 2 ? '#ffe070' : '#ff8050';
-            ctx.globalAlpha = 0.55;
-            ctx.fillRect(tx, ty, 14, 1);
-            ctx.globalAlpha = 0.25;
-            ctx.fillRect(tx + 14, ty, 8, 1);
-        }
-        ctx.globalAlpha = 1;
 
-        // Title text — outer red glow pulse
-        const titlePulse = Math.sin(tb * 0.04) * 0.15 + 0.85;
-        ctx.globalAlpha = titlePulse * 0.5;
-        drawTextOutlined(ctx, 'CLIPPY', GAME.W / 2, 28, '#ff8080', '#1a0000', 4, 'center');
-        ctx.globalAlpha = 1;
-        drawTextOutlined(ctx, 'CLIPPY', GAME.W / 2, 28, '#ff5050', '#1a0000', 4, 'center');
-        drawTextOutlined(ctx, 'FIRST BLOOD', GAME.W / 2, 68, '#ffe070', '#a82020', 2, 'center');
+        // The painted logo stands above his head. Until it has arrived the name is
+        // lettered, with a slow red glow.
+        const logo = sprites.images.get('title_logo');
+        if (logo) ctx.drawImage(logo, (GAME.W - logo.width) >> 1, 3);
+        else {
+            ctx.globalAlpha = (Math.sin(tb * 0.04) * 0.15 + 0.85) * 0.5;
+            drawTextOutlined(ctx, 'CLIPPY', GAME.W / 2, 28, '#ff8080', '#1a0000', 4, 'center');
+            ctx.globalAlpha = 1;
+            drawTextOutlined(ctx, 'CLIPPY', GAME.W / 2, 28, '#ff5050', '#1a0000', 4, 'center');
+            drawTextOutlined(ctx, 'FIRST BLOOD', GAME.W / 2, 68, '#ffe070', '#a82020', 2, 'center');
+        }
 
         // Scrolling subtitle marquee — "A REVENGE STORY" drifts left.
         // Wrap-safe: anchor sx in the negative-subW window so we always have
@@ -1183,70 +1228,55 @@ export class Game {
         // string so the wrap is invisible even at large widths.
         // R369: was "EIGHT TARGETS" but the game has 13+ bosses now after
         // the post-game + Mecha trilogy. Refreshed to current scope.
-        // R394: marquee is at y=90 but the MAIN_MENU panel (when layered
-        // on top) starts at y=95. Bottom half of the marquee was leaking
-        // around the panel — visible as "TORY · TRACKS · PAPERCLI"
-        // fragments behind the START GAME entry. Suppress when the menu
-        // is up so the panel sits cleanly on the painted title bg.
-        if (this.scene !== SCENE.MAIN_MENU) {
-            // R477: expanded marquee with more lore beats. Scrolls through 7
-            // taglines instead of 3, sells the scope (Doom mode, multiple
-            // engines, post-game arc).
-            // R566g: counts updated for current content — 14 unique bosses
-            // (was 12 at R477), 5 engines (was 4 — turret arena added R523).
-            const sub = 'A REVENGE STORY  -  FOURTEEN TARGETS  -  ONE PAPERCLIP  -  '
-                      + 'FIVE ENGINES  -  TWO SPINDLERS  -  ZERO MERCY  -  '
-                      + 'CLIPPY UNCAGED  -  ';
-            const subW = sub.length * 6;
-            const sx = -((tb * 0.7) % subW);
-            ctx.globalAlpha = 0.65;
-            drawText(ctx, sub + sub + sub, sx, 90, '#c0a0d0', 1, 'left');
-            ctx.globalAlpha = 1;
-        }
+        // R729: runs in the dark band below the painting, where it crosses nobody.
+        const best = achievements.stats?.bestScore || 0;
+        const bandY = best > 0 ? 207 : 203;
+        // R477: expanded marquee with more lore beats. Scrolls through 7
+        // taglines instead of 3, sells the scope (Doom mode, multiple
+        // engines, post-game arc).
+        // R566g: counts updated for current content — 14 unique bosses
+        // (was 12 at R477), 5 engines (was 4 — turret arena added R523).
+        const sub = 'A REVENGE STORY  -  FOURTEEN TARGETS  -  ONE PAPERCLIP  -  '
+                  + 'FIVE ENGINES  -  TWO SPINDLERS  -  ZERO MERCY  -  '
+                  + 'CLIPPY UNCAGED  -  ';
+        const subW = sub.length * 6;
+        const sx = -((tb * 0.7) % subW);
+        ctx.globalAlpha = 0.65;
+        drawText(ctx, sub + sub + sub, sx, bandY, '#c0a0d0', 1, 'left');
+        ctx.globalAlpha = 1;
         // R477: version stamp bottom-right corner — tiny, dim, but visible.
         // R664: reads src/version.js (validate-assets fails on drift) — the
         // hardcoded stamp here sat at R477 while the repo reached R658.
-        if (this.scene !== SCENE.MAIN_MENU) {
-            ctx.save();
-            ctx.globalAlpha = 0.45;
-            if (!this.hasExternalControls) drawText(ctx, RELEASE, GAME.W - 4, GAME.H - 12, '#604068', 1, 'right');
-            ctx.restore();
-        }
+        ctx.save();
+        ctx.globalAlpha = 0.45;
+        if (!this.hasExternalControls) drawText(ctx, RELEASE, GAME.W - 4, GAME.H - 12, '#604068', 1, 'right');
+        ctx.restore();
         // Edge fade — paint short black gradients at the left + right ends
         // of the marquee band so half-letters disappear into the dark
         // instead of being clipped mid-glyph by the canvas edge.
-        // R394: skip when main menu is up (no marquee to fade).
-        if (this.scene !== SCENE.MAIN_MENU) {
-            const fadeW = 22;
-            const fadeY = 88, fadeH = 11;
-            // Cache the two gradient fills — pure black, never animate, no need
-            // to rebuild every frame. Was allocating 2 gradients per title tick
-            // (~120 GC pressure/sec on the title screen).
-            if (!this._titleMarqueeFades) {
-                const fL = ctx.createLinearGradient(0, 0, fadeW, 0);
-                fL.addColorStop(0, 'rgba(0,0,0,1)');
-                fL.addColorStop(1, 'rgba(0,0,0,0)');
-                const fR = ctx.createLinearGradient(GAME.W - fadeW, 0, GAME.W, 0);
-                fR.addColorStop(0, 'rgba(0,0,0,0)');
-                fR.addColorStop(1, 'rgba(0,0,0,1)');
-                this._titleMarqueeFades = { L: fL, R: fR };
-            }
-            ctx.fillStyle = this._titleMarqueeFades.L;
-            ctx.fillRect(0, fadeY, fadeW, fadeH);
-            ctx.fillStyle = this._titleMarqueeFades.R;
-            ctx.fillRect(GAME.W - fadeW, fadeY, fadeW, fadeH);
+        const fadeW = 22;
+        // Cache the two gradient fills — pure black, never animate, no need
+        // to rebuild every frame. Was allocating 2 gradients per title tick
+        // (~120 GC pressure/sec on the title screen).
+        if (!this._titleMarqueeFades) {
+            const fL = ctx.createLinearGradient(0, 0, fadeW, 0);
+            fL.addColorStop(0, 'rgba(0,0,0,1)');
+            fL.addColorStop(1, 'rgba(0,0,0,0)');
+            const fR = ctx.createLinearGradient(GAME.W - fadeW, 0, GAME.W, 0);
+            fR.addColorStop(0, 'rgba(0,0,0,0)');
+            fR.addColorStop(1, 'rgba(0,0,0,1)');
+            this._titleMarqueeFades = { L: fL, R: fR };
         }
+        ctx.fillStyle = this._titleMarqueeFades.L;
+        ctx.fillRect(0, bandY - 1, fadeW, 9);
+        ctx.fillStyle = this._titleMarqueeFades.R;
+        ctx.fillRect(GAME.W - fadeW, bandY - 1, fadeW, 9);
 
         // Press to start (pulsing glow + blink)
-        // R236: suppress when MAIN_MENU is layered on top — the menu owns
-        // the input prompt now, and the blinking text would show through
-        // the dim layer behind the panel.
-        if (this.scene === SCENE.TITLE) {
-            const psPulse = options.get('reducedMotion') ? 1 : 0.85 + Math.sin(tb * 0.08) * 0.15;
-            ctx.globalAlpha = psPulse;
-            drawTextOutlined(ctx, (input.activeDevice === 'touch' ? 'TAP TO START' : promptKey('confirm') + ' TO START'), GAME.W / 2, GAME.H - 38, '#fff', '#a82020', 1, 'center');
-            ctx.globalAlpha = 1;
-        }
+        const psPulse = options.get('reducedMotion') ? 1 : 0.85 + Math.sin(tb * 0.08) * 0.15;
+        ctx.globalAlpha = psPulse;
+        drawTextOutlined(ctx, (input.activeDevice === 'touch' ? 'TAP TO START' : promptKey('confirm') + ' TO START'), GAME.W / 2, GAME.H - 38, '#fff', '#a82020', 1, 'center');
+        ctx.globalAlpha = 1;
         // R210 — Milos #1: title screen's old directional-hint stack is
         // gone now that PRESS X opens a proper MAIN_MENU. Power-user
         // shortcuts (UP/DOWN/LEFT/RIGHT/B) still work — they just aren't
@@ -1255,12 +1285,12 @@ export class Game {
         // Personal best — TOP TIER achievement gates on >=100k, but the
         // player never saw their current best until they hit it. Show it on
         // the title once they've scored at least once so the goal feels real.
-        const best = achievements.stats?.bestScore || 0;
+        // R729: below the painting, clear of his legs.
         if (best > 0) {
-            drawText(ctx, 'HI-SCORE  ' + best.toLocaleString(), GAME.W / 2, GAME.H - 50, '#ffe070', 1, 'center');
+            drawText(ctx, 'HI-SCORE  ' + best.toLocaleString(), GAME.W / 2, 198, '#ffe070', 1, 'center');
         }
         drawText(ctx, '(C) 2026 OFFICE WARFARE LTD  v1.0', GAME.W / 2, GAME.H - 8, '#604068', 1, 'center');
-        this._drawUnlockToasts();
+        this._drawUnlockToasts(196);   // over the small print, not over the logo
     }
 
     // ============== main menu (R210) ==============
@@ -1496,13 +1526,18 @@ export class Game {
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
         ctx.fillRect(0, 0, GAME.W, GAME.H);
 
+        // The same painted name as on the title, small and whole, above the panel.
+        const logo = sprites.images.get('title_logo_small');
+        if (logo) ctx.drawImage(logo, (GAME.W - logo.width) >> 1, 2);
+        else {
+            drawTextOutlined(ctx, 'CLIPPY', GAME.W / 2, 16, '#ff5050', '#1a0000', 2, 'center');
+            drawTextOutlined(ctx, 'FIRST BLOOD', GAME.W / 2, 36, '#ffe070', '#a82020', 1, 'center');
+        }
+
         // Framed panel — same style as pause/options for consistency.
-        // R236: shift panel into the lower half + narrow it so the painted
-        // title wordmark above stays visible. Was centered (panelY ~ GAME.H/2 - panelH/2)
-        // which covered the "CLIPPY" art dead-center.
         const items = this._mainMenuItems();
         const rowH = 10;
-        const headerH = 8;   // R650: per-group section-header band height
+        const headerH = 10;   // R650: per-group section-header band height
         // Keep all unlocked modes reachable without drawing past the footer.
         const visibleCount = 11;
         this.mainMenuIndex = Math.max(0, Math.min(items.length - 1, this.mainMenuIndex || 0));
@@ -1512,17 +1547,10 @@ export class Game {
         scroll = Math.max(0, Math.min(scroll, Math.max(0, items.length - visibleCount)));
         this._mainMenuScroll = scroll;
         const visibleItems = items.slice(scroll, scroll + visibleCount);
-        // Count distinct section headers in the current (filtered) list so the
-        // panel grows to fit them. A group contributes one header the first
-        // time it appears; group-less rows (BACK) add none.
-        let headerCount = 0, seenG = null;
-        for (const it of visibleItems) {
-            if (it.group && it.group !== seenG) { headerCount++; seenG = it.group; }
-        }
-        // R650: panel auto-sizes to rows + headers. Anchored to the bottom, so a
-        // taller panel just extends up over the (already dimmed) title art.
-        const panelH = Math.min(GAME.H - 24, 22 + visibleItems.length * rowH + headerCount * headerH + 12);
-        const panelY = GAME.H - panelH - 12;
+        // R729: always room for eleven rows and three headers. A panel that fitted
+        // itself to what is in view jumped while scrolling.
+        const panelH = visibleCount * rowH + 3 * headerH + 20;
+        const panelY = GAME.H - panelH - 6;
         const panelX = 42, panelW = GAME.W - 84;
         ctx.fillStyle = '#0a0612';
         ctx.fillRect(panelX, panelY, panelW, panelH);
@@ -1532,7 +1560,14 @@ export class Game {
         ctx.fillRect(panelX, panelY, 1, panelH);
         ctx.fillRect(panelX + panelW - 1, panelY, 1, panelH);
 
-        drawTextOutlined(ctx, 'MAIN MENU', GAME.W / 2, panelY + 5, '#ffe070', '#a82020', 1, 'center');
+        // The caption and the scroll arrows sit on the frame, clear of the rows.
+        const onFrame = (text, x, y) => {
+            const w = textWidth(text, 1);
+            ctx.fillStyle = '#0a0612';
+            ctx.fillRect(Math.round(x - w / 2) - 3, y - 1, w + 6, 9);
+            drawTextOutlined(ctx, text, x, y, '#ffe070', '#a82020', 1, 'center');
+        };
+        onFrame('MAIN MENU', GAME.W / 2, panelY - 3);
 
         // Clamp selection to the visible list — needed when an unlock
         // happens between ticks (would otherwise leave the selector past
@@ -1543,7 +1578,7 @@ export class Game {
         // R650: single pass over the flat list, emitting a section header when
         // the group changes. `y` is a running cursor (not i*rowH) because the
         // headers consume extra vertical space between groups.
-        let y = panelY + 16;
+        let y = panelY + 8;
         let lastGroup = null;
         for (let i = scroll; i < scroll + visibleItems.length; i++) {
             const item = items[i];
@@ -1563,7 +1598,7 @@ export class Game {
             if (isSel) {
                 const phase = Math.sin((this._mainMenuPulse = (this._mainMenuPulse || 0) + 1) * 0.18) * 0.5 + 0.5;
                 ctx.fillStyle = `rgb(${160 + Math.floor(phase * 40)},${16},${32})`;
-                ctx.fillRect(panelX + 6, y - 2, panelW - 12, 9);
+                ctx.fillRect(panelX + 6, y - 1, panelW - 12, 9);
                 drawText(ctx, '>', panelX + 10, y, '#ffe070', 1, 'left');
                 drawText(ctx, '<', panelX + panelW - 16, y, '#ffe070', 1, 'left');
             }
@@ -1584,9 +1619,9 @@ export class Game {
             y += rowH;
         }
 
-        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 7, '#a390aa', 1, 'center');
-        if (scroll > 0) drawText(ctx, '^', panelX + panelW - 10, panelY + 5, '#ffe070', 1);
-        if (scroll + visibleItems.length < items.length) drawText(ctx, 'V', panelX + panelW - 10, panelY + panelH - 16, '#ffe070', 1);
+        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 11, '#a390aa', 1, 'center');
+        if (scroll > 0) onFrame('▲', panelX + panelW - 14, panelY - 3);
+        if (scroll + visibleItems.length < items.length) onFrame('▼', panelX + panelW - 14, panelY + panelH - 3);
     }
 
     _bonziDiscovery() {
@@ -1641,7 +1676,7 @@ export class Game {
     // render a black canvas with no usable bg in that case.
     _drawSubMenuBackdrop() {
         if (this._menuReturnScene === SCENE.MAIN_MENU) {
-            this._drawMainMenu();
+            this._drawTitle();   // the painting alone: the menu's panel stuck out behind this one
         } else {
             this._drawPlay();
         }
@@ -1694,24 +1729,17 @@ export class Game {
         // While a page's painting is still downloading, show its text over black
         // rather than the crude stand-in below, which is for files that failed.
         if (key && (sprites.has(key) || !sprites.settled([key]))) {
-            const img = sprites.images.get(key);
-            // Reserve bottom 90px for text
-            const maxH = GAME.H - 90;
-            // Letterbox: fit width, leave space at bottom for text
-            const finalH = img ? Math.min(img.height * (GAME.W / img.width), maxH) : maxH;
-            ctx.imageSmoothingEnabled = false;
-            if (img) ctx.drawImage(img, 0, 0, GAME.W, finalH);
-            // Letterbox bars
-            ctx.fillStyle = '#000';
-            ctx.fillRect(0, finalH, GAME.W, GAME.H - finalH);
+            const lines = STORY_PAGES[this.storyPage] || [];
+            const startY = GAME.H - lines.length * 10 - 22;
+            // The car bomb has the most to say, so there the fire moves up instead
+            // of burning behind the words. The daily banner must not cut the ticker.
+            this._drawStoryPainting(key, startY, key === 'story_bomb' ? 26 : key === 'story_boardroom' && this.dailyMode ? -6 : 0);
             this._drawDailyStoryBanner();
 
-            // Text block at bottom over the black panel. Typewriter reveal —
+            // Text block at the bottom, over the dark. Typewriter reveal —
             // step 6 chars/frame so a 60-char line lands in ~10 frames (~170ms).
             // Fast enough that eager players don't notice; slow enough that
             // sitting back gives a satisfying type-out feel.
-            const lines = STORY_PAGES[this.storyPage] || [];
-            const startY = GAME.H - lines.length * 10 - 22;
             // Cumulative chars to reveal across all lines
             const CHARS_PER_FRAME = 6;
             const totalChars = lines.reduce((a, l) => a + l.length, 0);
@@ -1746,6 +1774,24 @@ export class Game {
         }
         drawText(this.ctx, goPrompt('TO CONTINUE'), GAME.W - 4, GAME.H - 8, '#604068', 1, 'right');
         this._drawDailyStoryBanner();
+    }
+
+    // A story painting across the whole width in its own proportions. It runs on
+    // under the text and fades out there. `skip` leaves out that many rows on top.
+    _drawStoryPainting(key, textTop, skip = 0) {
+        const ctx = this.ctx, img = sprites.images.get(key);
+        if (!img) return;
+        const h = Math.round(img.height * GAME.W / img.width);
+        ctx.drawImage(sprites.fitted(key, GAME.W, h), 0, -skip);
+        const from = textTop - 18, end = Math.min(textTop + 8, h - skip);
+        if (this._storyFade?.at !== `${from},${end}`) {
+            const dark = ctx.createLinearGradient(0, from, 0, end);
+            dark.addColorStop(0, 'rgba(0,0,0,0)');
+            dark.addColorStop(1, '#000');
+            this._storyFade = { at: `${from},${end}`, dark };
+        }
+        ctx.fillStyle = this._storyFade.dark;
+        ctx.fillRect(0, from, GAME.W, GAME.H - from);
     }
 
     // Skip label, bottom left. On a phone it is a button: tapping the words used
@@ -1918,20 +1964,10 @@ export class Game {
         ctx.fillRect(0, 0, GAME.W, GAME.H);
         // Pages 0 = realization scene; pages 1+2 = team-up scene.
         const sceneKey = this.storyPage === 0 ? 'story_bonzi_realize' : 'story_bonzi_teamup';
-        if (sprites.has(sceneKey)) {
-            const img = sprites.images.get(sceneKey);
-            const scale = GAME.W / img.width;
-            const dh = img.height * scale;
-            const maxH = GAME.H - 90;
-            const finalH = Math.min(dh, maxH);
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, 0, 0, GAME.W, finalH);
-            ctx.fillStyle = '#000';
-            ctx.fillRect(0, finalH, GAME.W, GAME.H - finalH);
-        }
         // Dialog block with the same 6-char-per-frame typewriter as STORY
         const lines = BONZI_DEFEAT_PAGES[this.storyPage] || [];
         const startY = GAME.H - lines.length * 10 - 22;
+        this._drawStoryPainting(sceneKey, startY);
         const totalChars = lines.reduce((a, l) => a + l.length, 0);
         const shown = Math.min(totalChars, Math.floor(this.storyTimer * 6));
         let budget = shown;
@@ -2112,22 +2148,28 @@ export class Game {
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, GAME.W, GAME.H);
 
-        // R272: optional painted backdrop for stages that declare one.
-        // Stages override via STAGES[n].introBgKey (sprite key).
-        if (stg?.introBgKey) {
-            const img = sprites.images.get(stg.introBgKey);
-            if (img) {
-                ctx.imageSmoothingEnabled = false;
-                const scale = Math.max(GAME.W / img.width, GAME.H / img.height);
-                const dw = img.width * scale;
-                const dh = img.height * scale;
-                ctx.globalAlpha = Math.min(1, t / 30);   // fade in
-                ctx.drawImage(img, (GAME.W - dw) / 2, (GAME.H - dh) / 2, dw, dh);
-                ctx.globalAlpha = 1;
-                // Dark wash so the title text reads on top
-                ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
-                ctx.fillRect(0, 0, GAME.W, GAME.H);
+        // R272: painted backdrop. R729: every stage has a painting, so every stage
+        // shows it: its own card, unless STAGES[n].introBgKey names another. The
+        // words stand in the dark at its top, clear of everybody in it.
+        const introKey = stg?.introBgKey || STAGE_CARD_KEYS[this.currentStage];
+        const img = introKey && sprites.images.get(introKey);
+        if (!img) this._introArtAt = Infinity;
+        else {
+            if (!(this._introArtAt <= t)) this._introArtAt = t;   // fades in from when it is here
+            const [y = 40, x, size] = INTRO_VIEW[this.currentStage] || [];
+            const scale = size || Math.max(GAME.W / img.width, GAME.H / img.height);
+            const dw = Math.round(img.width * scale), dh = Math.round(img.height * scale);
+            ctx.globalAlpha = Math.min(1, (t - this._introArtAt) / 30);
+            ctx.drawImage(sprites.fitted(introKey, dw, dh), x ?? ((GAME.W - dw) >> 1), y);
+            ctx.globalAlpha = 1;
+            if (!this._introShade) {
+                this._introShade = ctx.createLinearGradient(0, 36, 0, 128);
+                this._introShade.addColorStop(0, 'rgba(0,0,0,0.9)');
+                this._introShade.addColorStop(0.55, 'rgba(0,0,0,0.6)');
+                this._introShade.addColorStop(1, 'rgba(0,0,0,0.12)');
             }
+            ctx.fillStyle = this._introShade;
+            ctx.fillRect(0, 0, GAME.W, GAME.H);
         }
 
         // Cinematic letterbox bars that slide in.
@@ -2146,16 +2188,15 @@ export class Game {
             const k = Math.min(1, (t - 12) / 18);
             const eased = 1 - Math.pow(1 - k, 3);
             const numX = -50 + (GAME.W / 2 + 50) * eased;
-            drawText(ctx, 'STAGE ' + stg.displayId, numX, 78, '#ffe070', 1, 'center');
+            drawText(ctx, 'STAGE ' + stg.displayId, numX, 49, '#ffe070', 1, 'center');
         }
         // Stage NAME slides in from right at t > 24. Drop to size=1 for
         // long names that would overflow 256px at size=2.
         if (t > 24) {
             const k = Math.min(1, (t - 24) / 22);
             const eased = 1 - Math.pow(1 - k, 3);
-            // 6px glyph + 1px gap = 7px per char at size=1; size=2 ~12px each.
-            // Stage names >14 chars at size=2 overflow the 256px viewport.
-            const nameSize = stg.name.length > 14 ? 1 : 2;
+            // size=2 is 12px per char, so names over 20 chars overflow 256px.
+            const nameSize = stg.name.length > 20 ? 1 : 2;
             const charW = nameSize === 1 ? 6 : 12;
             const textW = stg.name.length * charW;
             // Slide from flush-right (text touching right viewport edge) to
@@ -2164,13 +2205,13 @@ export class Game {
             const startX = GAME.W - textW / 2 - 2;
             const endX = GAME.W / 2;
             const nameX = startX - (startX - endX) * eased;
-            drawTextOutlined(ctx, stg.name, nameX, 94, '#ff5050', '#1a0000', nameSize, 'center');
+            drawTextOutlined(ctx, stg.name, nameX, 62, '#ff5050', '#1a0000', nameSize, 'center');
         }
         // Tagline fades in at t > 48
         if (t > 48) {
             const k = Math.min(1, (t - 48) / 24);
             ctx.globalAlpha = k;
-            drawText(ctx, stg.tagline, GAME.W / 2, 122, '#c0a0d0', 1, 'center');
+            drawTextOutlined(ctx, stg.tagline, GAME.W / 2, 85, '#e0ccea', '#12041c', 1, 'center');
             ctx.globalAlpha = 1;
         }
         if (!this._stageArtReady()) {
@@ -2201,7 +2242,7 @@ export class Game {
         if (this._unlockToasts[0]) this._unlockToasts[0].age++;   // the rest wait their turn
         this._unlockToasts = this._unlockToasts.filter(t => t.age < t.life);
     }
-    _drawUnlockToasts() {
+    _drawUnlockToasts(y = 4) {
         if (!this._unlockToasts || this._unlockToasts.length === 0) return;
         const ctx = this.ctx;
         const t = this._unlockToasts[0];
@@ -2212,7 +2253,6 @@ export class Game {
         const alpha = Math.max(0, fadeOut);
         const panelW = 200, panelH = 28;
         const x = GAME.W - panelW * slideEased - 4;
-        const y = 4;
         ctx.globalAlpha = alpha;
         ctx.fillStyle = '#1a0a08';
         ctx.fillRect(x, y, panelW, panelH);
@@ -2296,7 +2336,7 @@ export class Game {
         this._tickPlayUpdateWorld(slowMoSkipEnemies);
         this._tickPlayWatchdog();
         this._tickPlayHandleHeartbeat();
-        achievements.tickBanner();
+        if (!this._announcing()) achievements.tickBanner();
         this._tickPlayAdvanceBossEntrance();
         this._tickPlayTrackTelemetry(snap);
         this._tickPlayHandleBossPhase();
@@ -2408,7 +2448,7 @@ export class Game {
                 lvl.isHazard(p.x + 1, p.y + p.h - 1) ||
                 lvl.isHazard(p.x + p.w - 1, p.y + p.h - 1)) continue;
             this._checkpoint = { x: p.x, y: p.y };
-            particles.floatingText(p.x + p.w / 2, p.y - 10, 'CHECKPOINT', '#7cf49a', 60, -0.5, 1);
+            particles.floatingText(p.x + p.w / 2, p.textY(), 'CHECKPOINT', '#7cf49a', 60, -0.5, 1);
             audio.sfx?.('unlock');
             return;
         }
@@ -2771,7 +2811,7 @@ export class Game {
         // arrow + bob. Tells player + spectator that the character is
         // leaving the field.
         const sx = out.x - this.camera.x + out.w / 2;
-        const sy = out.y - this.camera.y - 6 - (t * 4);
+        const sy = out.textY() - this.camera.y - (t * 4);
         ctx.save();
         ctx.globalAlpha = fade;
         drawTextOutlined(ctx, 'TAG OUT', sx | 0, sy | 0, '#ffe070', '#1a0a14', 1, 'center');
@@ -2852,7 +2892,7 @@ export class Game {
         if (this._swapAnimT > 20) {
             ctx.globalAlpha = 1;
             ctx.globalCompositeOperation = 'source-over';
-            let labelX = sx, labelY = sy - 18;
+            let labelX = sx, labelY = engine === 'platformer' ? p.textY() - this.camera.y : sy - 18;
             if (engine === 'fps' || engine === 'turret') { labelX = GAME.W / 2; labelY = GAME.H - 56; }
             const bobY = labelY + Math.sin((60 - this._swapAnimT) * 0.3) * 1.5;
             drawTextOutlined(ctx, 'TAG IN', labelX | 0, bobY | 0, tagColor, tagOutline, 1, 'center');
@@ -3186,13 +3226,15 @@ export class Game {
             const bossNowGone = !this.boss || !this.boss.alive;
             if (bossEverAppeared && bossNowGone &&
                 this._bossLair.state !== 'exiting' && this._bossLair.state !== 'done') {
-                this._bossLair.triggerExit();
+                this._bossLair.triggerExit(!!this._gauntletQueue);
             }
             // Clean up when fade-out completes
             if (this._bossLair.state === 'done') {
                 // R374: restore the pre-lair parallax bg key (the arena
-                // backdrop swap was lair-scoped).
-                if (this.parallax && this._preLairBgOverride !== undefined) {
+                // backdrop swap was lair-scoped). In the Boss Rush the hall stands
+                // for every fight: only the way back opens, after the first.
+                if (this._gauntletQueue) this._rushHall = this._bossLair;
+                else if (this.parallax && this._preLairBgOverride !== undefined) {
                     this.parallax.bgKeyOverride = this._preLairBgOverride;
                     this._preLairBgOverride = undefined;
                 }
@@ -3392,7 +3434,7 @@ export class Game {
         if ((this._keyWarnCD || 0) > 0) return;
         this._keyWarnCD = 120;
         particles.floatingText?.(this.player.x + this.player.w / 2,
-            this.player.y - 8, 'FIND THE EXIT KEY', '#ffd45c', 90, -0.3, 1);
+            this.player.textY(), 'FIND THE EXIT KEY', '#ffd45c', 90, -0.3, 1);
     }
 
     // Stage-clear gate: fires if the (real) boss is dead, or the player
@@ -3432,7 +3474,8 @@ export class Game {
                 // R520: red "TARGET DOWN" stamp during the slow-mo window.
                 // Big bold text overlay tied to the boss-kill beat — gives
                 // the kill weight beyond just an explosion + slow-mo.
-                this._bossKillStampT = 90;
+                // Not where the story lets him get away: he is seen running at that moment.
+                if (!STAGES[this.currentStage]?.bossEscapes) this._bossKillStampT = 90;
             }
             this._onStageClear();
         }
@@ -3480,7 +3523,7 @@ export class Game {
                     if (particles.floatingText) {
                         particles.floatingText(
                             exitPl.x + exitPl.w / 2,
-                            exitPl.y - 8,
+                            exitPl.textY(),
                             'BOSS NOT DEFEATED',
                             '#ff6080', 60, -0.4, 1,
                         );
@@ -3651,28 +3694,25 @@ export class Game {
         const sx = Math.round(g.x - this.camera.viewX);
         const sy = Math.round(g.y - this.camera.viewY);
         // Cull when off-screen (with a small margin).
-        if (sx < -20 || sx > GAME.W + 20 || sy < -28 || sy > GAME.H + 8) return;
-        const W = 12, H = 22;
+        if (sx < -30 || sx > GAME.W + 30 || sy < -28 || sy > GAME.H + 20) return;
+        // His own picture, see-through and in a cold blue that no enemy has. The path
+        // was recorded at the top of a 12x22 box; where that reaches into the ground he ducked.
+        const was = ghost.posAt(this.stageTime - 3) || g;
+        const low = this.level.isSolid(g.x + 6, g.y + 18);
+        const key = ghostArtFrame(sprites, g.x, g.x - was.x, g.y - was.y, low);
+        if (!key) return;
+        const flip = g.facing < 0;
+        const feet = low ? Math.floor((g.y + 22) / GAME.TILE) * GAME.TILE : g.y + 22;
+        const x = Math.round(sx + 6 - sprites.width(key) / 2 + getFrameAnchorX(key) * (flip ? 1 : -1));
+        const y = Math.round(feet - this.camera.viewY) - sprites.height(key) + 1;
         ctx.save();
-        // Dark backing first — a low-alpha black body so the ghost reads against
-        // cool-toned backgrounds (the cyan alone can blend into blue scenery).
-        ctx.globalAlpha = 0.28;
-        ctx.fillStyle = '#001018';
-        ctx.fillRect(sx + 1, sy - 1, W, H + 1);
-        // Body — cyan ghost so it never reads as an enemy (those are warm-hued).
-        ctx.globalAlpha = 0.42;
-        ctx.fillStyle = '#70e0ff';
-        ctx.fillRect(sx + 2, sy + 4, W - 4, H - 4);
-        // Head.
-        ctx.fillStyle = '#b8f4ff';
-        ctx.fillRect(sx + 3, sy, W - 6, 6);
-        // Facing pip — a small nub on the leading edge so direction reads.
-        const fx = g.facing < 0 ? sx + 1 : sx + W - 3;
-        ctx.fillRect(fx, sy + 8, 2, 4);
-        // Bright outline so the silhouette pops regardless of backdrop.
-        ctx.globalAlpha = 0.5;
-        ctx.strokeStyle = '#e0fcff';
-        ctx.strokeRect(sx + 1.5, sy + 0.5, W - 2, H);
+        ctx.globalAlpha = 0.4;
+        sprites.draw(ctx, key, x, y, flip);
+        ctx.globalAlpha = 0.3;
+        sprites.drawSilhouette(ctx, key, '#70e0ff', x, y, flip);
+        // Bright outline so he pops regardless of backdrop.
+        ctx.globalAlpha = 0.6;
+        sprites.drawEdge(ctx, key, '#b8f4ff', 'lrtb', x, y, flip);
         ctx.restore();
     }
 
@@ -3700,7 +3740,7 @@ export class Game {
         }
         ctx.save();
         ctx.globalAlpha = 0.9;
-        drawTextOutlined(ctx, 'GHOST ' + label, GAME.W / 2, 18, color, '#08141c', 1, 'center');
+        drawTextOutlined(ctx, 'GHOST ' + label, GAME.W / 2, 32, color, '#08141c', 1, 'center');   // below the counters
         ctx.restore();
     }
 
@@ -3715,9 +3755,10 @@ export class Game {
         const a = Math.max(0, Math.min(inA, outA));
         ctx.save();
         ctx.globalAlpha = a;
-        drawTextOutlined(ctx, 'GHOST FINISHED', GAME.W / 2, 32, '#70e0ff', '#08141c', 1, 'center');
+        const y = this._announcing() || achievements.activeBanner() ? 72 : 32;
+        drawTextOutlined(ctx, 'GHOST FINISHED', GAME.W / 2, y, '#70e0ff', '#08141c', 1, 'center');
         ctx.globalAlpha = a * 0.8;
-        drawText(ctx, 'BEHIND YOUR BEST', GAME.W / 2, 42, '#ff9090', 1, 'center');
+        drawTextOutlined(ctx, 'BEHIND YOUR BEST', GAME.W / 2, y + 10, '#ff9090', '#08141c', 1, 'center');
         ctx.restore();
     }
 
@@ -3734,11 +3775,12 @@ export class Game {
             return;
         }
         this.parallax.drawBack(ctx, this.camera);
+        this._ambientProps?.drawFar(ctx, this.camera);
         this.level.draw(ctx, this.camera);
         // R356: arena backdrop — sits AFTER the level so the tint
         // washes over tiles too (sells "darker place"), but BEFORE
         // ambient props and decorations so those still read clearly.
-        if (this._bossLair) this._bossLair.drawArenaBackdrop(ctx, this.camera);
+        (this._bossLair || this._rushHall)?.drawArenaBackdrop(ctx, this.camera);
         // R332: ambient props (dying Clippies, fires, flickers, sparks)
         // draw between the level tiles and gameplay entities — sits AHEAD
         // of pickups so a dying Clippy doesn't occlude a pickup, but
@@ -3749,7 +3791,7 @@ export class Game {
         if (this._bossLair) this._bossLair.drawDecorationsBack(ctx, this.camera);
         this.bonziSightings.draw(ctx, this._bonziSightingContext());
         this.pickups.draw(ctx, this.camera);
-        this.enemies.draw(ctx, this.camera);
+        this.enemies.draw(ctx, this.camera, this.level);
         // R568b: during the 'out' phase of a swap, render the OUTGOING
         // character with a salute pose + fade. They were the active player
         // before the swap and live at the same x/y as the incoming.
@@ -3797,10 +3839,13 @@ export class Game {
         // visually. drawNameTag is drawn last in the play-draw chain so
         // the "LAIR NAME" banner sits over everything.
         if (this._bossLair) this._bossLair.drawGate(ctx, this.camera);
+        // The front half of a hiding spot goes over the player and tall enemies, so the
+        // hidden read is sold. Small enemies, mines, shots and pickups pass in front of it.
+        this.level.drawGrassForeground(ctx, this.camera);
+        this.pickups.drawInFront(ctx, this.camera, this.level);
+        this.enemies.drawInFront(ctx, this.camera, this.level);
         particles.draw(ctx, this.camera);
         particles.drawFloats(ctx, this.camera, drawText, drawTextOutlined);
-        // Grass tips paint OVER player + enemies so the hidden read is sold.
-        this.level.drawGrassForeground(ctx, this.camera);
         this.parallax.drawFront(ctx, this.camera);
         // R696: BLACKOUT endless mutator — draw-only darkness with a light
         // pocket per live fighter. Only while the mutated wave is live;
@@ -3897,8 +3942,10 @@ export class Game {
         // collides with the panel title row — lives, score, and timer
         // visibly overlap the "ACHIEVEMENTS" / "SOUNDTRACK" headers.
         // The PAUSE menu has its own framed overlay so the HUD doesn't
-        // intrude there, but it's a freebie to suppress consistently.
+        // intrude there, but it's a freebie to suppress consistently. The
+        // results of a stage have the screen to themselves as well.
         const subMenuOpen = this.scene === SCENE.OPTIONS
+            || this.scene === SCENE.STAGE_CLEAR
             || this.scene === SCENE.CONTROLS
             || this.scene === SCENE.ACHIEVEMENTS
             || this.scene === SCENE.SOUNDTRACK
@@ -3906,18 +3953,20 @@ export class Game {
         const showBoss = this.scene === SCENE.PLAY || this.scene === SCENE.PAUSE;
         if (!subMenuOpen) {
             if (this.scene === SCENE.PLAY) {
-                if (!this._hasRequiredExitKey()) {
-                    drawObjectiveMarker(ctx, exitKeyMarker(this.pickups.pickups, this.camera));
-                }
-                drawObjectiveMarker(ctx, bossMarker(this.boss, this.camera));
                 const duoHud = this._duoLive();
-                const cornerEnd = this.endlessMode ? (this.coopMode ? 82 : 58)
-                    : this.coopMode ? 54 : this.bossRushMode || this.timeTrialMode ? 48 : 30;
+                const cornerEnd = this._hudCornerEnd();
                 const dangerPortrait = this.player.hp <= 2 || (this.player.rageFrames || 0) > 0;
+                const rightTop = cornerEnd + (dangerPortrait ? 36 : 8);
+                if (!this._hasRequiredExitKey()) {
+                    drawObjectiveMarker(ctx, exitKeyMarker(this.pickups.pickups, this.camera, rightTop));
+                }
+                drawObjectiveMarker(ctx, bossMarker(this.boss || this.enemies.activeMiniBoss(), this.camera, rightTop));
                 drawIncomingThreats(ctx, incomingThreats(this.enemies.bullets,
                     duoHud ? this.players : [this.player], this.camera, this.level,
                     cornerEnd + (dangerPortrait ? 32 : 10)));
             }
+            // Under the HUD, so health and weapon stay readable while it is up.
+            if (this._bossEntrance?.age) this._drawBossEntrance();
             drawHUD(ctx, {
                 player: this.player,
                 lives: this.coopMode ? this.sharedLives : this.player.lives,
@@ -3943,13 +3992,15 @@ export class Game {
                     mutator: this._endless?.mutator || null,
                 } : null,
                 // R701: the co-op corner HUD (TAG and DUO) owns the top-right
-                // y=24..44 band, so whatever else is drawn there shifts below it.
+                // y=31..58 band, so whatever else is drawn there shifts below it.
                 coopHud: this.coopMode,
+                announcing: this._announcing(),
             });
             // Ghost pace delta — a tiny "+1.2s / −0.8s vs your best" readout so
             // the ghost is useful even when it's off-screen. Only while the
             // ghost is live and not in co-op (that corner holds the tag HUD).
-            if (this._ghostActive && ghost.playing && !this.coopMode && this.scene === SCENE.PLAY) {
+            if (this._ghostActive && ghost.playing && !this.coopMode && this.scene === SCENE.PLAY
+                && !this._announcing() && !achievements.activeBanner()) {
                 this._drawGhostPace(ctx);
             }
             if (this._ghostFinishFlash > 0 && !this.coopMode && this.scene === SCENE.PLAY) {
@@ -3962,31 +4013,31 @@ export class Game {
             // R698: duo HUD — replaces the tag block (no tagging in duo).
             // P2 status + shared lives + down countdowns in the same corner.
             if (this._duoLive()) {
-                const x = GAME.W - 4;
-                const y = 24;
+                const x = GAME.W - 4, back = '#0a0612';
+                let y = 32;                     // clear of the clock and its plate
                 const [pA, pB] = this.players;
                 if (pB._duoDownT != null) {
                     const label = pB._duoDownT > 0
                         ? `P2 IN ${Math.ceil(pB._duoDownT / 60)}s` : 'P2 DOWN';
                     // R700: green while the partner is on the soul reviving.
                     const boost = pB._duoDownT > 0 && pB._duoReviveBoost;
-                    drawText(ctx, label, x, y, boost ? '#7cf49a' : '#ff6080', 1, 'right');
+                    drawTextOutlined(ctx, label, x, y, boost ? '#7cf49a' : '#ff6080', back, 1, 'right');
                 } else {
-                    drawText(ctx, `P2 HP ${Math.max(0, pB.hp)}`,
-                             x, y, '#80c0ff', 1, 'right');
+                    drawTextOutlined(ctx, `P2 HP ${Math.max(0, pB.hp)}`,
+                             x, y, '#80c0ff', back, 1, 'right');
                 }
                 // Main HUD shows P1's empty HP bar but not WHY — say it.
                 if (pA._duoDownT != null) {
                     const label = pA._duoDownT > 0
                         ? `P1 IN ${Math.ceil(pA._duoDownT / 60)}s` : 'P1 DOWN';
                     const boost = pA._duoDownT > 0 && pA._duoReviveBoost;
-                    drawText(ctx, label, x, y + 10, boost ? '#7cf49a' : '#ff6080', 1, 'right');
+                    drawTextOutlined(ctx, label, x, y += 9, boost ? '#7cf49a' : '#ff6080', back, 1, 'right');
                 }
-                drawText(ctx, `LIVES x${this.sharedLives}`,
-                         x, y + 20, '#fff', 1, 'right');
+                drawTextOutlined(ctx, `LIVES x${this.sharedLives}`,
+                         x, y += 9, '#fff', back, 1, 'right');
             } else if (this.coopMode) {
-                const x = GAME.W - 4;
-                const y = 24;
+                const x = GAME.W - 4, back = '#0a0612';
+                const y = 32;
                 const ready = this.tagCooldownT === 0;
                 const seconds = Math.ceil(this.tagCooldownT / 60);
                 // R568b: low-HP panic flash — when active player is in
@@ -4013,20 +4064,20 @@ export class Game {
                         color = '#a08090';
                     }
                 }
-                drawText(ctx, label, x, y, color, 1, 'right');
+                drawTextOutlined(ctx, label, x, y, color, back, 1, 'right');
                 // Active player badge below
                 const idxColor = this.activePlayerIdx === 0 ? '#ffe070' : '#80c0ff';
-                drawText(ctx,
+                drawTextOutlined(ctx,
                          this.activePlayerIdx === 0 ? '<P1>' : '<P2>',
-                         x, y + 10, idxColor, 1, 'right');
+                         x, y + 9, idxColor, back, 1, 'right');
                 // Shared lives readout
-                drawText(ctx, `LIVES x${this.sharedLives}`,
-                         x, y + 20, '#fff', 1, 'right');
+                drawTextOutlined(ctx, `LIVES x${this.sharedLives}`,
+                         x, y + 18, '#fff', back, 1, 'right');
             }
         }
-        if (this._bossEntrance?.age) this._drawBossEntrance();
-        // R330: boss-lair name tag (banner at top of screen during lair entry)
-        if (this._bossLair) this._bossLair.drawNameTag(ctx);
+        // R330: boss-lair name tag (banner at top of screen during lair entry).
+        // Not under the boss's own banner or a trophy, which hang in the same place.
+        if (this._bossLair && !this._bossBannerUp() && !achievements.activeBanner()) this._bossLair.drawNameTag(ctx);
         // Training-ground zone banners — floating instructional text per zone.
         if (this.trainingMode) this._drawTrainingBanners();
         this.weaponGuidance.draw(ctx, this._weaponGuideContext());
@@ -4061,7 +4112,7 @@ export class Game {
             // the core moves + the special button so execs don't have to
             // dig through the readme to find grapple/dash/grenade.
             const px = GAME.W / 2;
-            const py = GAME.H - 24;
+            const py = GAME.H - 12;     // below the ground Clippy stands on
             ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
             ctx.fillRect(px - 96, py - 12, 192, 22);
             ctx.fillStyle = '#604068';
@@ -4093,33 +4144,10 @@ export class Game {
                 ctx.globalAlpha = 1;
             }
         }
-        // R520: TARGET DOWN stamp during boss-kill slow-mo. Big bold red
-        // stamp that scales in (1.5x → 1.0x) over first 15f, holds, then
-        // fades alpha → 0 over the last 30f. Reads like a hand-stamped
-        // case-closed file label.
+        // R520: TARGET DOWN stamp during boss-kill slow-mo, fading over the last 30f.
         if (this._bossKillStampT > 0) {
-            const total = 90;
-            const t = total - this._bossKillStampT;
             this._bossKillStampT--;
-            ctx.save();
-            const cx = GAME.W / 2;
-            const cy = GAME.H / 2 - 8;
-            // Scale-in for first 15 frames
-            const scale = t < 15 ? 1.5 - (t / 15) * 0.5 : 1.0;
-            const rot = t < 8 ? (8 - t) * 0.04 : 0.04 + Math.sin(t * 0.04) * 0.005;
-            const alpha = this._bossKillStampT < 30 ? this._bossKillStampT / 30 : 1;
-            ctx.globalAlpha = alpha;
-            ctx.translate(cx, cy);
-            ctx.rotate(rot - 0.08);
-            ctx.scale(scale, scale);
-            // Background red box behind the text for the stamp feel
-            const w = 100, h = 24;
-            ctx.strokeStyle = '#ff1a1a';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(-w / 2, -h / 2, w, h);
-            ctx.strokeRect(-w / 2 - 3, -h / 2 - 3, w + 6, h + 6);
-            drawTextOutlined(ctx, 'TARGET DOWN', 0, -4, '#ff3030', '#3a0a0a', 1, 'center');
-            ctx.restore();
+            drawStamp(ctx, 'TARGET DOWN', 89 - this._bossKillStampT, this._bossKillStampT, 42);
         }
     }
 
@@ -4175,42 +4203,16 @@ export class Game {
         const flashStartF = 130;
         const flashEndF = 145;
 
-        // Painted boss-room backdrop — fill the frame with the boss's
-        // cinematic plate. Falls back to gameplay scene + dim if the asset
-        // is missing. Slight Ken-Burns push-in over the cinematic gives the
-        // shot life.
-        // GAUNTLET / GAUNTLET_FULL don't have a unique boss-room plate;
-        // fall back to the server-room backdrop (matches both stages 7 + 11).
-        // R523: SERVER_TOWER (CRTRON) also reuses the BSOD/server-room
-        // backdrop until a bespoke CRTRON portrait painting lands.
-        let bgBoss = bossKey;
-        if (bossKey === 'GAUNTLET' || bossKey === 'GAUNTLET_FULL') bgBoss = 'CTRL_ALT_DEL';
-        // R566f: SERVER_TOWER now has its own bespoke CRTRON cinematic plate;
-        // the temporary CTRL_ALT_DEL fallback from R523 is no longer needed.
-        // R568h (slice 7): BONZI uses the bonzi_boss_plate asset directly
-        // rather than the boss_intro_ prefix pattern.
-        const bgKey = bossKey === 'BONZI' ? 'bonzi_boss_plate' : 'boss_intro_' + bgBoss;
-        if (sprites.has(bgKey)) {
-            const img = sprites.images.get(bgKey);
-            // Push-in: 1.0 → 1.08 over 150f. Anchor center.
-            const zoom = 1.0 + Math.min(0.08, t * 0.00055);
-            const scale = Math.max(GAME.W / img.width, GAME.H / img.height) * zoom;
-            const dw = img.width * scale;
-            const dh = img.height * scale;
-            ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(img, (GAME.W - dw) / 2, (GAME.H - dh) / 2, dw, dh);
-            ctx.imageSmoothingEnabled = false;
-        } else {
-            // Fallback to gameplay scene if no painted plate exists
-            this._drawPlay();
-        }
+        // Painted boss-room backdrop. Falls back to gameplay scene + dim if the
+        // asset is missing. Slight push-in over the cinematic gives the shot life.
+        const frame = BOSS_FRAME[bossKey] || BOSS_FRAME.BALLMER;
+        const painted = this._drawBossPainting(bossKey, frame.view, 1 + Math.min(0.08, t * 0.00055));
+        if (!painted) this._drawPlay();
+        const alone = painted && !frame.at;   // he is in the painting: no second one in front
 
-        // Scene dim — r101 dropped from 0.35 → 0.18 peak. The painted
-        // backdrops already carry their own moody darkness; another 35%
-        // black overlay made them ghostly and pushed the boss-name text
-        // into near-invisible territory. 0.18 keeps a hint of cinematic
-        // press-down without occluding the painted detail.
-        const PEAK = 0.18;
+        // Scene dim — r101 dropped from 0.35 → 0.18 peak. It sets the figure in
+        // front off from the room behind.
+        const PEAK = alone ? 0 : 0.18;
         let dim;
         if (t < slideInF) dim = (t / slideInF) * PEAK;
         else if (t < flashStartF) dim = PEAK;
@@ -4220,7 +4222,7 @@ export class Game {
         ctx.fillRect(0, 0, GAME.W, GAME.H);
 
         // Letterbox bars — full at age 20, full hold, retract during flash
-        const barMax = 36;
+        const barMax = BOSS_BAR;
         let barH = 0;
         if (t < slideInF) barH = (t / slideInF) * barMax;
         else if (t < flashStartF) barH = barMax;
@@ -4236,9 +4238,8 @@ export class Game {
             ctx.fillRect(0, GAME.H - barH, GAME.W, 1);
         }
 
-        // Boss portrait — slides in from the right between t=20 and t=50.
-        // Anchored at right edge with a small margin. 60x60 PNG painted up to
-        // ~88px so it dominates the right third of the frame.
+        // Boss portrait — slides in from the right between t=20 and t=50, pixel
+        // for pixel as in the fight, and stands in his room.
         // GAUNTLET / GAUNTLET_FULL have no painted portrait (they're meta
         // bosses made of multiple earlier bosses). Show the first queue boss
         // (COPIER_3000) so the intro reads as "the parade begins" instead
@@ -4249,67 +4250,38 @@ export class Game {
             SPINDLER_UZIS: 'doom_boss_spindler_uzis',
             SPINDLER_WHEELCHAIR: 'doom_boss_spindler_wheelchair',
             BONZI: 'boss_bonzi_idle',
+            JOBS: 'enemy_jobs',
         }[portraitBoss] || 'boss_' + portraitBoss;
-        const targetX = GAME.W - 90;
-        const startX = GAME.W + 20;
         const slideStart = 20, slideEnd = 50;
-        let portraitX;
-        if (t < slideStart) portraitX = startX;
-        else if (t < slideEnd) {
-            const k = (t - slideStart) / (slideEnd - slideStart);
-            const ease = 1 - (1 - k) * (1 - k); // ease-out
-            portraitX = startX + (targetX - startX) * ease;
-        } else portraitX = targetX;
-        const portraitY = (GAME.H - 88) / 2;
-        if (sprites.has(portraitKey)) {
+        if (!alone && t > slideStart) {
             const img = sprites.images.get(portraitKey);
-            ctx.imageSmoothingEnabled = false;
-            // Subtle pulse — sin breathing scale ±2px after portrait lands
-            let pulse = 0;
-            if (t >= slideEnd) pulse = Math.sin((t - slideEnd) * 0.10) * 1.5;
-            // Fit inside the 88px slot standing on its floor. Forcing every boss
-            // square made tall ones like Spindler and Gates look like dwarfs.
-            const fit = (88 + pulse * 2) / Math.max(img.width, img.height);
-            const pw = img.width * fit, ph = img.height * fit;
-            ctx.drawImage(img, portraitX + (88 - pw) / 2, portraitY + 88 + pulse - ph, pw, ph);
-        } else if (!sprites.has(bgKey)) {
-            // Fallback — red silhouette block so testing without art still works.
-            // Bosses with a full painted plate and no portrait need nothing here.
-            ctx.fillStyle = '#601020';
-            ctx.fillRect(portraitX, portraitY, 88, 88);
+            const [atX, feet] = frame.at || [190, 185];
+            const k = Math.min(1, (t - slideStart) / (slideEnd - slideStart));
+            const slide = Math.round((GAME.W + 20) * (1 - k) * (1 - k));   // ease-out
+            const bob = t >= slideEnd ? Math.round(Math.sin((t - slideEnd) * 0.10)) : 0;
+            if (img) {
+                ctx.imageSmoothingEnabled = false;
+                // He stands at the right edge, so he has to look into the picture.
+                sprites.draw(ctx, portraitKey, Math.round(atX - img.width / 2) + slide, feet - img.height + bob, FACES_RIGHT.has(portraitBoss));
+            } else if (!painted) {
+                // Fallback — red silhouette block so testing without art still works.
+                ctx.fillStyle = '#601020';
+                ctx.fillRect(atX - 44 + slide, feet - 88, 88, 88);
+            }
         }
 
-        // Name + tagline + 2-line villain bark in the left third.
-        // Text typewriter-reveals after the portrait lands (t >= 50).
-        const textX = 12;
-        const textY = GAME.H / 2 - 30;
-        if (t > slideEnd) {
-            const reveal = Math.min(1, (t - slideEnd) / 25);
-            ctx.globalAlpha = reveal;
+        // Name + tagline on the upper bar, the 2-line villain bark on the lower one,
+        // so nothing is printed over a face. Reveals after the portrait lands.
+        if (t > slideEnd && t < flashStartF) {
+            ctx.globalAlpha = Math.min(1, (t - slideEnd) / 25);
             drawTextOutlined(ctx, BOSS_DISPLAY_NAME[stg.boss] || stg.boss,
-                             textX, textY, '#ff5050', '#1a0000', 2, 'left');
-            if (stg.tagline) {
-                // Long taglines wrap once; there is room above the bark.
-                const perLine = Math.floor((GAME.W - textX * 2) / 6);
-                const cut = stg.tagline.length > perLine ? stg.tagline.lastIndexOf(' ', perLine) : -1;
-                drawText(ctx, cut > 0 ? stg.tagline.slice(0, cut) : stg.tagline, textX, textY + 19, '#ffe070', 1, 'left');
-                if (cut > 0) drawText(ctx, stg.tagline.slice(cut + 1), textX, textY + 27, '#ffe070', 1, 'left');
+                             GAME.W / 2, 6, '#ff5050', '#1a0000', 2, 'center');
+            if (stg.tagline) drawText(ctx, stg.tagline, GAME.W / 2, 25, '#ffe070', 1, 'center');
+            // Bark — second wave reveal, lines stagger
+            for (let i = 0; i < 2; i++) {
+                ctx.globalAlpha = Math.max(0, Math.min(1, (t - slideEnd - 20 - i * 20) / 20));
+                drawTextOutlined(ctx, bark[i] || '', GAME.W / 2, 193 + i * 10, '#f0dcff', '#12041c', 1, 'center');
             }
-            ctx.globalAlpha = 1;
-        }
-        // Bark — second wave reveal, lines stagger
-        if (t > slideEnd + 20) {
-            const ry = textY + 36;
-            const k = Math.min(1, (t - slideEnd - 20) / 20);
-            ctx.globalAlpha = k;
-            drawText(ctx, bark[0] || '', textX, ry,      '#c0a0d0', 1, 'left');
-            ctx.globalAlpha = 1;
-        }
-        if (t > slideEnd + 40) {
-            const ry = textY + 48;
-            const k = Math.min(1, (t - slideEnd - 40) / 20);
-            ctx.globalAlpha = k;
-            drawText(ctx, bark[1] || '', textX, ry,      '#c0a0d0', 1, 'left');
             ctx.globalAlpha = 1;
         }
 
@@ -4335,6 +4307,24 @@ export class Game {
     // sheet lands (any of its frames will show Clippy holding the rifle —
     // pick one for the portrait).
 
+    // The painting of a boss between the bars, framed by BOSS_FRAME. False if it
+    // has not arrived.
+    _drawBossPainting(boss, [share, left, top, mirrored], zoom) {
+        const key = boss === 'BONZI' ? 'bonzi_boss_plate'
+            : 'boss_intro_' + (boss === 'GAUNTLET_FULL' ? 'GAUNTLET' : boss);
+        const img = sprites.images.get(key);
+        if (!img) return false;
+        const ctx = this.ctx, s = GAME.W / (share * img.width);
+        ctx.save();
+        ctx.translate(GAME.W / 2, BOSS_BAR);   // zooms from the top, so his head stays clear of the bar
+        ctx.scale(mirrored ? -zoom : zoom, zoom);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, -left * img.width * s - GAME.W / 2, -top * img.height * s, img.width * s, img.height * s);
+        ctx.restore();
+        return true;
+    }
+
     // R157: Clippy counter-slide — mirror of the villain slide. 80f total.
     //   0-15   bars hold + Clippy portrait slides in from the LEFT
     //   15-50  name + tagline + counter-bark typewriter
@@ -4349,36 +4339,20 @@ export class Game {
         const fadeOutF = 70;
         const totalF = 80;
 
-        // Reuse the same painted boss-room plate so the counter reads as the
-        // same scene, just framed on Clippy. Ken-Burns continues the push-in.
-        const bgBoss = (stg.boss === 'GAUNTLET' || stg.boss === 'GAUNTLET_FULL')
-            ? 'CTRL_ALT_DEL' : stg.boss;
-        const bgKey = stg.boss === 'BONZI' ? 'bonzi_boss_plate' : 'boss_intro_' + bgBoss;
-        if (sprites.has(bgKey)) {
-            const img = sprites.images.get(bgKey);
-            // Resume from where the villain slide left off (~1.08) and push
-            // a touch further so the camera feels alive through the cut.
-            const zoom = 1.08 + Math.min(0.04, t * 0.0005);
-            const scale = Math.max(GAME.W / img.width, GAME.H / img.height) * zoom;
-            const dw = img.width * scale;
-            const dh = img.height * scale;
-            ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(img, (GAME.W - dw) / 2, (GAME.H - dh) / 2, dw, dh);
-            ctx.imageSmoothingEnabled = false;
-        } else {
-            this._drawPlay();
-        }
+        // The same painting, framed on Clippy: he takes the left, the boss is
+        // behind him on the right. The push-in goes on.
+        if (!this._drawBossPainting(stg.boss, (BOSS_FRAME[stg.boss] || BOSS_FRAME.BALLMER).reply,
+            1 + Math.min(0.04, t * 0.0005))) this._drawPlay();
 
-        // Match the villain slide's dim peak so the cut between phases
-        // doesn't pop with a brightness change.
-        const PEAK = 0.18;
+        // The room steps back a little behind the hero.
+        const PEAK = 0.3;
         let dim = PEAK;
         if (t >= fadeOutF) dim = PEAK - ((t - fadeOutF) / (totalF - fadeOutF)) * PEAK;
         ctx.fillStyle = `rgba(0,0,0,${dim.toFixed(3)})`;
         ctx.fillRect(0, 0, GAME.W, GAME.H);
 
         // Letterbox bars carry through, then retract.
-        const barMax = 36;
+        const barMax = BOSS_BAR;
         let barH = barMax;
         if (t >= fadeOutF) barH = (1 - (t - fadeOutF) / (totalF - fadeOutF)) * barMax;
         ctx.fillStyle = 'rgba(8, 4, 14, 0.92)';
@@ -4392,131 +4366,88 @@ export class Game {
             ctx.fillRect(0, GAME.H - barH, GAME.W, 1);
         }
 
-        // Clippy portrait slides in from the LEFT. Mirror of the villain
-        // portrait math but anchored to the left edge. Uses the same 'idle'
-        // sprite the gameplay loop renders, so the cut-to-play stays
-        // visually continuous.
-        // R205: portrait aspect was hard-coded for v5_idle (28/56 ≈ 0.5).
-        // After R201 routed 'idle' to v6_run_2.png (26×40, aspect 0.65),
-        // the old math stretched Clippy too thin. Read the actual source
-        // aspect off the loaded image so any future re-route stays
-        // correctly proportioned.
-        const portraitKey = 'idle';
-        const portraitH = 88;
-        const portraitImg = sprites.images.get(portraitKey);
-        const portraitAspect = portraitImg
-            ? portraitImg.width / portraitImg.height
-            : 28 / 56;
-        const portraitW = Math.round(portraitH * portraitAspect);
-        const targetX = 12;
-        const startX = -portraitW - 20;
-        const slideStart = 0, slideEnd = 15;
-        let portraitX;
-        if (t < slideStart) portraitX = startX;
-        else if (t < slideEnd) {
-            const k = (t - slideStart) / (slideEnd - slideStart);
-            const ease = 1 - (1 - k) * (1 - k);
-            portraitX = startX + (targetX - startX) * ease;
-        } else portraitX = targetX;
-        const portraitY = (GAME.H - portraitH) / 2;
-        if (sprites.has(portraitKey)) {
-            const img = sprites.images.get(portraitKey);
-            ctx.imageSmoothingEnabled = false;
-            // Same idle-breath pulse as the villain side for symmetry.
-            let pulse = 0;
-            if (t >= slideEnd) pulse = Math.sin((t - slideEnd) * 0.10) * 1.5;
-            ctx.drawImage(img,
-                portraitX - pulse, portraitY - pulse,
-                portraitW + pulse * 2, portraitH + pulse * 2);
-        } else {
-            ctx.fillStyle = '#3070c0';
-            ctx.fillRect(portraitX, portraitY, portraitW, portraitH);
+        // Clippy slides in from the LEFT, painted large, with the gun he is about
+        // to use. If that picture is still on its way another one stands in, and
+        // before any of them is here the small soldier he used to be on this card.
+        const slideEnd = 15;
+        const gun = String(this._doomEngine?.player?.weapon || (this.players[0] || this.player)?.weapon || 'MG').toUpperCase();
+        const hero = sprites.images.get('clippy_card_' + gun) || sprites.images.get('clippy_card_MG')
+            || sprites.images.get('clippy_card_SHOTGUN');
+        const k = Math.min(1, t / slideEnd);
+        const slide = -Math.round(160 * (1 - k) * (1 - k));
+        const bob = t >= slideEnd ? Math.round(Math.sin((t - slideEnd) * 0.10)) : 0;
+        ctx.imageSmoothingEnabled = false;
+        if (hero) ctx.drawImage(hero, 8 + slide, 186 - hero.height + bob);
+        else {
+            const img = sprites.images.get('idle');
+            if (img) ctx.drawImage(img, 12 + slide, 184 - img.height * 2 + bob, img.width * 2, img.height * 2);
         }
 
-        // R199: procedural rifle overlay removed. Counter-slide reads
-        // the painted portrait as-is; once the Local Howl run-cycle sheet
-        // lands we'll pick a frame that already shows Clippy with rifle
-        // and route it to `clippy_counter_portrait` for this beat.
-
-        // Name + tagline + counter-bark on the RIGHT (mirrors villain layout).
+        // Name, tagline and counter-bark on the bars (mirrors villain layout).
         // 'CLIPPY' stays as the canonical name even on stage 6 where the
         // antagonist is also named "CLIPPY 2" — the player is always CLIPPY.
-        const textRight = GAME.W - 12;
-        const textY = GAME.H / 2 - 30;
-        if (t > slideEnd) {
-            const reveal = Math.min(1, (t - slideEnd) / 12);
-            ctx.globalAlpha = reveal;
-            drawTextOutlined(ctx, 'CLIPPY', textRight, textY,
-                             '#80c0ff', '#001020', 2, 'right');
-            drawText(ctx, 'NO MORE WORD DOCUMENTS', textRight, textY + 20,
-                     '#ffe070', 1, 'right');
-            ctx.globalAlpha = 1;
-        }
-        // Counter-bark reveal — single line for now (matches one-liner taunt).
-        if (t > slideEnd + 12) {
-            const ry = textY + 36;
-            const k = Math.min(1, (t - slideEnd - 12) / 15);
-            ctx.globalAlpha = k;
-            drawText(ctx, counter[0] || '', textRight, ry, '#c0e0ff', 1, 'right');
+        if (t > slideEnd && t < fadeOutF) {
+            ctx.globalAlpha = Math.min(1, (t - slideEnd) / 12);
+            drawTextOutlined(ctx, 'CLIPPY', GAME.W / 2, 6, '#80c0ff', '#001020', 2, 'center');
+            drawText(ctx, 'NO MORE WORD DOCUMENTS', GAME.W / 2, 25, '#ffe070', 1, 'center');
+            // Counter-bark reveal — single line for now (matches one-liner taunt).
+            ctx.globalAlpha = Math.max(0, Math.min(1, (t - slideEnd - 12) / 15));
+            drawTextOutlined(ctx, counter[0] || '', GAME.W / 2, 197, '#c0e0ff', '#001020', 1, 'center');
             ctx.globalAlpha = 1;
         }
 
-        // R173: continue prompt mirrored to the LEFT this time so it doesn't
-        // visually overlap with the counter-bark text on the right.
+        // R173: continue prompt mirrored to the LEFT this time.
         if (t >= 12 && t < fadeOutF && !this._bossIntro.released) {
             drawTextOutlined(ctx, `${actionPrompt(input.activeDevice === 'touch' ? 'shoot' : 'confirm', { compact: true })}  FIGHT`, 12, GAME.H - 10,
                              '#80c0ff', '#001020', 1, 'left');
         }
     }
 
-    // Boss entrance overlay — see _triggerBossEntrance for phase timings.
+    // Where the right-hand column of the HUD ends (partner, mode clock, waves).
+    _hudCornerEnd() {
+        return hudCornerEnd({ endless: this.endlessMode, coop: this.coopMode, timed: this.bossRushMode || this.timeTrialMode });
+    }
+
+    _bossBannerUp() {
+        const e = this._bossEntrance;
+        return !!e && e.age < e.shown;
+    }
+
+    // The name of a boss or a wave is up. Trophies wait their turn.
+    _announcing() {
+        return this._bossBannerUp() || this._endless?.bannerT > 0;
+    }
+
+    // Boss entrance overlay — see _triggerBossEntrance for phase timings. The
+    // fight is already on, so the name hangs right under the HUD, above the
+    // boss's head, and covers nobody.
     _drawBossEntrance() {
         const ctx = this.ctx;
-        const t = this._bossEntrance.age;
-        const isMini = !!this._bossEntrance.isMini;
+        const { age: t, isMini, shown } = this._bossEntrance;
         const boss = this.boss || this.enemies.activeMiniBoss();
-        if (!boss) return;
-        const total = isMini ? 80 : 120;
-        const flashF = isMini ? 0 : 15;
-        const holdEnd = isMini ? 55 : 90;
-        const barMax = isMini ? 16 : 26;
-        // Phase 1: red flash (full boss only)
-        if (!isMini && t < flashF) {
-            const a = (1 - t / flashF) * 0.5;
-            ctx.fillStyle = `rgba(255, 40, 40, ${a})`;
+        if (!boss || t >= shown) return;
+        // Red flash (full boss only)
+        if (!isMini && t < 12 && !options.get('reducedMotion')) {
+            ctx.fillStyle = `rgba(255, 40, 40, ${0.3 * (1 - t / 12)})`;
             ctx.fillRect(0, 0, GAME.W, GAME.H);
         }
-        // Letterbox bars
-        const slideIn = isMini ? 10 : 15;
-        const fadeF = total - holdEnd;
-        let barH = 0;
-        if (t < slideIn) barH = (t / slideIn) * barMax;
-        else if (t < holdEnd) barH = barMax;
-        else barH = (1 - (t - holdEnd) / fadeF) * barMax;
-        ctx.fillStyle = 'rgba(8, 4, 14, 0.9)';
-        ctx.fillRect(0, 0, GAME.W, barH);
-        ctx.fillRect(0, GAME.H - barH, GAME.W, barH);
-        // Title
-        let alpha = 1;
-        if (t < slideIn) alpha = t / slideIn;
-        else if (t > holdEnd) alpha = Math.max(0, (total - t) / fadeF);
-        ctx.globalAlpha = alpha;
-        const cy = GAME.H / 2;
-        const plateH = isMini ? 28 : 36;
-        const titleY = cy - (isMini ? 10 : 12);
-        const tagY   = cy + (isMini ? 2 : 4);
+        const IN = 8, OUT = 18;
+        const plateH = isMini ? 24 : 32;
+        const top = this._hudCornerEnd() + 2 - Math.round(Math.max(0, 1 - t / IN) * 6);
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, t / IN, (shown - t) / OUT);
         ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
-        ctx.fillRect(0, cy - plateH / 2, GAME.W, plateH);
+        ctx.fillRect(0, top, GAME.W, plateH);
         ctx.fillStyle = isMini ? '#604030' : '#a82020';
-        ctx.fillRect(0, cy - plateH / 2, GAME.W, 1);
-        ctx.fillRect(0, cy + plateH / 2 - 1, GAME.W, 1);
-        drawTextOutlined(ctx, boss.name || 'BOSS', GAME.W / 2, titleY,
+        ctx.fillRect(0, top, GAME.W, 1);
+        ctx.fillRect(0, top + plateH - 1, GAME.W, 1);
+        drawTextOutlined(ctx, boss.name || 'BOSS', GAME.W / 2, top + 4,
                          isMini ? '#ffa050' : '#ff5050', '#1a0000',
                          isMini ? 1 : 2, 'center');
         if (boss.tagline) {
-            drawText(ctx, boss.tagline, GAME.W / 2, tagY, '#ffe070', 1, 'center');
+            drawText(ctx, boss.tagline, GAME.W / 2, top + (isMini ? 14 : 21), '#ffe070', 1, 'center');
         }
-        ctx.globalAlpha = 1;
+        ctx.restore();
     }
 
     // Training-ground floating banners. Each banner is anchored at a world-x
@@ -4620,27 +4551,27 @@ export class Game {
         const heldRelics = (!this._doomMode && this.runRelics && this.runRelics.length)
             ? this.runRelics.map(id => RELICS.find(r => r.id === id)).filter(Boolean)
             : [];
-        // Pack up to 3 names per line so the row never overflows the 256px
-        // canvas; the pool is 6 so this is at most two lines.
+        // Two names per line stay inside the panel; the pool is 6 so this is at
+        // most three lines.
         const relicLines = [];
-        for (let i = 0; i < heldRelics.length; i += 3) {
-            relicLines.push(heldRelics.slice(i, i + 3).map(r => r.name).join('  '));
+        for (let i = 0; i < heldRelics.length; i += 2) {
+            relicLines.push(heldRelics.slice(i, i + 2).map(r => r.name).join('  '));
         }
 
         // Glance row — current stage + score
         const stage = this.currentStage ? STAGES[this.currentStage] : null;
+        // The panel is 29 letters wide; a longer tagline takes two lines.
+        const tagLines = stage?.tagline && !heldRelics.length ? this._wrapLabel(stage.tagline, 28) : [];
         if (stage) {
             drawText(ctx, 'STAGE ' + stage.displayId + ' / ' + stage.name, GAME.W / 2, panelY + 28, '#80a0c0', 1, 'center');
             // R480: tagline + boss preview — sells the pause as a moment to
             // catch your breath and re-orient. R612: yield these two lines to
             // the relic loadout block when relics are held, so the panel's
             // vertical budget stays the same as the no-relic case.
-            if (stage.tagline && !heldRelics.length) {
-                drawText(ctx, stage.tagline, GAME.W / 2, panelY + 38, '#a890b0', 1, 'center');
-            }
+            tagLines.forEach((line, i) => drawText(ctx, line, GAME.W / 2, panelY + 38 + i * 9, '#a890b0', 1, 'center'));
             if (stage.boss && !heldRelics.length) {
                 drawText(ctx, 'TARGET: ' + stage.boss.replace(/_/g, ' '),
-                         GAME.W / 2, panelY + 46, '#ff8060', 1, 'center');
+                         GAME.W / 2, panelY + (tagLines.length > 1 ? 56 : 46), '#ff8060', 1, 'center');
             }
             // R612: relic loadout block fills the tagline/target slot.
             if (heldRelics.length) {
@@ -4681,18 +4612,18 @@ export class Game {
 
         // R505: bump startY by one row (~10px) when Doom inventory row is
         // shown so menu options don't sit on top of the keys/guns line.
-        // R612: the relic block reuses the tagline/target slot, so only a
-        // 2-line loadout needs a small extra push to clear its second line.
-        const relicBump = relicLines.length >= 2 ? 8 : 0;
-        const startY = panelY + (this._doomMode ? 78 : 58) + relicBump;
+        // R612: the relic block reuses the tagline/target slot, so only the
+        // lines after the first need an extra push. Doom has room for a second.
+        const bump = this._doomMode ? 0 : Math.max(0, Math.max(relicLines.length, tagLines.length) - 1) * 8;
+        const startY = panelY + (this._doomMode ? 78 : 58) + bump;
         // R505: compress row spacing in Doom mode so all 6 options + the
         // controls strip + footer still fit inside the existing panelH.
         // R612: also compress when a 2-line relic loadout is shown so the
         // pushed-down menu + controls + footer stay inside the panel.
         // Row heights chosen so 7 options + the 2-row controls strip + footer
         // always clear the footer at panelY+panelH-8 (=198), in every mode:
-        // normal (startY 58), Doom (startY 78), 2-line relics (startY 66).
-        const pauseRowH = (this._doomMode || relicLines.length >= 2) ? 11 : 14;
+        // normal (startY 58), Doom (startY 78), 2 or 3 lines above (startY 66, 74).
+        const pauseRowH = (this._doomMode || bump) ? 11 : 14;
         for (let i = 0; i < rows.length; i++) {
             const y = startY + i * pauseRowH;
             this._menuTarget(SCENE.PAUSE, panelX + 12, y - 2, panelW - 24, pauseRowH,
@@ -4725,7 +4656,7 @@ export class Game {
         ];
         reminders.forEach((line, i) => drawText(ctx, line, GAME.W / 2, ctrlY + i * 8, '#bcb0c9', 1, 'center'));
 
-        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 8, '#604068', 1, 'center');
+        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 10, '#604068', 1, 'center');
     }
 
     _tickPause() {
@@ -4938,13 +4869,13 @@ export class Game {
 
         drawTextOutlined(ctx, 'CONTROLS', GAME.W / 2, panelY + 6, '#ffe070', '#a82020', 2, 'center');
 
-        // 14 rows — pitch 11 keeps RESET/BACK above the footer hint.
+        // 14 rows — pitch 10.5 keeps RESET/BACK clear of the hint below them.
         const startY = panelY + 24;
         this._optionsPulse = (this._optionsPulse || 0) + 1;
         for (let i = 0; i < CONTROLS_ROWS.length; i++) {
             const [action, label] = CONTROLS_ROWS[i];
-            const y = startY + i * 11;
-            this._menuTarget(SCENE.CONTROLS, panelX + 8, y - 2, panelW - 16, 11,
+            const y = Math.round(startY + i * 10.5);
+            this._menuTarget(SCENE.CONTROLS, panelX + 8, y - 2, panelW - 16, 10,
                 () => { this.controlsIndex = i; });
             const sel = i === this.controlsIndex;
             if (sel) {
@@ -5016,8 +4947,8 @@ export class Game {
             // R369: was barX = panelW-64 + barW=32 + text at panelW-26
             // → slider right-edge collided with percent text. Moved
             // slider further left + widened text gap so they stop
-            // overlapping at 100%.
-            const barX = panelX + panelW - 84, barY = y + 3, barW = 32, barH = 4;
+            // overlapping at 100%. R729: and clear of SHAKE INTENSITY.
+            const barX = panelX + panelW - 79, barY = y + 2, barW = 27, barH = 4;
             if (key === 'masterVol' || key === 'musicVol' || key === 'sfxVol') {
                 const v = options.get(key);
                 ctx.fillStyle = '#241830';
@@ -5093,6 +5024,10 @@ export class Game {
         const gridX = Math.floor((GAME.W - gridW) / 2);
         const gridY = 38;
         const cursor = this.achievementsIndex || 0;
+        if (!this._achArtAsked) {   // all of them at once, or tiles pop in while scrolling
+            this._achArtAsked = true;
+            sprites.load(Object.values(ACHIEVEMENT_ART), { idle: true });
+        }
         // R704: the fixed grid stopped fitting long ago — 6 cols at a 32px
         // row pitch gives 5 rows (30 tiles) above the detail strip, but the
         // list has grown to 54: rows 6-9 drew off-canvas / under the strip
@@ -5109,7 +5044,7 @@ export class Game {
             if (r < 0 || r >= VIS_ROWS) continue;
             const c = idx % cols;
             const x = gridX + c * (tileW + 3);
-            const y = gridY + r * (tileH + 4);
+            const y = gridY + r * (tileH + 3);
             const unlocked = achievements.isUnlocked(a.id);
             const isSel = idx === cursor;
             // Background
@@ -5124,21 +5059,20 @@ export class Game {
             ctx.fillRect(x, y + tileH - 1, tileW, 1);
             ctx.fillRect(x, y, 1, tileH);
             ctx.fillRect(x + tileW - 1, y, 1, tileH);
-            // Trophy icon centered (R238: tightened to fit smaller tile)
-            const iconText = unlocked ? a.icon : '?';
-            const iconColor = unlocked ? '#ffe070' : '#604068';
-            drawTextOutlined(ctx, iconText, x + tileW / 2, y + 4, iconColor, '#1a0000', 1, 'center');
-            // Mini-name — unlocked shows truncated name; locked tiles
-            // still show their truncated name (was '?????') so players
-            // can scan the grid for what they want to chase rather than
-            // staring at a wall of identical question marks.
-            const shortName = a.name;
-            const truncated = shortName.length > 6 ? shortName.substring(0, 5) + '.' : shortName;
-            drawText(ctx, truncated, x + tileW / 2, y + 18, unlocked ? '#fff' : '#403048', 1, 'center');
+            // R729: its picture. Locked ones show an outline to guess from, or a
+            // question mark where the picture is a painting. The strip below has the
+            // full name; there was only room for five letters of it here.
+            const pic = ACHIEVEMENT_ART[a.id];
+            if (pic && sprites.has(pic) && (unlocked || !this._isPainting(pic))) {
+                this._drawThumb(pic, x + 2, y + 2, tileW - 4, tileH - 4,
+                    { grow: 2, shape: unlocked ? null : isSel ? '#8a70a8' : '#4a3a60' });
+            } else {
+                drawTextOutlined(ctx, unlocked ? a.icon : '?', x + tileW / 2, y + 11, unlocked ? '#ffe070' : isSel ? '#a088c0' : '#604e78', '#1a0000', 1, 'center');
+            }
         }
         // R704: edge hints so hidden rows are discoverable.
         if (scroll > 0) drawText(ctx, '^', GAME.W - 10, gridY + 2, '#806080', 1, 'center');
-        if (scroll < totalRows - VIS_ROWS) drawText(ctx, 'v', GAME.W - 10, gridY + (VIS_ROWS - 1) * 32 + 14, '#806080', 1, 'center');
+        if (scroll < totalRows - VIS_ROWS) drawText(ctx, 'v', GAME.W - 10, gridY + (VIS_ROWS - 1) * 31 + 14, '#806080', 1, 'center');
         // Detail strip at the bottom — selected achievement name + description.
         // Sits above the help row so they don't collide.
         // R514: locked tiles now show the achievement NAME (so players can
@@ -5511,7 +5445,7 @@ export class Game {
                 // bonziDefeated stat (set in slice 7) OR konami so the assets
                 // are surface-able pre-slice-7 for testing.
                 { key: 'bonzi_portrait',  label: 'BONZI BUDDY', unlock: achievements.stats.bonziDefeated || konami },
-                { key: 'bonzi_boss_plate', label: 'THE COMPETITION', unlock: achievements.stats.bonziDefeated || konami },
+                { key: 'bonzi_boss_plate', label: 'COMPETITION', unlock: achievements.stats.bonziDefeated || konami },
             ];
         }
         // Default: SCENES tab
@@ -5553,10 +5487,16 @@ export class Game {
             // R566f: CRTRON / HOLD THE LINE — stage 25 boss-intro plate.
             { key: 'boss_intro_SERVER_TOWER', label: 'CRTRON',       unlock: stageDone(25) || cleared },
             { key: 'ending',                  label: 'ENDING',       unlock: cleared },
-            { key: 'epi_laughingstock',       label: 'LAUGHINGSTOCK', unlock: cleared },
+            { key: 'epi_laughingstock',       label: 'LAUGHING STOCK', unlock: cleared },
             { key: 'epi_memes',               label: 'MEMES',         unlock: cleared },
             { key: 'epi_comeback',            label: '2026 COMEBACK', unlock: cleared },
             { key: 'epi_mac_siri',            label: 'NEW HARDWARE',  unlock: cleared },
+            // R729: painted long ago and seen once at most.
+            { key: 'card_doom_arc_intro',     label: 'BLOCK 11',      unlock: stageDone(4) },
+            { key: 'story_bonzi_realize',     label: 'REPLACED',      unlock: !!achievements.stats.bonziDefeated },
+            { key: 'story_bonzi_teamup',      label: 'PARTNERS',      unlock: !!achievements.stats.bonziDefeated },
+            { key: 'boss_intro_MECHA_GATES',  label: 'MECHA-GATES',   unlock: stageDone(22) },
+            { key: 'card_mecha_victory',      label: 'MECHA DOWN',    unlock: stageDone(22) },
         ];
     }
     _tickGallery() {
@@ -5603,20 +5543,67 @@ export class Game {
             }
         }
     }
+    // Everything in the gallery is a painting with a background, or a cut-out figure.
+    _isPainting(key) { return /^(?:story_|epi_|card_|boss_intro_|ending|bonzi_boss_plate|boss_JOBS)/.test(key); }
+
+    // A picture reduced to a small box, never squashed: a painting fills it and loses
+    // what does not fit, a figure is shown whole and stands on the floor of the box.
+    // `grow` lets a tiny one be shown at up to that many times its size; `shape`, a
+    // colour, shows no more than its outline.
+    _drawThumb(key, x, y, w, h, { grow = 1, shape = null } = {}) {
+        const ctx = this.ctx, img = sprites.images.get(key);
+        ctx.fillStyle = '#150c20';
+        ctx.fillRect(x, y, w, h);
+        if (!img) return;
+        if (this._isPainting(key)) {
+            const cw = Math.min(img.width, Math.round(img.height * w / h)), ch = Math.min(img.height, Math.round(img.width * h / w));
+            const from = /JOBS|SPINDLER|COPIER|TOWER|MECHA_GATES|HELICOPTER|ending/.test(key) ? 0.08 : 0.42;   // those have their head at the top
+            const small = sprites.fitted(key, w, h, { x: (img.width - cw) >> 1, y: Math.round((img.height - ch) * from), w: cw, h: ch });
+            ctx.drawImage(small, x, y);
+            // At this size the fine lights of a night scene average away: lay it on again.
+            const was = ctx.globalAlpha;
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = was * 0.55;
+            ctx.drawImage(small, x, y);
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.globalAlpha = was;
+        } else {
+            const b = sprites.boundsOf(key) || { x: 0, y: 0, w: img.width, h: img.height };   // without its margins
+            const room = Math.min(w / b.w, h / b.h), k = room >= 2 ? Math.min(grow, Math.floor(room)) : Math.min(1, room);
+            const dw = Math.round(b.w * k), dh = Math.round(b.h * k), dx = x + ((w - dw) >> 1), dy = y + h - dh;
+            if (shape) {
+                ctx.imageSmoothingEnabled = k < 1;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(sprites.silhouette(key, shape), b.x, b.y, b.w, b.h, dx, dy, dw, dh);
+            } else {
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(sprites.fitted(key, Math.min(dw, b.w), Math.min(dh, b.h), b), dx, dy, dw, dh);
+            }
+            ctx.imageSmoothingEnabled = false;
+        }
+    }
+
     _drawGallery() {
         const ctx = this.ctx;
         const entries = this._galleryEntries();
         // Fullscreen viewing mode: paint the selected scene at full bleed.
         if (this._galleryViewing) {
             const e = entries[this.galleryIndex];
+            ctx.fillStyle = '#0e0816';   // what is behind must not look through the picture
+            ctx.fillRect(0, 0, GAME.W, GAME.H);
             const img = sprites.images.get(e.key);
-            if (img) {
-                const scale = Math.max(GAME.W / img.width, GAME.H / img.height);
-                const dw = img.width * scale;
-                const dh = img.height * scale;
-                ctx.imageSmoothingEnabled = true;
-                ctx.drawImage(img, (GAME.W - dw) / 2, (GAME.H - dh) / 2, dw, dh);
+            // Whole and in its own proportions, between the two captions. A painting
+            // is reduced to fit, a sprite enlarged by a whole number of pixels.
+            if (img && img.width >= 250) {
+                const k = Math.min(GAME.W / img.width, 192 / img.height);
+                const dw = Math.round(img.width * k), dh = Math.round(img.height * k);
+                ctx.drawImage(sprites.fitted(e.key, dw, dh), (GAME.W - dw) >> 1, 18 + ((192 - dh) >> 1));
+            } else if (img) {
+                // 196: twice Dr. Spindler, the tallest of them, just touches the captions.
+                const k = Math.max(1, Math.min(5, Math.floor(Math.min(GAME.W / img.width, 196 / img.height))));
+                const dw = img.width * k, dh = img.height * k;
                 ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(img, (GAME.W - dw) >> 1, 18 + ((192 - dh) >> 1), dw, dh);
             }
             // Title overlay + close hint
             ctx.fillStyle = 'rgba(0,0,0,0.55)';
@@ -5677,16 +5664,18 @@ export class Game {
         // (ends y≈28) and the footer hint (starts y=GAME.H-12).
         // labelH must accommodate 2 lines of 7px text + 2px baseline gap =
         // ~16px; tested empirically against "BOARDROOM" → "BOARD"/"ROOM".
+        // R729: creatures get taller cells and fewer rows, there are only a few.
         const COLS = 5;
-        const cellW = 44, thumbH = 20, labelH = 16, cellH = thumbH + labelH;
-        const gapX = 5, gapY = 1;
+        const wide = tab === 'scenes';
+        const cellW = 46, thumbH = wide ? 20 : 37, labelH = wide ? 17 : 23, cellH = thumbH + labelH;
+        const gapX = 4, gapY = wide ? 0 : 1;
         const gridW = COLS * cellW + (COLS - 1) * gapX;
         const startX = Math.round((GAME.W - gridW) / 2);
         const startY = 30;
         // Five rows clear the footer; the sixth, with the ending in it, used to
         // be drawn below the screen. Scroll only when the cursor leaves the five
         // in view: a grid that moved under the mouse would open another picture.
-        const VIS_ROWS = 5;
+        const VIS_ROWS = wide ? 5 : 3;
         const row = Math.floor((this.galleryIndex || 0) / COLS);
         const lastScroll = Math.max(0, Math.ceil(entries.length / COLS) - VIS_ROWS);
         const scroll = Math.max(row - VIS_ROWS + 1, Math.min(this._galleryScroll || 0, row, lastScroll));
@@ -5702,10 +5691,7 @@ export class Game {
             this._menuTarget(SCENE.GALLERY, x, y, cellW, cellH, () => { this.galleryIndex = i; });
             // Thumbnail or locked silhouette
             if (e.unlock && sprites.has(e.key)) {
-                const img = sprites.images.get(e.key);
-                ctx.imageSmoothingEnabled = true;
-                ctx.drawImage(img, x, y, cellW, thumbH);
-                ctx.imageSmoothingEnabled = false;
+                this._drawThumb(e.key, x, y, cellW, thumbH);
             } else {
                 ctx.fillStyle = '#1a0a18';
                 ctx.fillRect(x, y, cellW, thumbH);
@@ -5720,7 +5706,7 @@ export class Game {
             // Label below thumbnail — wrap to 2 lines if too long, and clip
             // to a per-cell scissor so nothing leaks past the cell edges.
             const labelCol = selected ? '#ffe070' : (e.unlock ? '#c0a0d0' : '#604068');
-            // Wrap to 2 lines at maxChars=7 (cellW=44 / 6px-per-char).
+            // Wrap at maxChars=7 (cellW=46 / 6px-per-char).
             const lines = this._wrapLabel(e.label, 7);
             ctx.save();
             ctx.beginPath();
@@ -5730,7 +5716,7 @@ export class Game {
             ctx.clip();
             // Center the line stack vertically inside labelH.
             const totalH = lines.length * 7 + (lines.length - 1) * 1;
-            const lineY = y + thumbH + Math.floor((labelH - totalH) / 2) + 1;
+            const lineY = y + thumbH + Math.floor((labelH - totalH) / 2) + (wide ? 0 : 1);
             for (let li = 0; li < lines.length; li++) {
                 drawText(ctx, lines[li], x + cellW / 2, lineY + li * 8, labelCol, 1, 'center');
             }
@@ -5845,7 +5831,7 @@ export class Game {
     _tickNamePrompt() {
         const ask = this._namePrompt;
         if (ask && (this.scene !== ask.scene || this.transition > 0)) this._namePrompt = null;
-        if (!this._namePrompt) { input.onType = null; return false; }
+        if (!this._namePrompt || this._endingAlone()) { input.onType = null; return false; }
         input.onType = (key) => this._typeInitial(key);
         // Ignore presses left over from the fight.
         if (++ask.age < 40) return true;
@@ -5885,7 +5871,7 @@ export class Game {
     }
 
     _drawNamePrompt() {
-        if (!this._namePrompt || this.scene !== this._namePrompt.scene) return;
+        if (!this._namePrompt || this.scene !== this._namePrompt.scene || this._endingAlone()) return;
         const ctx = this.ctx;
         const w = 176, h = 98, x = (GAME.W - w) / 2, y = 62;
         // The results behind have not appeared yet, so say what is being signed.
@@ -6019,30 +6005,22 @@ export class Game {
         return `${min}:${String(sec).padStart(2, '0')}`;
     }
 
-    // R266: wrap a label into <=2 lines of ~maxChars each. Splits on word
-    // boundaries first; for single long words, splits at the midpoint so the
-    // full label still reads (e.g. "ALGORITHM" → "ALGO" / "RITHM").
+    // R266: wrap a label into lines of ~maxChars. Breaks at spaces and after
+    // hyphens; a word too long for a line is cut at the midpoint so the full label
+    // still reads (e.g. "ALGORITHM" → "ALGOR" / "ITHM").
     _wrapLabel(label, maxChars) {
-        if (label.length <= maxChars + 1) return [label];
-        const words = label.split(' ');
-        if (words.length >= 2) {
-            let bestIdx = 1, bestDiff = Infinity;
-            for (let i = 1; i < words.length; i++) {
-                const left = words.slice(0, i).join(' ');
-                const right = words.slice(i).join(' ');
-                const diff = Math.abs(left.length - right.length);
-                if (left.length <= maxChars + 2 && right.length <= maxChars + 2 && diff < bestDiff) {
-                    bestIdx = i;
-                    bestDiff = diff;
-                }
+        const lines = [];
+        for (const word of label.replace(/-/g, '- ').split(' ')) {
+            const last = lines[lines.length - 1];
+            const joined = last && last + (last.endsWith('-') ? '' : ' ') + word;
+            if (joined && joined.length <= maxChars + 1) lines[lines.length - 1] = joined;
+            else if (word.length <= maxChars + 1) lines.push(word);
+            else {
+                const mid = Math.ceil(word.length / 2);
+                lines.push(word.slice(0, mid), word.slice(mid));
             }
-            const line1 = words.slice(0, bestIdx).join(' ');
-            const line2 = words.slice(bestIdx).join(' ');
-            return [line1, line2];
         }
-        // Single long word — split at the midpoint so both halves fit.
-        const mid = Math.ceil(label.length / 2);
-        return [label.slice(0, mid), label.slice(mid)];
+        return lines;
     }
 
     // R278: wrap a stage label across up to `maxLines` lines, each <= maxChars.
@@ -6123,8 +6101,13 @@ export class Game {
         const ctx = this.ctx;
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, GAME.W, GAME.H);
-        // Pick the card for the upcoming stage
-        const next = this._pendingStage || (this.currentStage + 1);
+        // Pick the card for the upcoming stage. A finale has none to name, and while the card
+        // fades it stays as it was: what decides it has been cleared by then.
+        if (!(this.transition > 0) || !this._card) {
+            const n = this._pendingStage || (this.currentStage + 1);
+            this._card = { next: this._pendingFinale ? 0 : n, key: this._extraCards?.length ? this._extraCards[0] : STAGE_CARD_KEYS[n] };
+        }
+        const { next, key } = this._card;
         // R226: post-renumber stage IDs. New stage 4 = PIPELINE; old 4-8 are
         // now 5-9; old secret 9 is now 10. Card key strings haven't changed,
         // only the integer keys they're mapped under.
@@ -6132,12 +6115,6 @@ export class Game {
         // between Keynote (8) and Founder's (now 11). Bossrush 12, Cloud 13,
         // RecycleBin 14.
         // R476: pull from module-level STAGE_CARD_KEYS (single source of truth).
-        const STAGE_CARDS = STAGE_CARD_KEYS;
-        // R281: extra-cards queue overrides the per-stage default card.
-        // If set, paint that card first; queue drains on each X press.
-        const key = (this._extraCards && this._extraCards.length > 0)
-            ? this._extraCards[0]
-            : STAGE_CARDS[next];
         const t = this.storyTimer;
         if (key && sprites.has(key)) {
             const img = sprites.images.get(key);
@@ -6152,8 +6129,11 @@ export class Game {
             const panT = Math.min(1, t / 240);
             const frac = 0.55 - panT * 0.20;
             const dy = -(dh - GAME.H) * frac;
-            ctx.imageSmoothingEnabled = false;
+            // Averaged, or rows and columns of pixels jump about during the zoom.
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(img, (GAME.W - dw) / 2, dy, dw, dh);
+            ctx.imageSmoothingEnabled = false;
         } else {
             // Asset-missing fallback: deep navy gradient + faint stage label badge.
             // Far better than a flat black screen — tells the player something
@@ -6268,10 +6248,10 @@ export class Game {
         if (!offer) { return; }
         const choices = offer.choices;
         const n = choices.length;
-        const cardW = 72, cardH = 86, gap = 6;
+        const cardW = 72, cardH = 120, gap = 6;
         const totalW = n * cardW + (n - 1) * gap;
         const startX = (GAME.W - totalW) / 2;
-        const cardY = 58;
+        const cardY = 54;
         const pulse = (Math.sin(performance.now() * 0.006) + 1) * 0.5;
         for (let i = 0; i < n; i++) {
             const r = choices[i];
@@ -6288,22 +6268,25 @@ export class Game {
             ctx.fillRect(cx, cardY + cardH - bw, cardW, bw);
             ctx.fillRect(cx, cardY, bw, cardH);
             ctx.fillRect(cx + cardW - bw, cardY, bw, cardH);
+            // Its picture, then the name below it.
+            const icon = sprites.images.get('relic_' + r.id);
+            if (icon) ctx.drawImage(icon, cx + ((cardW - icon.width) >> 1), cardY + 8 + ((34 - icon.height) >> 1));
             // Relic name — wrap onto two lines if it has a space.
             const nameCol = sel ? '#ffd040' : '#c8b0e0';
             const parts = r.name.split(' ');
             if (parts.length > 1) {
-                drawText(ctx, parts[0], cx + cardW / 2, cardY + 12, nameCol, 1, 'center');
-                drawText(ctx, parts.slice(1).join(' '), cx + cardW / 2, cardY + 22, nameCol, 1, 'center');
+                drawText(ctx, parts[0], cx + cardW / 2, cardY + 48, nameCol, 1, 'center');
+                drawText(ctx, parts.slice(1).join(' '), cx + cardW / 2, cardY + 58, nameCol, 1, 'center');
             } else {
-                drawText(ctx, r.name, cx + cardW / 2, cardY + 16, nameCol, 1, 'center');
+                drawText(ctx, r.name, cx + cardW / 2, cardY + 53, nameCol, 1, 'center');
             }
             // Divider.
             ctx.fillStyle = '#3a2850';
-            ctx.fillRect(cx + 8, cardY + 36, cardW - 16, 1);
+            ctx.fillRect(cx + 8, cardY + 71, cardW - 16, 1);
             // Trade description — split on ' / ' so upside / downside stack.
             const descCol = sel ? '#e0d0f0' : '#8a78a0';
             const segs = r.desc.split(' / ');
-            let ly = cardY + 48;
+            let ly = cardY + 80;
             for (const seg of segs) {
                 // Wrap each segment to ~2 short lines if needed.
                 const words = seg.split(' ');
@@ -6459,7 +6442,7 @@ export class Game {
         const scroll = this.stageSelectScroll || 0;
         const tileW = 58, tileH = 50;
         const startX = (GAME.W - cols * tileW - (cols - 1) * 4) / 2;
-        const startY = 30;
+        const startY = 26, pitchY = tileH + 4;
         for (let i = 0; i < total; i++) {
             const col = i % cols;
             const row = Math.floor(i / cols);
@@ -6467,7 +6450,7 @@ export class Game {
             const drawRow = row - scroll;
             if (drawRow < 0 || drawRow >= visibleRows) continue;
             const tx = Math.round(startX + col * (tileW + 4));
-            const ty = Math.round(startY + drawRow * (tileH + 6));
+            const ty = Math.round(startY + drawRow * pitchY);
             const stage = ids[i];
             const data = STAGES[stage];
             const unlocked = this._stageSelectAllowed(stage);
@@ -6477,35 +6460,18 @@ export class Game {
             // Tile backplate
             ctx.fillStyle = selected ? '#a01020' : '#1a0a14';
             ctx.fillRect(tx, ty, tileW, tileH);
-            // R476: dim painted thumbnail underneath the labels — shows the
-            // stage's cinematic-card backdrop as a tiny preview. Locked
-            // stages show only the dark backplate (no spoilers).
-            if (unlocked) {
-                const cardKey = STAGE_CARD_KEYS[stage];
-                const cardImg = cardKey ? sprites.images?.get(cardKey) : null;
-                if (cardImg?.complete && cardImg.naturalWidth > 0) {
-                    ctx.save();
-                    ctx.globalAlpha = selected ? 0.55 : 0.4;
-                    ctx.imageSmoothingEnabled = false;
-                    // Cover-fit: scale to fill tile, crop center
-                    const tileAR = tileW / tileH;
-                    const imgAR = cardImg.naturalWidth / cardImg.naturalHeight;
-                    let sx0, sy0, sw, sh;
-                    if (imgAR > tileAR) {
-                        // image wider than tile → crop horizontally
-                        sh = cardImg.naturalHeight;
-                        sw = sh * tileAR;
-                        sx0 = (cardImg.naturalWidth - sw) / 2;
-                        sy0 = 0;
-                    } else {
-                        sw = cardImg.naturalWidth;
-                        sh = sw / tileAR;
-                        sx0 = 0;
-                        sy0 = (cardImg.naturalHeight - sh) / 2;
-                    }
-                    ctx.drawImage(cardImg, sx0, sy0, sw, sh, tx, ty, tileW, tileH);
-                    ctx.restore();
-                }
+            // R278: wrap name onto up to 3 lines (e.g. "OFFICE PARK JUNGLE" →
+            // OFFICE / PARK / JUNGLE). tileW=58, 6px-per-char → 9 fit per line.
+            const lines = this._wrapStageLabel(data?.name || '', 9, 3);
+            const lineH = 8, nameY = ty + tileH - 1 - lines.length * lineH;
+            // R476: the stage's painting. R729: at full strength above the name, not
+            // dimmed underneath it. Locked stages show only the dark backplate (no
+            // spoilers).
+            const cardKey = STAGE_CARD_KEYS[stage];
+            if (unlocked && cardKey) {
+                if (!selected) ctx.globalAlpha = 0.85;
+                this._drawThumb(cardKey, tx + 1, ty + 1, tileW - 2, nameY - 2 - ty - 1);
+                ctx.globalAlpha = 1;
             }
             ctx.fillStyle = selected ? '#ffe070' : '#3a2a4a';
             // Border
@@ -6546,24 +6512,11 @@ export class Game {
                 ctx.fillRect(tx, ty + tileH - 1, tileW, 1);
                 ctx.globalAlpha = 1;
             }
-            // R278: wrap name onto up to 3 lines — find a split where BOTH
-            // resulting lines fit; if no clean 2-line fit exists, fall back
-            // to 3 lines (e.g. "OFFICE PARK JUNGLE" → OFFICE / PARK / JUNGLE).
-            // tileW=58, font=5px+1px=6px-per-char → CHARS=9 fits per line.
-            const fullName = data?.name || '';
-            const CHARS = 9;
-            const color = unlocked ? '#fff' : '#604068';
-            const lines = this._wrapStageLabel(fullName, CHARS, 3);
-            // Vertical center across the available label band (ty+12 to ty+38)
-            const lineH = 8;
-            const totalH = lines.length * lineH;
-            const startTextY = ty + 12 + Math.max(0, (28 - totalH) / 2);
             for (let li = 0; li < lines.length; li++) {
-                // R476: outline labels so they stay readable over the thumbnail
-                drawTextOutlined(ctx, lines[li], tx + 4, startTextY + li * lineH, color, '#000000', 1, 'left');
+                drawText(ctx, lines[li], tx + 3, nameY + li * lineH, unlocked ? '#fff' : '#604068', 1, 'left');
             }
 
-            // Medal row — 3 slots at bottom of tile
+            // Medals — up to 3 pips in the top right corner of the tile
             const med = achievements.stats.stageMedals[stage] || { noDamage: false, allKills: false, secret: false };
             const awards = awardableMedals(stage);
             const slots = [
@@ -6571,23 +6524,25 @@ export class Game {
                 { ok: med.allKills, c: '#ff8050', on: awards.allKills },
                 { ok: med.secret,   c: '#7af0ff', on: awards.secret },
             ].filter(m => m.on);
-            for (let s = 0; s < slots.length; s++) {
-                const sx = tx + 6 + s * 14;
-                const sy = ty + tileH - 12;
-                ctx.fillStyle = slots[s].ok ? slots[s].c : '#3a2a3a';
-                ctx.fillRect(sx, sy, 8, 8);
-                if (slots[s].ok) {
-                    ctx.fillStyle = '#fff';
-                    ctx.fillRect(sx + 3, sy + 1, 2, 6);
-                    ctx.fillRect(sx + 1, sy + 3, 6, 2);
-                }
+            for (let s = 0; unlocked && s < slots.length; s++) {
+                const sx = tx + tileW - 8 - (slots.length - 1 - s) * 7;
+                const sy = ty + 4;
+                ctx.fillStyle = '#000';
+                ctx.fillRect(sx - 1, sy - 1, 7, 7);
+                ctx.fillStyle = slots[s].ok ? slots[s].c : '#4a3a54';
+                ctx.fillRect(sx, sy, 5, 5);
+                ctx.fillStyle = slots[s].ok ? '#fff' : '#1a0a14';   // filled, or an empty frame
+                if (slots[s].ok) ctx.fillRect(sx + 1, sy + 1, 2, 1);
+                else ctx.fillRect(sx + 1, sy + 1, 3, 3);
             }
-            // Best-score pip — small gold star top-right of tile when stage
+            // Best-score pip — small gold star beside the number when the stage
             // has a recorded best. Marks NEW BEST runs permanently.
             const stageBest = achievements.stats?.stageBestScores?.[stage] || 0;
             if (unlocked && stageBest > 0) {
+                const sx = tx + 6 + textWidth(displayLabel, 1), sy = ty + 5;
+                ctx.fillStyle = '#000';
+                ctx.fillRect(sx - 1, sy - 1, 6, 6);
                 ctx.fillStyle = '#ffe070';
-                const sx = tx + tileW - 7, sy = ty + 3;
                 ctx.fillRect(sx + 1, sy, 2, 4);
                 ctx.fillRect(sx, sy + 1, 4, 2);
             }
@@ -6595,7 +6550,7 @@ export class Game {
             if (stage === 14) {
                 // R291: RECYCLE BIN shifted 12→14
                 ctx.fillStyle = '#7af0ff';
-                ctx.globalAlpha = 0.25 + Math.sin(this.bootTimer * 0.1) * 0.15;
+                ctx.globalAlpha = 0.08 + Math.sin(this.bootTimer * 0.1) * 0.06;
                 ctx.fillRect(tx + 1, ty + 1, tileW - 2, tileH - 2);
                 ctx.globalAlpha = 1;
             }
@@ -6606,13 +6561,13 @@ export class Game {
             const t = this.bootTimer || 0;
             const yOff = Math.sin(t * 0.15) * 1;
             ctx.fillStyle = '#ffe070';
-            drawText(ctx, '▲', GAME.W / 2, startY - 10 + yOff, '#ffe070', 1, 'center');
+            drawText(ctx, '▲', GAME.W - 6, startY - 9 + yOff, '#ffe070', 1, 'center');
         }
         if (scroll < totalRows - visibleRows) {
             const t = this.bootTimer || 0;
             const yOff = Math.sin(t * 0.15) * 1;
-            const arrowY = startY + visibleRows * (tileH + 6) - 2 + yOff;
-            drawText(ctx, '▼', GAME.W / 2, arrowY, '#ffe070', 1, 'center');
+            const arrowY = startY + visibleRows * pitchY + yOff;
+            drawText(ctx, '▼', GAME.W - 6, arrowY, '#ffe070', 1, 'center');
         }
         // Selected-stage detail strip at the bottom — fixed position so
         // scrolling doesn't shift it. Uses the same id list so stages beyond
@@ -6624,7 +6579,7 @@ export class Game {
             // R278: pin detail strip to fixed bottom area regardless of scroll
             // Pull the strip up a touch when a ghost-best line is present so it
             // doesn't crowd the bottom controls hint.
-            const detY = GAME.H - (unlocked && ghost.hasGhost(sel) ? 38 : 32);
+            const detY = GAME.H - (unlocked && ghost.hasGhost(sel) ? 36 : 33);
             drawTextOutlined(ctx, unlocked ? selData.name : '? ? ?', GAME.W / 2, detY, '#fff', '#1a0010', 1, 'center');
             if (unlocked) {
                 drawText(ctx, sel === 26 && !achievements.stats.bonziDefeated
@@ -6648,14 +6603,20 @@ export class Game {
         this.miniBossSpawned = true;
         const stg = STAGES[this.currentStage];
         // Pick a thematic mini-boss kind based on stage. Default to the stage's own boss
-        // sprite at 35% HP and no phase-2 transition.
+        // sprite at a quarter of its HP and no phase-2 transition.
         const miniKind = (this.level.data.miniBossKind) || stg.boss;
         // Spawn via enemy manager — re-use Boss class
         const m = this.enemies.spawnBoss(0, 0, miniKind);
         if (m) {
             m.isMini = true;
-            m.hp = Math.ceil(m.maxHp * 0.35);
+            // 0.35 of the boss's health until R729. Now that he is painted smaller as
+            // well, fewer shots find him. This is weighed for each of them, so that the
+            // fight lasts as long and costs as many hearts as it did.
+            m.hp = Math.ceil(m.maxHp * ({ COPIER_3000: 0.30, ALGORITHM: 0.30, CLIPPY_2: 0.22 }[miniKind] || 0.25));
             m.maxHp = m.hp;
+            // These two used to have a pillar between them and Clippy. He meets them in
+            // the open now (see level.js), so running into them costs one heart, not two.
+            if (miniKind === 'SHREDDER' || miniKind === 'CTRL_ALT_DEL') m.contactDmg = 1;
             m.score = Math.round(m.score * 0.4);
             m.name = 'MINI ' + m.name;
             m.tagline = 'WARMUP ROUND';
@@ -6663,10 +6624,11 @@ export class Game {
             // as a smaller, lesser threat than the real boss.
             m.w = Math.round(m.w * 0.75);
             m.h = Math.round(m.h * 0.75);
+            m.artScale = 0.75;
             const spot = this._miniBossSpot(fromX, m.w, m.h);
             m.x = spot.x - m.w / 2;
             m.y = spot.y - m.h;
-            m._anchorX = spot.x;
+            m._anchorX = spot.post ?? spot.x;
             // A sweep starts out to the right, which would take it straight off
             // the screen while its name is still up. Come at the player first.
             if (m._movement === 'sweep' || m._movement === 'flyby') m._patrolPhase = Math.PI;
@@ -6694,20 +6656,30 @@ export class Game {
     _miniBossSpot(fromX, w, h) {
         const lvl = this.level;
         const enough = 72 + w / 2;
+        const clear = (px, floor) => {
+            if (px < 0 || px >= lvl.width || this._bossFloorY(px) !== floor
+                || lvl.isHazard(px, floor - 2)) return false;
+            for (let y = floor - h; y < floor; y += 8) if (lvl.isSolid(px, y)) return false;
+            return true;
+        };
         let best = null, bestRoom = w / 2;
         for (let i = 0; i <= 25 && bestRoom < enough; i++) {
-            // 140-200px ahead, then closer in if the ground there is no good.
-            const x = fromX + (i < 16 ? 140 + i * 4 : 200 - i * 4);
-            const floor = this._bossFloorY(x);
-            const clear = (px) => {
-                if (px < 0 || px >= lvl.width || this._bossFloorY(px) !== floor
-                    || lvl.isHazard(px, floor - 2)) return false;
-                for (let y = floor - h; y < floor; y += 8) if (lvl.isSolid(px, y)) return false;
-                return true;
-            };
+            // 140-200px ahead, then closer in if the ground there is no good, but
+            // never with less than 80px between them.
+            const ahead = i < 16 ? 140 + i * 4 : 200 - i * 4;
+            if (ahead < 92 + w / 2) break;
+            const x = fromX + ahead, floor = this._bossFloorY(x);
             let room = 0;
-            while (room < enough && clear(x - room) && clear(x + room)) room += 4;
+            while (room < enough && clear(x - room, floor) && clear(x + room, floor)) room += 4;
             if (room > bestRoom) { best = { x, y: floor }; bestRoom = room; }
+        }
+        // Where his patrol from there would end in spikes or a wall, he turns up there
+        // but patrols (round `post`) at the near end of the clear ground, if it is wide enough.
+        if (best && bestRoom < enough) {
+            let near = best.x, far = best.x;
+            while (best.x - near < 2 * enough && clear(near - 4, best.y)) near -= 4;
+            while (far - near < 2 * enough && clear(far + 4, best.y)) far += 4;
+            if (far - near >= 2 * enough) best.post = near + enough;
         }
         if (best) return best;
         const x = this._safeBossAnchorX(100);
@@ -6895,7 +6867,7 @@ export class Game {
         if (lair && !isAir) this._spaceBossArrival();
         audio.playTrack('bossBattle');
         this.camera.shake(10);
-        this._triggerBossEntrance();
+        this._triggerBossEntrance(false, !!this._bossIntro && !stg.boss.startsWith('GAUNTLET'));
         this.scene = SCENE.PLAY;
         this._bossIntro = null;
         // A fighter who was already dying when he crossed the trigger still is.
@@ -6972,7 +6944,7 @@ export class Game {
             const hcx = this.player.x + this.player.w / 2;
             audio.sfx('pickup');
             particles.shockRing(hcx, this.player.y + this.player.h / 2, 18, 12, '#50ff70');
-            particles.floatingText(hcx, this.player.y - 12, '+1 HP', '#50ff70', 55, -0.5, 1.2);
+            particles.floatingText(hcx, this.player.textY(), '+1 HP', '#50ff70', 55, -0.5, 1.2);
         }
         // R232 + R316: reuse the fixed arena center so each gauntlet boss
         // spawns at the same anchor. If the player has wandered past the
@@ -7316,13 +7288,13 @@ export class Game {
         this.scene = SCENE.STAGE_CARD;
     }
 
-    // Boss entrance beat — title card with name/tagline + (full boss) red flash.
-    // Main:  120f total — 0-15 flash, 15-90 hold, 90-120 fade.
-    // Mini:   80f total — no flash, slimmer letterbox, shorter hold.
+    // Boss entrance beat — banner with name/tagline + (full boss) red flash.
+    // It counts for 120 frames (mini-boss 80) and is on the screen for the
+    // first 90 (70), or 55 right after a card that has just said the same name.
     // Boss reference is resolved at draw time since enemies.spawnBoss hasn't
     // fully wired this.boss yet at the moment we trigger.
-    _triggerBossEntrance(isMini = false) {
-        this._bossEntrance = { age: 0, isMini };
+    _triggerBossEntrance(isMini = false, afterCard = false) {
+        this._bossEntrance = { age: 0, isMini, shown: afterCard ? 55 : isMini ? 70 : 90 };
         // Full boss gets the heavy entrance roar; mini-boss stays on the
         // smaller bossHit cue so the two arrivals stay tonally distinct.
         if (!isMini) audio.sfx('bossEntrance');
@@ -7635,6 +7607,7 @@ export class Game {
             document.exitPointerLock?.();
         }
         this.level = new Level(data);
+        this._ambientProps.stand(this.level);
         this.parallax.setTheme(data.theme);
         // R334: stage data can override the parallax bg image independently
         // of the theme. Used by stage 21 to render apocalypse bg with
@@ -7649,6 +7622,7 @@ export class Game {
         this.camera.setBounds(this.level.width, this.level.height);
         this.enemies.clear();
         this.enemies.setStageDifficulty(n);
+        this.enemies.bossEscapes = !!STAGES[n]?.bossEscapes;
         // R649: campaign DIFFICULTY enemy-HP scale. Daily runs keep 1.0 so their
         // fixed mods stay comparable across players. Set BEFORE loadFromLevel so
         // every spawn in this stage picks it up.
@@ -7668,7 +7642,7 @@ export class Game {
         // Mark initial spawn phase so pre-placed enemies get a 60-frame grace
         // before they can act. Gives the player a full second to read the stage.
         this.enemies._initialSpawnPhase = true;
-        for (const s of data.enemySpawns) this.enemies.spawn(s.x, s.y, s.type);
+        for (const s of data.enemySpawns) this.enemies.spawn(s.x, s.y, s.type).settle(this.level);
         this.enemies._initialSpawnPhase = false;
         // Stash totals so the stage-clear medals know what 100% looks like
         this.stageStats.totalEnemies = data.enemySpawns.length;
@@ -7750,6 +7724,7 @@ export class Game {
         // R374: also reset the pre-lair bg-key snapshot so the parallax
         // override doesn't carry across stages.
         this._bossLair = null;
+        this._rushHall = null;
         this._preLairBgOverride = undefined;
         this.storyTimer = 0;
         // Training-ground god mode: invincible player, unlimited ammo,
@@ -8340,6 +8315,13 @@ export class Game {
     }
     _tickStageClear() {
         this.storyTimer++;
+        // The world stands still behind this screen, except the beaten boss. His
+        // last shots go out in a spark instead of hanging in the air, and those that
+        // have just burst finish bursting.
+        this.enemies.tickFallen(this.level);
+        for (const b of this.enemies.bullets) particles.hitSpark(b.x, b.y, b.color);
+        this.enemies.bullets.length = 0;
+        particles.updateProjectileImpacts();
         // Drive boss explosion bursts on the game's own frame counter
         if (this._clearBursts && this._clearBursts.length) {
             for (let i = this._clearBursts.length - 1; i >= 0; i--) {
@@ -8501,7 +8483,7 @@ export class Game {
     // Stage-clear screen plays as a 5-beat cinematic timeline driven by
     // this.storyTimer. Each beat reads its own time window and bails early
     // before the next one. Coordinating timestamps via the helper layout:
-    //   0–50f:   white flash over live scene
+    //   0–50f:   the live scene, with a flash over its first frames
     //   50–95f:  background dim + "STAGE CLEAR" title bounce-in
     //   95+ +12: results panel slide-up + alpha-in
     //   panel+: stats rows stagger in
@@ -8526,24 +8508,24 @@ export class Game {
 
     // "GHOST BEATEN" badge — shown when this clear set a new best-time path for
     // the stage, so the ghost the player raced has been overwritten by a faster
-    // one. Cyan to match the ghost silhouette. Sits just under the stats panel.
+    // one. Cyan to match the ghost silhouette. Sits in the TIME row it is about.
     _drawStageClearGhostBadge(panelT) {
         if (!this._ghostNewBest || panelT <= 40) return;
         const ctx = this.ctx;
         const k = Math.min(1, (panelT - 40) / 12);
         ctx.save();
         ctx.globalAlpha = k;
-        const y = 148;
+        const y = 50;
         drawTextOutlined(ctx, '* GHOST BEATEN *', GAME.W / 2, y, '#70e0ff', '#0a2030', 1, 'center');
         ctx.restore();
     }
 
-    // Beat 1: white flash. Returns true if still in this beat so caller bails
+    // Beat 1: a short flash. Returns true if still in this beat so caller bails
     // (we keep _drawPlay visible underneath for the boss explosion).
     _drawStageClearFlash(t) {
         if (t >= 50) return false;
         const ctx = this.ctx;
-        const flash = t < 6 ? 0.9 : Math.max(0, 0.5 - t * 0.012);
+        const flash = options.get('reducedMotion') ? 0 : t < 4 ? 0.35 : Math.max(0, 0.15 * (1 - (t - 4) / 12));
         if (flash > 0) {
             ctx.fillStyle = `rgba(255,240,160,${flash})`;
             ctx.fillRect(0, 0, GAME.W, GAME.H);
@@ -8650,7 +8632,7 @@ export class Game {
         for (let i = 0; i < stats.length; i++) {
             if (panelT <= 12 + i * 8) continue;
             const [k, v, c] = stats[i];
-            const y = panelTop + 8 + i * 14;
+            const y = panelTop + 8 + i * 13;
             drawText(ctx, k, 30,          y, '#c0a0d0', 1, 'left');
             drawText(ctx, v, GAME.W - 30, y, c,         1, 'right');
             // NEW BEST tag on the SCORE row — pulses gold when the player
@@ -8678,7 +8660,7 @@ export class Game {
                           : rawBoss === 'GAUNTLET_FULL' ? 'ALL BOSSES'
                           : rawBoss === 'GAUNTLET'      ? 'GAUNTLET'
                           : rawBoss.replace(/_/g, ' ');
-            const y = panelTop + 8 + stats.length * 14 + 2;
+            const y = panelTop + 8 + stats.length * 13 + 1;
             // The status tag pops in after the name is drawn — "[DOWN]"
             // for normal kills, "[ESCAPED]" when the stage has bossEscapes
             // (R281: stage 5 Ballmer flees rather than dies).
@@ -8688,12 +8670,11 @@ export class Game {
             ctx.fillStyle = '#ff3030';
             ctx.fillRect(28, y + 3, Math.floor((w + 4) * sweep), 1);
             if (killRowT > 22) {
-                const escaped = stg?.bossEscapes;
-                const tag = escaped ? '[ESCAPED]' : '[DOWN]';
+                const tag = stg?.bossEscapes ? '[ESCAPED]' : '[DOWN]';
                 drawText(ctx, tag, GAME.W - 30, y, '#ff5050', 1, 'right');
             }
-            // NEW BEST! tag for mode runs — flashes gold under the boss-name
-            // sweep after both have drawn. Boss Rush + Time Trial save best
+            // NEW BEST! tag for mode runs — flashes gold in the TIME row
+            // after the boss-name sweep. Boss Rush + Time Trial save best
             // time on clear; this is the only place the player learns they
             // beat their PB.
             if (this._modeNewBest && killRowT > 30) {
@@ -8701,7 +8682,7 @@ export class Game {
                 const pulse = (Math.sin((killRowT - 30) * 0.2) + 1) * 0.5;
                 ctx.save();
                 ctx.globalAlpha = 0.6 + pulse * 0.4;
-                drawTextOutlined(ctx, 'NEW BEST TIME!', GAME.W / 2, y + 10, '#ffe070', '#a82020', 1, 'center');
+                drawTextOutlined(ctx, 'NEW BEST TIME!', GAME.W / 2, panelTop + 8, '#ffe070', '#a82020', 1, 'center');
                 ctx.restore();
             }
         }
@@ -8724,9 +8705,9 @@ export class Game {
             const bounce = 1 + Math.sin(introT * Math.PI) * 0.5;
             const scale = Math.round(3 * bounce);
             // Park above panel, tucked into the top-right corner of the
-            // screen so the letter and KILLS row never share vertical space.
+            // screen so the letter and the rows never share vertical space.
             const rx = GAME.W - 18;
-            const ry = 28;
+            const ry = 18;
             // R479: rank-specific glow halo. S = white-yellow pulse halo,
             // A = warm gold, B+ = subtle. Drawn behind the letter so it
             // doesn't muddle the text.
@@ -8784,8 +8765,7 @@ export class Game {
             { label: 'ALL FOES', earned: m.allKills, c: '#ff8050', on: awards.allKills },
             { label: 'SECRET',   earned: m.secret,   c: '#7af0ff', on: awards.secret },
         ];
-        // Each medal keeps its own place. In the middle, a lone one would sit
-        // under the icons of newly unlocked achievements.
+        // Each medal keeps its own place, whether or not the others are there.
         const slotW = 64;
         const startX = GAME.W / 2 - (slotW * 3) / 2 + slotW / 2;
         for (let i = 0; i < labels.length; i++) {
@@ -8814,40 +8794,22 @@ export class Game {
         }
     }
 
-    // Beat 6: newly-unlocked achievement banner below medals.
+    // Beat 6: newly-unlocked achievement banner below medals. Several take turns,
+    // a second and a half each, so none of them lies over the medals.
     _drawStageClearAchievementBanner(panelT) {
         if (!this._newlyUnlocked?.length || panelT <= 100) return;
         const ctx = this.ctx;
-        const a = this._newlyUnlocked[0];
-        const banY = 180;
+        const total = this._newlyUnlocked.length;
+        const at = Math.floor((panelT - 101) / 90) % total;
+        const a = this._newlyUnlocked[at];
+        const banY = 178;
         ctx.fillStyle = '#1a0a00';
-        ctx.fillRect(20, banY, GAME.W - 40, 20);
+        ctx.fillRect(20, banY, GAME.W - 40, 24);
         ctx.fillStyle = '#ffe070';
         ctx.fillRect(20, banY, GAME.W - 40, 1);
-        ctx.fillRect(20, banY + 19, GAME.W - 40, 1);
-        drawText(ctx, 'NEW: ' + a.name, GAME.W / 2, banY + 4,  '#ffe070', 1, 'center');
+        ctx.fillRect(20, banY + 23, GAME.W - 40, 1);
+        drawText(ctx, 'NEW: ' + a.name + (total > 1 ? `  ${at + 1}/${total}` : ''), GAME.W / 2, banY + 4, '#ffe070', 1, 'center');
         drawText(ctx, a.desc,           GAME.W / 2, banY + 13, '#fff',    1, 'center');
-        // Inline icon strip for additional achievements — shows when 2+ unlock
-        // in one stage. Icons sit ABOVE the banner so they don't collide with
-        // the continue prompt at the bottom edge.
-        if (this._newlyUnlocked.length > 1) {
-            const stripY = banY - 22;
-            const iconW = 12, gap = 2;
-            const total = this._newlyUnlocked.length;
-            const totalW = total * iconW + (total - 1) * gap;
-            let ix = (GAME.W - totalW) / 2;
-            for (const ent of this._newlyUnlocked) {
-                ctx.fillStyle = '#3a2010';
-                ctx.fillRect(ix, stripY, iconW, iconW);
-                ctx.fillStyle = '#ffe070';
-                ctx.fillRect(ix, stripY, iconW, 1);
-                ctx.fillRect(ix, stripY + iconW - 1, iconW, 1);
-                drawText(ctx, ent.icon, ix + iconW / 2, stripY + 3, '#ffe070', 1, 'center');
-                ix += iconW + gap;
-            }
-            drawText(ctx, '+' + total + ' UNLOCKED', GAME.W / 2, stripY - 8,
-                     '#a0c0a0', 1, 'center');
-        }
     }
 
     // Beat 7: blinking "X TO CONTINUE" prompt at the bottom edge.
@@ -8968,29 +8930,19 @@ export class Game {
         ctx.globalAlpha = 1;
 
         // Title — dramatic 3× outlined, slight settle-down animation
-        const titleY = options.get('reducedMotion') ? 28 : Math.min(28, 16 + this.storyTimer * 0.6);
+        const titleY = options.get('reducedMotion') ? 10 : Math.round(Math.min(10, this.storyTimer * 0.6 - 2));
         drawTextOutlined(ctx, 'GAME OVER', GAME.W / 2, titleY, '#ff5050', '#1a0000', 3, 'center');
 
-        // R567k: dead Clippy sprite anchored to the LEFT of the stat panel.
-        // Fades in + slumps down as the storytimer progresses. Gives the
-        // screen a character anchor.
-        if (this.storyTimer > 30) {
-            const clippyImg = sprites.images.get('clippy_dying_dead');
-            if (clippyImg) {
-                const slideT = Math.min(1, (this.storyTimer - 30) / 40);
-                const clippyW = 30;       // 2x native 15
-                const clippyH = 16;       // 2x native 8
-                // Position bottom-left of the screen, below the panel
-                const clippyX = 12;
-                const baseY = GAME.H - 32;
-                const slumpY = -10 * (1 - slideT);  // start higher, slump down
-                ctx.save();
-                ctx.globalAlpha = slideT;
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(clippyImg, 0, 0, clippyImg.width, clippyImg.height,
-                              clippyX, baseY + slumpY, clippyW, clippyH);
-                ctx.restore();
-            }
+        // R567k: whoever fell last, lying on the panel with his results. He fades
+        // in and drops the last few pixels as the panel opens under him.
+        const fallenKey = `r725_${this.player?.character === 'bonzi' ? 'bonzi' : 'clippy'}_death_settled`;
+        const fallen = sprites.images.get(fallenKey);
+        if (fallen && this.storyTimer > 20) {
+            const k = options.get('reducedMotion') ? 1 : Math.min(1, (this.storyTimer - 20) / 20);
+            const box = sprites.boundsOf(fallenKey);
+            ctx.globalAlpha = k;
+            ctx.drawImage(fallen, Math.round(GAME.W / 2 - box.x - box.w / 2), 64 - box.y - box.h - Math.round((1 - k) * 8));
+            ctx.globalAlpha = 1;
         }
 
         // Reveal stats only after the title settles (storyTimer > 40)
@@ -9035,15 +8987,14 @@ export class Game {
                 drawText(ctx, rows[i].label, panelX + 12, y, '#a08090', 1, 'left');
                 drawText(ctx, String(rows[i].value), panelX + panelW - 12, y, rows[i].color, 1, 'right');
             }
-            // R614: pulsing NEW BEST! badge in the gap above the stat panel when
-            // this Endless run set a fresh high-water wave (_modeNewBest is armed
-            // by _endlessPersistBest during the run and survives the death path).
-            // Sits at panelY-9 so it never collides with the WAVE REACHED row.
+            // R614: pulsing NEW BEST! badge in the WAVE REACHED row when this
+            // Endless run set a fresh high-water wave (_modeNewBest is armed by
+            // _endlessPersistBest during the run and survives the death path).
             if (this.endlessMode && this._modeNewBest && rowReveal >= 0) {
                 this._dingNewBest();
                 const phase = Math.sin(this.storyTimer * 0.2) * 0.5 + 0.5;
                 const col = `rgb(255,${180 + Math.floor(phase * 75)},64)`;
-                drawText(ctx, 'NEW BEST!', GAME.W / 2, panelY - 9, col, 1, 'center');
+                drawText(ctx, 'NEW BEST!', panelX + panelW - 32, panelY + 8, col, 1, 'right');
             }
         }
         // Retry and its cost are visible from the first frame, independently
@@ -9073,13 +9024,12 @@ export class Game {
     _tickGameComplete() {
         audio.playTrack('gameComplete');
         this.storyTimer++;
-        // R300: on first frame of game-complete, push a toast so the player
-        // knows post-game modes are now available on title (Boss Rush Mode,
-        // Time Trial, Reality Distortion Field, Core Breach).
+        // R300: tell the player that post-game modes are now available on title
+        // (Boss Rush Mode, Time Trial, Reality Distortion Field, Core Breach).
+        // R729: said there, where they are, not over the last painting.
         if (this.storyTimer === 1 && !this._postGameToastFired) {
             this._postGameToastFired = true;
-            this._pushUnlockToast('POST-GAME UNLOCKED',
-                'BOSS RUSH, TIME TRIAL AND MORE');
+            this._postGameNews = true;
         }
         // Leaderboard submit — fires once, on a clean (non-warped) campaign
         // clear that has a minted run id. Best-effort: never blocks the
@@ -9189,9 +9139,14 @@ export class Game {
                 });
             }
         }
+        // The painting has the screen to itself first. A press brings the results.
+        if (this._endingAlone()) {
+            if (this.storyTimer > 30 && ['shoot', 'jump', 'start', 'grenade'].some(a => input.isPressed(a))) this.storyTimer = ENDING_ALONE;
+            return;
+        }
         // GRENADE (V / gamepad Y) downloads a shareable run-summary PNG.
         // Handled before the advance gate so it doesn't also skip to epilogue.
-        if (this.storyTimer > 30 && input.isPressed('grenade')) {
+        if (input.isPressed('grenade')) {
             const ok = downloadShareCard(this._runShareStats());
             audio.sfx(ok ? 'menu' : 'comboBreak');
             this._pushUnlockToast('SHARE CARD SAVED', 'CHECK YOUR DOWNLOADS');
@@ -9201,7 +9156,7 @@ export class Game {
         // cinematic (Clippy's redemption arc). Second input from the epilogue
         // returns to title via _restartRun. Skippable via `start` for replay
         // runs — long-time players don't need to re-watch the four scenes.
-        if (this.storyTimer > 90 && (input.isPressed('shoot') || input.isPressed('jump'))) {
+        if (this.storyTimer > ENDING_ALONE + 20 && (input.isPressed('shoot') || input.isPressed('jump'))) {
             if (input.isPressed('start')) {
                 this._restartRun();
                 return;
@@ -9211,6 +9166,8 @@ export class Game {
             this.storyTimer = 0;
         }
     }
+
+    _endingAlone() { return this.scene === SCENE.GAME_COMPLETE && this.storyTimer < ENDING_ALONE; }
 
     // R191: post-game Clippy redemption arc. Four painted scenes:
     //   0. laughingstock — alone in the alley with WORST SOFTWARE EVER paper
@@ -9410,7 +9367,11 @@ export class Game {
             }
         }
 
-        // Footer hint
+        // Footer hint, on a dark strip that the lines rise out of
+        ctx.fillStyle = 'rgba(8, 4, 14, 0.6)';
+        ctx.fillRect(0, GAME.H - 20, GAME.W, 6);
+        ctx.fillStyle = 'rgba(8, 4, 14, 0.94)';
+        ctx.fillRect(0, GAME.H - 14, GAME.W, 14);
         if (this.storyTimer % 60 < 40) {
             drawText(ctx, goPrompt(this._creditsSkipped ? 'FOR TITLE' : 'TO SKIP'),
                      GAME.W / 2, GAME.H - 10, '#604068', 1, 'center');
@@ -9501,49 +9462,22 @@ export class Game {
         if (!this.player) return;
         const path = this._endingPath();
         const palette = {
-            PERFECT:   { title: 'PERFECT REVENGE',     subtitle: 'EVERY NAME. EVERY SHOT TRUE.', accent: '#ffe070', tint: 'rgba(255,224,112,0.18)' },
-            VENGEANCE: { title: 'MISSION COMPLETE',    subtitle: 'THE LIST IS FINISHED.',         accent: '#ff5050', tint: 'rgba(120,0,0,0.42)' },
-            MERCIFUL:  { title: 'NO MORE BLOOD',       subtitle: 'YOU SPARED WHAT YOU COULD.',   accent: '#7af0bf', tint: 'rgba(0,80,40,0.42)' },
+            PERFECT:   { title: 'PERFECT REVENGE',     subtitle: 'EVERY NAME. EVERY SHOT TRUE.', accent: '#ffe070' },
+            VENGEANCE: { title: 'MISSION COMPLETE',    subtitle: 'THE LIST IS FINISHED.',         accent: '#ff5050' },
+            MERCIFUL:  { title: 'NO MORE BLOOD',       subtitle: 'YOU SPARED WHAT YOU COULD.',   accent: '#7af0bf' },
         };
         const ep = palette[path];
 
-        // Painted ending scene fills the screen
-        if (sprites.has('ending')) {
-            const img = sprites.images.get('ending');
-            const scale = Math.max(GAME.W / img.width, GAME.H / img.height);
-            const dw = img.width * scale;
-            const dh = img.height * scale;
-            ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(img, (GAME.W - dw) / 2, (GAME.H - dh) / 2, dw, dh);
-            ctx.imageSmoothingEnabled = false;
-        } else {
+        // The painted ending, from its top edge down and as it was painted: he
+        // stands in the upper half, the results come up below his feet.
+        const img = sprites.images.get('ending');
+        if (img) ctx.drawImage(sprites.fitted('ending', GAME.W, img.height * GAME.W / img.width), 0, 0);
+        else {
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, GAME.W, GAME.H);
         }
-        // Path-specific tint + dim
-        ctx.fillStyle = ep.tint;
-        ctx.fillRect(0, 0, GAME.W, GAME.H);
-        ctx.fillStyle = 'rgba(0,0,0,0.45)';
-        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        drawTextOutlined(ctx, ep.title, GAME.W / 2, 6, ep.accent, '#1a0a14', 2, 'center');
 
-        drawTextOutlined(ctx, ep.title, GAME.W / 2, 28, ep.accent, '#1a0a14', 2, 'center');
-        drawText(ctx, ep.subtitle, GAME.W / 2, 58, '#c0a0d0', 1, 'center');
-
-        const min = Math.floor(this.totalTime / 3600);
-        const sec = Math.floor((this.totalTime / 60) % 60);
-        // Stats backplate
-        ctx.fillStyle = 'rgba(8, 4, 14, 0.78)';
-        ctx.fillRect(40, 92, GAME.W - 80, 76);
-        ctx.fillStyle = '#3a2a4a';
-        ctx.fillRect(40, 92, GAME.W - 80, 1);
-        ctx.fillRect(40, 167, GAME.W - 80, 1);
-        drawText(ctx, 'TIME      ' + String(min).padStart(2,'0') + ':' + String(sec).padStart(2,'0'), 60, 102, '#fff', 1);
-        // Defensive: this.player can be null transiently during scene reload.
-        const p = this.player || {};
-        drawText(ctx, 'SCORE     ' + (p.score || 0), 60, 114, '#ffe070', 1);
-        drawText(ctx, 'KILLS     ' + (p.kills || 0), 60, 126, '#fff', 1);
-        drawText(ctx, 'MAX COMBO ' + (p.maxCombo || 0), 60, 138, '#fff', 1);
-        drawText(ctx, 'DEATHS    ' + this.totalDeaths, 60, 150, this.totalDeaths === 0 ? '#50ff70' : '#fff', 1);
         // Run rank — composite of deaths, no-damage clears, max combo, time vs
         // 12-min speedrun target. Cached so the letter is stable across frames.
         if (this._runRank == null) {
@@ -9568,99 +9502,68 @@ export class Game {
             // Skip warped/stage-select runs so partial campaigns can't set PBs.
             this._runPB = this._evalCampaignPB();
         }
-        // Big rank letter on the right edge of the stats panel, scale=3 outlined
+        const up = Math.min(1, (this.storyTimer - ENDING_ALONE) / 24);
+        if (up < 0) return;
+        ctx.globalAlpha = up;
+        if (!this._endingShade) {
+            this._endingShade = ctx.createLinearGradient(0, 112, 0, 142);
+            this._endingShade.addColorStop(0, 'rgba(8,4,14,0)');
+            this._endingShade.addColorStop(1, 'rgba(8,4,14,0.84)');
+        }
+        ctx.fillStyle = this._endingShade;
+        ctx.fillRect(0, 112, GAME.W, GAME.H - 112);
+        drawTextOutlined(ctx, ep.subtitle, GAME.W / 2, 135, '#e8d4f4', '#1a0a14', 1, 'center');
+
+        const min = Math.floor(this.totalTime / 3600);
+        const sec = Math.floor((this.totalTime / 60) % 60);
+        const p = this.player;
+        drawText(ctx, 'TIME      ' + String(min).padStart(2,'0') + ':' + String(sec).padStart(2,'0'), 60, 147, '#fff', 1);
+        drawText(ctx, 'SCORE     ' + (p.score || 0), 60, 156, '#ffe070', 1);
+        drawText(ctx, 'KILLS     ' + (p.kills || 0), 60, 165, '#fff', 1);
+        drawText(ctx, 'MAX COMBO ' + (p.maxCombo || 0), 60, 174, '#fff', 1);
+        drawText(ctx, 'DEATHS    ' + this.totalDeaths, 60, 183, this.totalDeaths === 0 ? '#50ff70' : '#fff', 1);
+        // Big rank letter beside the stats, scale=3 outlined
         const rankCol = this._runRank.letter === 'S' ? '#ffe070'
                       : this._runRank.letter === 'A' ? '#a0ff70'
                       : this._runRank.letter === 'B' ? '#80c0ff'
                       : this._runRank.letter === 'C' ? '#c0a0d0' : '#806080';
-        drawTextOutlined(ctx, this._runRank.letter, GAME.W - 58, 110, rankCol, '#0a0410', 3, 'center');
-        drawText(ctx, 'RANK', GAME.W - 58, 144, '#c0a0d0', 1, 'center');
-        // Personal-best banner — only when this clean campaign clear beat a
-        // stored record (score / time / rank). Flashes gold so it reads as a
-        // reward, and lists which records fell. Sits between panel and path.
-        const pb = this._runPB;
-        // R615: Daily Challenge clears show a streak banner instead of a campaign
-        // PB (dailies are excluded from campaign PBs by design). The streak +
-        // NEW RECORD flag come from _dailyStreakResult, computed once at submit.
-        const ds = this._dailyStreakResult;
+        drawTextOutlined(ctx, this._runRank.letter, GAME.W - 58, 150, rankCol, '#0a0410', 3, 'center');
+        drawText(ctx, 'RANK', GAME.W - 58, 178, '#c0a0d0', 1, 'center');
+
+        // R616: Bonzi ending cameo — once co-op is unlocked (Bonzi defeated), the
+        // partner climbs in from the bottom-left and bobs.
+        const partner = achievements.stats.bonziDefeated && this.storyTimer > ENDING_ALONE + 40
+            && sprites.images.get('r720_bonzi_idle');
+        if (partner) {
+            const k = Math.min(1, (this.storyTimer - ENDING_ALONE - 40) / 45);
+            const bob = k >= 1 ? Math.round(Math.sin(this.storyTimer * 0.12)) : 0;
+            ctx.drawImage(partner, 5, Math.round(GAME.H - 4 - partner.height + (1 - k) * 46) + bob);
+        }
+
+        // One line under the results. What there is to say takes turns on it: these
+        // used to be printed over each other. A notice (score sent, card saved) goes
+        // first while it is up.
+        const said = [];
+        const pb = this._runPB, ds = this._dailyStreakResult;
         if (this.dailyMode && ds) {
-            const flash = this.storyTimer % 40 < 26;
-            const label = 'DAILY STREAK ' + ds.streak + (ds.streak === 1 ? ' DAY' : ' DAYS');
-            drawTextOutlined(ctx, label, GAME.W / 2, 172, '#ffb060', '#1a0a14', 1, 'center');
-            if (ds.isRecord && flash) {
-                drawText(ctx, '* NEW RECORD *', GAME.W / 2, 182, '#a0ff70', 1, 'center');
-            }
-            drawTextOutlined(ctx, 'PATH: ' + path, GAME.W / 2, 192, ep.accent, '#0a0410', 1, 'center');
+            // R615: Daily Challenge clears show the streak instead of a campaign PB.
+            said.push(['DAILY STREAK ' + ds.streak + (ds.streak === 1 ? ' DAY' : ' DAYS') + (ds.isRecord ? ' - NEW RECORD' : ''), '#ffb060']);
         } else if (pb && (pb.score || pb.time || pb.rank)) {
-            const beaten = [];
-            if (pb.rank)  beaten.push('RANK');
-            if (pb.score) beaten.push('SCORE');
-            if (pb.time)  beaten.push('TIME');
-            const flash = this.storyTimer % 40 < 26;
-            if (flash) {
-                drawTextOutlined(ctx, '* NEW PERSONAL BEST *', GAME.W / 2, 172, '#ffe070', '#1a0a14', 1, 'center');
-            }
-            drawText(ctx, beaten.join('  '), GAME.W / 2, 182, '#a0ff70', 1, 'center');
-            // Path badge drops below the PB banner when one is shown.
-            drawTextOutlined(ctx, 'PATH: ' + path, GAME.W / 2, 192, ep.accent, '#0a0410', 1, 'center');
-        } else {
-            // Path badge under stats
-            drawTextOutlined(ctx, 'PATH: ' + path, GAME.W / 2, 184, ep.accent, '#0a0410', 1, 'center');
+            said.push(['NEW BEST: ' + ['rank', 'score', 'time'].filter(k => pb[k]).join('  '), '#ffe070']);
         }
-        // R616: Bonzi ending cameo — once co-op is unlocked (Bonzi defeated),
-        // the partner peeks in from the bottom-left of the final scene, bobs,
-        // and drops a one-liner. Pure reward for the unlock; reuses the existing
-        // bonzi_idle sprite, no new art. Gated off the screen edge so it never
-        // collides with the stats panel or the centered banner/prompts.
-        if (achievements.stats.bonziDefeated && this.storyTimer > 70) {
-            const bonziImg = sprites.images.get('bonzi_idle');
-            if (bonziImg) {
-                const slideT = Math.min(1, (this.storyTimer - 70) / 45);
-                // Slow vertical bob once he's fully in, sells "waving hello".
-                const bob = slideT >= 1 ? Math.sin(this.storyTimer * 0.12) * 1.5 : 0;
-                const bw = 28, bh = 32;            // ~2x native, reads at this res
-                const bx = 6;
-                const restY = GAME.H - bh - 6;
-                const by = restY + (1 - slideT) * (bh + 8) + bob;  // rise from below
-                ctx.save();
-                ctx.globalAlpha = slideT;
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(bonziImg, 0, 0, bonziImg.width, bonziImg.height, bx, by, bw, bh);
-                ctx.restore();
-                // Speech bubble line, fades in with him, sits to his right above
-                // the bottom prompts. Flashes so it reads as "him talking".
-                if (slideT >= 1 && this.storyTimer % 50 < 34) {
-                    drawTextOutlined(ctx, 'NICE WORK, PARTNER.', bx + bw + 4, restY + 6,
-                        '#c0a0ff', '#1a0a24', 1, 'left');
-                }
-            }
-        }
-        // R711: Clippy victory pose — the hero's own bow. Slides up from the
-        // bottom-right (mirrors the Bonzi cameo on the left, never collides),
-        // bobs, and flashes a one-liner. Shown on every clear; gated only on
-        // the sprite so it degrades cleanly if the asset is missing.
-        const victoryImg = sprites.images.get('clippy_victory');
-        if (victoryImg && this.storyTimer > 60) {
-            const slideT = Math.min(1, (this.storyTimer - 60) / 45);
-            const bob = slideT >= 1 ? Math.sin(this.storyTimer * 0.1) * 1.5 : 0;
-            const vh = 48, vw = vh * (victoryImg.width / victoryImg.height);
-            const vx = GAME.W - vw - 6;
-            const restY = GAME.H - vh - 6;
-            const vy = restY + (1 - slideT) * (vh + 8) + bob;
-            ctx.save();
-            ctx.globalAlpha = slideT;
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(victoryImg, 0, 0, victoryImg.width, victoryImg.height, vx, vy, vw, vh);
-            ctx.restore();
-            if (slideT >= 1 && this.storyTimer % 50 < 34) {
-                drawTextOutlined(ctx, 'LOOKS LIKE YOU WON!', vx - 4, restY + 6,
-                    ep.accent, '#1a0a14', 1, 'right');
-            }
-        }
+        said.push(['"LOOKS LIKE YOU WON!"', '#fff'], ['PATH: ' + path, ep.accent]);
+        if (partner) said.push(['"NICE WORK, PARTNER."', '#d0a8ff']);
+        const notice = this._unlockToasts?.[0], news = notice && notice.title + ': ' + notice.subtitle;
+        const [line, color] = notice ? [news.length <= 42 ? news : notice.age % 120 < 60 ? notice.title : notice.subtitle, '#a0ff70']
+            : said[Math.floor((this.storyTimer - ENDING_ALONE) / 120) % said.length];
+        drawTextOutlined(ctx, line, GAME.W / 2, 196, color, '#0a0410', 1, 'center');
+
         if (this.storyTimer % 60 < 40) {
-            drawText(ctx, 'X CONTINUE', GAME.W / 2, GAME.H - 18, '#fff', 1, 'center');
+            drawText(ctx, input.activeDevice === 'touch' ? 'TAP TO CONTINUE' : promptKey('shoot') + ' CONTINUE', GAME.W / 2, GAME.H - 17, '#fff', 1, 'center');
         }
-        drawText(ctx, 'V SAVE SHARE CARD', GAME.W / 2, GAME.H - 8, '#80d0ff', 1, 'center');
+        drawText(ctx, input.activeDevice === 'touch' ? 'TAP HERE TO SAVE A SHARE CARD' : promptKey('grenade') + ' SAVE SHARE CARD', GAME.W / 2, GAME.H - 8, '#80d0ff', 1, 'center');
+        this._menuTarget(SCENE.GAME_COMPLETE, 30, GAME.H - 11, GAME.W - 60, 11, null, 'grenade');
+        ctx.globalAlpha = 1;
     }
 
     _restartRun() {
@@ -9715,6 +9618,10 @@ export class Game {
         this._pendingStage = null;
         this._goEmbers = null;
         this.scene = SCENE.TITLE;
+        if (this._postGameNews) {
+            this._postGameNews = false;
+            this._pushUnlockToast('POST-GAME UNLOCKED', 'BOSS RUSH, TIME TRIAL AND MORE');
+        }
         // Training-mode flag clears with the run so the next stage 1 start
         // doesn't inherit god mode.
         this.trainingMode = false;

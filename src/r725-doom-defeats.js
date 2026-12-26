@@ -71,15 +71,15 @@ export function drawDoomDefeat(ctx, record, time, screenX, depth, spriteHeight, 
 
 const HIT_MASK_KEYS = ['doom_clone', 'doom_clone_walk_1', 'doom_clone_walk_2', 'doom_clone_walk_3', 'doom_clone_walk_4',
     'doom_clone_attack', 'doom_clone_hurt', 'doom_boss_spindler_uzis', 'doom_boss_spindler_uzis_fire',
-    'doom_boss_spindler_wheelchair', 'doom_boss_spindler_wheelchair_fire'];
+    'doom_boss_spindler_wheelchair', 'doom_boss_spindler_wheelchair_fire', 'doom_barrel'];
 // The cache belongs to an engine. prepare() runs only in construction/update,
 // including late asset loads. Rendering uses get() and never allocates or mutates.
 export class DoomHitMasks {
-    constructor(images) { this.masks = new WeakMap(); this.prepare(images); }
-    prepare(images) {
+    constructor(sprites) { this.masks = new WeakMap(); this.prepare(sprites); }
+    prepare(sprites) {
         for (const key of HIT_MASK_KEYS) {
-            const image = images.get(key);
-            if (!image?.complete || !image.naturalWidth || this.masks.has(image)) continue;
+            const image = sprites.images.get(key);
+            if (!image?.complete || !image.naturalWidth || this.masks.has(image) || sprites.blank(key)) continue;
             const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
             const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
             ctx.globalCompositeOperation = 'source-in'; ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);

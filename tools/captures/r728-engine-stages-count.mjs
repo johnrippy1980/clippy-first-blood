@@ -145,15 +145,33 @@ const panel = await page.evaluate(() => {
     finish();
     const shown = Math.floor(g.stageTime / 60), mmss = `${Math.floor(shown / 60)}:${String(shown % 60).padStart(2, '0')}`;
     step(260);
-    return { scene: g.scene, time: valueOf('TIME'), kills: valueOf('KILLS'), score: valueOf('SCORE'), accuracy: valueOf('ACCURACY'),
-        behind: readScreen().some((t) => t.s === 'HEALTH'), record: window.__achievements.stats.bestScore - g.player.score,
+    // The picture on both sides of the panel, then the same strips of his room and of stage 4.
+    // It used to be told by the word HEALTH, but the HUD no longer lies under the results (R729).
+    const ctx = document.getElementById('screen').getContext('2d');
+    const sides = (draw) => {
+        draw();
+        const out = [];
+        for (const x of [2, 238]) {
+            const d = ctx.getImageData(x, 64, 16, 108).data;
+            for (let i = 0; i < d.length; i += 4) out.push(d[i] + d[i + 1] + d[i + 2]);
+        }
+        const mean = out.reduce((a, b) => a + b, 0) / out.length;
+        return out.map((v) => v - mean);
+    };
+    const like = (a, b) => {
+        const dot = (p, q) => p.reduce((s, v, i) => s + v * q[i], 0);
+        return +(dot(a, b) / Math.sqrt(dot(a, a) * dot(b, b) || 1)).toFixed(2);
+    };
+    const seen = sides(() => g.render()), room = like(seen, sides(() => engine().draw())), four = like(seen, sides(() => g._drawPlay()));
+    return { scene: g.scene, room, four, time: valueOf('TIME'), kills: valueOf('KILLS'), score: valueOf('SCORE'), accuracy: valueOf('ACCURACY'),
+        record: window.__achievements.stats.bestScore - g.player.score,
         want: { time: mmss, kills: String(p.kills), score: String(5000 + p.score).padStart(6, '0') } };
 });
 check('BLOCK 11: STAGE CLEAR shows its own time', panel.time === panel.want.time, `${panel.time}, expected ${panel.want.time}`);
 check('BLOCK 11: STAGE CLEAR shows its own kills', panel.kills === panel.want.kills, `${panel.kills}, expected ${panel.want.kills}`);
 check('BLOCK 11: STAGE CLEAR shows the run score with this stage in it', (panel.score || '').includes(panel.want.score), `${panel.score}, expected ${panel.want.score}`);
 check('BLOCK 11: no accuracy is made up from another stage', panel.accuracy === '—', panel.accuracy);
-check('BLOCK 11: its own room is behind the panel, not stage 4', panel.behind);
+check('BLOCK 11: its own room is behind the panel, not stage 4', panel.room > 0.9 && panel.four < 0.6, `like his room ${panel.room}, like stage 4 ${panel.four}`);
 check('BLOCK 11: the high score counts it right away', panel.record >= 0, `${panel.record} against the run score`);
 
 // The game over screen adds the stage in progress to what the run already had.
@@ -213,7 +231,7 @@ const ending = await page.evaluate(() => {
     for (let i = 0; i < 600 && !g._stageCredited; i++) { for (const x of e.enemies) x.alive = false; step(1); }
     for (let i = 0; i < 1500 && g.scene !== 'gameComplete' && g.currentStage === 22; i++) step(1);
     const at = `${g.scene} ${g.currentStage}`;
-    step(40);
+    step(200);   // R729: the painting has the first 2.5 seconds to itself, then the results come up by themselves
     return { at, score: readScreen().find((t) => /^SCORE/.test(t.s))?.s };
 });
 check('MECHA-GATES: the ending plays by itself, with results on it', ending.at === 'gameComplete 22' && /4000/.test(ending.score || ''), `${ending.at}, "${ending.score}"`);

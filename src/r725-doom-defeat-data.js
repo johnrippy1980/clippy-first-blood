@@ -56,7 +56,7 @@ export const R725_DOOM_DEFEAT_DATA = {
     "footY": 64,
     "canvasWidth": 64,
     "canvasHeight": 64,
-    "drawScale": 1.5,
+    "drawScale": 1.23,
     "life": 600
   }
 };

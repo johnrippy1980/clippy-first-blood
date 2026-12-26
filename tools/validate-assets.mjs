@@ -4,12 +4,19 @@
 // every picture counts, wherever its manifest lives. Fails if:
 //   - a picture or music track the game knows about is not on disk, including a
 //     difference in letter case (macOS forgives that, the web server does not)
-//   - a stage list in src/art.js names a picture that does not exist
+//   - a stage list in src/art.js names a picture that does not exist, or lacks the
+//     painting its intro opens on
 //   - a painting in sourceart/ has not been encoded for the web
 //   - index.html's module list no longer matches src/
 //   - the on-screen release stamp fell behind git history
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+//   - a picture changed since the last release but kept its address (see src/version.js)
+//   - a file the last release still asks for is gone (see there, too)
+//
+// It also counts the files in assets/ that nothing in the game names any more. That is
+// only a warning; `node tools/validate-assets.mjs --unused` lists them.
+import { readFileSync, existsSync, readdirSync, statSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { preloadsCurrent } from './module-preloads.mjs';
 
@@ -19,9 +26,9 @@ const load = (file) => import(pathToFileURL(resolve(root, file)));
 const problems = [];
 
 // Every file under a folder, spelled exactly as it is on disk.
-function listing(dir, prefix = dir) {
-    return readdirSync(resolve(root, dir), { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? listing(`${dir}/${e.name}`, `${prefix}/${e.name}`) : [`${prefix}/${e.name}`]);
+function listing(dir, prefix = dir, tree = root) {
+    return readdirSync(resolve(tree, dir), { withFileTypes: true }).flatMap((e) =>
+        e.isDirectory() ? listing(`${dir}/${e.name}`, `${prefix}/${e.name}`, tree) : [`${prefix}/${e.name}`]);
 }
 const onDisk = new Set(listing('assets'));
 const need = (path, who) => {
@@ -34,15 +41,18 @@ const need = (path, who) => {
 const { sprites } = await load('src/sprites.js');
 const art = await load('src/art.js');
 art.registerArt();
-for (const name of sprites.names) need(sprites._files.get(name), `picture '${name}'`);
+const fileOf = (name) => sprites._files.get(name).split('?')[0];
+for (const name of sprites.names) need(fileOf(name), `picture '${name}'`);
 
 // Stage lists.
 const known = new Set(sprites.names);
 const { STAGES } = await load('src/constants.js');
-const lists = { title: art.TITLE_ART, story: art.STORY_ART, ending: art.ENDING_ART };
+const lists = { title: [...art.TITLE_ART, ...art.LOGO_ART], story: art.STORY_ART, ending: art.ENDING_ART, achievements: Object.values(art.ACHIEVEMENT_ART) };
 for (let n = 1; n < STAGES.length; n++) {
     lists[`stage ${n}`] = art.stageArt(n, { coop: true });
     lists[`after stage ${n}`] = art.aheadArt(n);
+    const intro = STAGES[n].introBgKey;
+    if (intro && !lists[`stage ${n}`].includes(intro)) problems.push(`stage ${n} opens on '${intro}', which is not on its art list`);
 }
 for (const [who, names] of Object.entries(lists)) {
     if (!names.length && !who.startsWith('after')) problems.push(`the ${who} art list is empty`);
@@ -73,10 +83,30 @@ if (problems.length) {
 }
 console.log(`Checked ${sprites.names.length} pictures, ${trackCount} tracks and ${Object.keys(lists).length} art lists.`);
 
+// Every file in assets/ that a copy of the game names: in its picture manifests, or as a
+// path anywhere in its page, code or desktop wrapper (that covers the music). Comments do not count.
+async function namedIn(tree) {
+    const from = (file) => import(pathToFileURL(resolve(tree, file)));
+    const set = (await from('src/sprites.js')).sprites;
+    (await from('src/art.js')).registerArt();
+    const named = new Set([...set._files.values()].map((f) => f.split('?')[0]));
+    const code = ['src', 'electron'].flatMap((dir) => (existsSync(resolve(tree, dir)) ? listing(dir, dir, tree) : []));
+    for (const f of [...code, 'index.html', 'manifest.webmanifest']) {
+        if (!existsSync(resolve(tree, f))) continue;
+        const text = readFileSync(resolve(tree, f), 'utf8').replace(/^\s*\/\*[\s\S]*?\*\/|(^|\s)\/\/.*$/gm, '');
+        for (const m of text.matchAll(/assets\/[\w@./-]+\.\w+/g)) named.add(m[0]);
+    }
+    return named;
+}
+const present = await namedIn(root);
+const unused = [...onDisk].filter((f) => !present.has(f) && !f.endsWith('.DS_Store')).sort();
+
 // Scripts that point at files nobody has. Not a failure, but worth seeing.
 const scripts = Object.values(JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).scripts).join(' ');
 const absent = [...new Set(scripts.match(/tools\/[\w/.-]+\.mjs/g))].filter((f) => !existsSync(resolve(root, f)));
 if (absent.length) console.warn(`⚠️  ${absent.length} test files named in package.json do not exist, e.g. ${absent[0]}`);
+
+let stillAsked = [], release = '';   // see "What nothing names any more" below
 
 // R664: release-stamp drift check. The on-screen stamp (src/version.js
 // RELEASE) must not fall behind the newest R-tag in git history — the old
@@ -98,8 +128,65 @@ try {
         process.exit(1);
     }
     console.log(`✅ Release stamp R${stamped} is current (git: R${latest}).`);
+
+    // Pictures repainted under their old name since the release before this one.
+    // That is the commit that brought in the stamp before this one: a message may name any
+    // release, and work on this one may have been committed before its stamp was raised.
+    const stampAt = (c) => execSync(`git show ${c}:src/version.js`, { cwd: root, encoding: 'utf8' }).match(/RELEASE\s*=\s*'(R\d+)'/)?.[1];
+    const stamps = execSync('git log --format=%h -40 -- src/version.js', { cwd: root, encoding: 'utf8' }).trim().split('\n').filter(Boolean).map((c) => [c, stampAt(c)]);
+    const last = stamps.find(([, r]) => r && r !== `R${stamped}`)?.[1];
+    const before = last && stamps.findLast(([, r]) => r === last)[0];
+    if (before) {
+        const changed = new Set(execSync(`git diff --name-only --diff-filter=M ${before} -- assets`, { cwd: root, encoding: 'utf8' }).trim().split('\n'));
+        const stale = [...new Set(sprites.names.map((n) => sprites._files.get(n)))].filter((f) => changed.has(f.split('?')[0]) && !f.endsWith(`?r${stamped}`));
+        if (stale.length) {
+            console.error(`\n❌ ${stale.length} pictures changed since R${stamped - 1} but kept their address, so returning players would see the old ones.\n   Add them to REPAINTED in src/version.js: ${stale.slice(0, 8).join(' ')}${stale.length > 8 ? ' ...' : ''}`);
+            process.exit(1);
+        }
+    }
+
+    // What nothing names any more. Players who still have the release before open in a tab
+    // go on asking for its pictures, so those stay for one release and go with the next.
+    let gone = [];
+    if (before) {
+        const old = mkdtempSync(join(tmpdir(), 'clippy-before-'));
+        try {
+            const parts = execSync(`git ls-tree --name-only ${before}`, { cwd: root, encoding: 'utf8' }).split('\n')
+                .filter((f) => ['src', 'electron', 'index.html', 'manifest.webmanifest', 'package.json'].includes(f));
+            execSync(`git archive ${before} ${parts.join(' ')} | tar -x -C "${old}"`, { cwd: root });
+            const then = await namedIn(old);
+            stillAsked = unused.filter((f) => then.has(f));
+            gone = [...then].filter((f) => !onDisk.has(f));
+            release = last;
+        } catch (e) {
+            console.warn(`⚠️  Could not see what the release before still uses: ${e.message}`);
+        } finally {
+            rmSync(old, { recursive: true, force: true });
+        }
+    }
+    if (gone.length) {
+        console.error(`\n❌ ${gone.length} files are gone that ${release} still asks for: players who have it open would lose those pictures.\n   Bring them back for this release, git checkout ${before} -- <file>: ${gone.slice(0, 6).join(' ')}${gone.length > 6 ? ' ...' : ''}`);
+        process.exit(1);
+    }
 } catch (e) {
     console.warn(`⚠️  Release-stamp check skipped: ${e.message}`);
 }
 
+if (unused.length) {
+    const size = (f) => statSync(resolve(root, f)).size;
+    const weigh = (files) => `${files.length} files, ${(files.reduce((sum, f) => sum + size(f), 0) / 1048576).toFixed(1)} MB`;
+    const dead = unused.filter((f) => !stillAsked.includes(f));
+    console.warn(`⚠️  Nothing in the game names these any more: ${weigh(unused)} in assets/.`);
+    if (stillAsked.length) console.warn(`   ${release} still used ${weigh(stillAsked)}. They stay for players who have it open: delete them with the next release.`);
+    if (process.argv.includes('--unused')) {
+        for (const [title, files] of [[`${release} still used them, delete with the next release`, stillAsked], ['Unused for longer', dead]]) {
+            if (files.length) console.log(`\n${title} (${weigh(files)}):`);
+            for (const f of files) {
+                const master = f.replace(/^assets/, 'sourceart').replace(/\.webp$/, '.png');
+                console.log(`  ${f}  ${(size(f) / 1024).toFixed(1)} KB${existsSync(resolve(root, master)) ? `  (with its original ${master})` : ''}`);
+            }
+        }
+        console.log('');
+    } else console.warn('   List: node tools/validate-assets.mjs --unused');
+}
 console.log('✅ All assets accounted for.');

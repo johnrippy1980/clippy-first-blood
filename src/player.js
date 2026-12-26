@@ -33,19 +33,24 @@ const RECOIL_FEEL = {
     CHARGED:  { kick: 4,   lift: 1,   recovery: 1 },
 };
 
-// Per-stage rim-light palette. `side` = which side of the sprite the
-// dominant light hits (-1 left, +1 right). `top` = whether to also
-// paint a single-pixel top highlight (overhead lighting).
-// Picked from the painted bg dominant light source for each theme.
+// The stage's light on Clippy: one pixel wide, on the side the dominant light of the
+// painted backdrop comes from ('l' or 'r') and along his top. His own colours stay.
 const RIM_BY_THEME = {
-    jungle:     { color: '#9aa8ff', alpha: 0.28, side:  1, top: false }, // moon, upper-right
-    breakroom:  { color: '#ff6060', alpha: 0.34, side: -1, top: false }, // emergency strip on the left
-    serverroom: { color: '#80c0ff', alpha: 0.30, side:  1, top: true  }, // server-rack LED stack
-    boardroom:  { color: '#ffd070', alpha: 0.28, side:  1, top: true  }, // chandelier overhead
-    keynote:    { color: '#a070ff', alpha: 0.32, side: -1, top: true  }, // stage spot from left
-    founder:    { color: '#ff5050', alpha: 0.32, side: -1, top: false }, // burning ruin off-frame left
-    cloud:      { color: '#a0ffff', alpha: 0.26, side:  1, top: true  }, // ambient cloud light
+    jungle:     { color: '#9aa8ff', side: 'r' }, // moon, upper-right
+    breakroom:  { color: '#ff6060', side: 'l' }, // emergency strip on the left
+    serverroom: { color: '#80c0ff', side: 'r' }, // server-rack LED stack
+    boardroom:  { color: '#ffd070', side: 'r' }, // chandelier overhead
+    keynote:    { color: '#a070ff', side: 'l' }, // stage spot from left
+    founder:    { color: '#ff5050', side: 'l' }, // burning ruin off-frame left
+    cloud:      { color: '#a0ffff', side: 'r' }, // ambient cloud light
 };
+const RIM_ALPHA = 0.85;
+// The light of a shot on his gun, where it is not the weapon's own colour: fire turned steel pink.
+const SHOT_LIGHT = { FLAME: '#ff9a38', HOMING: '#ff9a38', SPREAD: '#ffa858' };
+const RIM_NEUTRAL = { color: '#c0ccd8', side: 'r', alpha: 0.5 };   // stages without a colour of their own
+
+// The light of a shot is laid out here first, inside the shape of his picture.
+let lightCanvas = null;
 
 const COYOTE_FRAMES = 8;     // jump-after-edge grace (~135ms @ 60fps; standard forgiving feel)
 const JUMP_BUFFER_MS = 130;  // matched to input buffer; slightly bumped so press-just-before-land registers
@@ -466,6 +471,8 @@ export class Player {
         // R418: rage resets per stage
         this.rageFrames = 0;
         this.rageUsedThisStage = false;
+        this._idleBarkTimer = 0;            // what he shouted belongs to the stage before
+        this._idleBarkText = null;
         // R655: EXIT KEY is per-stage — re-collect it on each keyed stage.
         this.hasExitKey = false;
         // Full state-machine reset. Without this, a boss-kill that fires
@@ -585,20 +592,21 @@ export class Player {
         if (this.iFrames > 0) this.iFrames--;
         if (this._dashExitTimer > 0) this._dashExitTimer--;
         if (this.weaponPickupFlash > 0) this.weaponPickupFlash--;
+        if (this._nameTimer > 0) this._nameTimer--;
         if (this.grenadePickupFlash > 0) this.grenadePickupFlash--;
         // R418: rage tick + auto-trigger. Fires once per stage the moment
         // HP drops to the last bar. Plays a sting + spawns a floating text.
         if (this.rageFrames > 0) {
             this.rageFrames--;
             if (this.rageFrames === 0) {
-                particles.floatingText(this.x + this.w / 2, this.y - 6, 'CALM', '#a0c0ff', 50);
+                particles.floatingText(this.x + this.w / 2, this.textY(), 'CALM', '#a0c0ff', 50);
             }
         } else if (!this.rageUsedThisStage && this.hp > 0 && this.hp <= 1 && this.state !== STATE.DIE) {
             this.rageFrames = this.rageMaxFrames;
             this.rageUsedThisStage = true;
             audio.sfx?.('powerup');
             audio.sfx?.('explosion');
-            particles.floatingText(this.x + this.w / 2, this.y - 10, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
+            particles.floatingText(this.x + this.w / 2, this.textY(2) - 12, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
             // R418b: speech-bubble bark so the player reads WHY they're invuln
             this._idleBarkText = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
             this._idleBarkTimer = IDLE_BARK_DURATION;
@@ -646,7 +654,7 @@ export class Player {
             if (this.overchargeFrames === 0) {
                 this.overchargeMeter = 0;
                 audio.sfx('comboBreak');
-                particles.floatingText(this.x + this.w / 2, this.y - 8, 'CHARGE SPENT', '#a0a0c0', 40, -0.4, 0.9);
+                particles.floatingText(this.x + this.w / 2, this.textY(), 'CHARGE SPENT', '#a0a0c0', 40, -0.4, 0.9);
             }
         }
         // R181: power weapons persist until you take a hit (Contra rule).
@@ -1661,7 +1669,7 @@ export class Player {
             _charged: true,    // flag so onBulletHit can render bigger hit FX
         });
         particles.muzzleFlash(baseX, baseY, ndx, ndy, '#ffffff');
-        particles.muzzleFlashSprite(baseX, baseY, ndx, ndy, 'fx_muzzle');
+        particles.muzzleFlashSprite(baseX, baseY, ndx, ndy, 'fx_muzzle', this);
         // Extra burst — bright ring scatter at muzzle.
         for (let i = 0; i < 12; i++) {
             const a = Math.random() * Math.PI * 2;
@@ -1986,14 +1994,11 @@ export class Player {
         // loop ticks while the player holds shoot.
         if (this.weapon !== 'CHAINSAW') {
             particles.muzzleFlash(baseX, baseY, ndx, ndy, w.color, this.weapon);
-            // R646: painted muzzle-flash overlay (no-op until art lands).
-            // Shotgun gets its fatter signature flash if that pack exists.
-            // The warm rifle overlay used to hide the distinct energy/goo
-            // particle signatures. Reserve it for actual ballistic weapons.
-            if (this.weapon === 'MG' || this.weapon === 'SPREAD' || this.weapon === 'SHOTGUN') {
-                particles.muzzleFlashSprite(baseX, baseY, ndx, ndy,
-                    this.weapon === 'SHOTGUN' ? 'fx_muzzle_shotgun' : 'fx_muzzle');
-            }
+            // R646: painted muzzle flash. The shotgun and the launcher have the fatter
+            // one, laser and thunder a cold star. The flame is its own.
+            const flash = { MG: 'fx_muzzle', SPREAD: 'fx_muzzle', SHOTGUN: 'fx_muzzle_shotgun', HOMING: 'fx_muzzle_shotgun' }[this.weapon];
+            if (flash) particles.muzzleFlashSprite(baseX, baseY, ndx, ndy, flash, this);
+            else if (this.weapon === 'LASER' || this.weapon === 'THUNDER') particles.muzzleStar(baseX, baseY, 'fx_spark_cold', this);
             // Pass floorY when grounded so the shell bounces + settles on the
             // ground tile beneath Clippy instead of falling forever.
             if (this.weapon === 'MG' || this.weapon === 'SPREAD' || this.weapon === 'SHOTGUN') {
@@ -2021,7 +2026,7 @@ export class Player {
         this.recoilTimer = charged ? 12 : 6;
         this._shotRecoil = {
             weapon: charged ? 'CHARGED' : this.weapon,
-            color: charged ? '#ffffff' : WEAPON[this.weapon].color,
+            color: charged ? '#ffffff' : SHOT_LIGHT[this.weapon] || WEAPON[this.weapon].color,
             dx, dy, duration: this.recoilTimer,
         };
     }
@@ -2194,6 +2199,7 @@ export class Player {
         }
         if (impact && this._chainsawImpactCooldown <= 0) {
             particles.hitSpark(impact.x, impact.y, '#ffb040');
+            particles.hitStar(impact.x, impact.y);
             audio.sfx('crateHit');
             this.input.rumble?.(0.12, 0.3, 45);
             this._chainsawImpactCooldown = 6;
@@ -2331,7 +2337,7 @@ export class Player {
             // which is for combo-streak loss — different event).
             audio.sfx('grenadeFail');
             particles.floatingText(
-                this.x + this.w / 2, this.y - 4, 'NO GRENADES',
+                this.x + this.w / 2, this.textY(), 'NO GRENADES',
                 '#ff8050', 36, -0.5, 1);
             return;
         }
@@ -2486,7 +2492,7 @@ export class Player {
         // 32-frame animation tracked in _screamRings; ring sprite cycles
         // 1 → 2 → 3 → 4 over the lifetime so the ring visibly expands.
         this._screamRings = this._screamRings || [];
-        this._screamRings.push({ x: cx, y: cy, age: 0 });
+        this._screamRings.push({ x: cx, y: this.y + this.h - 28, age: 0 });     // out of his mouth
         // Procedural shockRing kept as a faint accent under the painted ring
         // for extra heft — particles ride over the painted edge softly.
         particles.shockRing(cx, cy, R - 12, 18, '#ffa0ff');
@@ -2585,8 +2591,9 @@ export class Player {
             if ((this._tearSpawnT = (this._tearSpawnT || 0) + 1) >= 8) {
                 this._tearSpawnT = 0;
                 this._tears.push({
-                    x: this.x + this.w / 2 - 4 + (Math.random() * 8 - 4),
-                    y: this.y + 14,
+                    x: this.x + this.w / 2 + this.facing * 7 + (Math.random() * 4 - 2),
+                    // From his painted eyes: 30 px up when he stands, lower with him.
+                    y: this.h > STAND_HEIGHT - 4 ? this.y + this.h - 30 : this._spritePose(camera).drawY + camera.viewY + 10,
                     vy: 0.6 + Math.random() * 0.3,
                     age: 0,
                 });
@@ -2843,7 +2850,7 @@ export class Player {
             audio.sfx('rpgImpact');
             // R646: prefer the painted RPG-impact FX pack; explosionFx falls
             // back to the stock fireball when fx_explosion_* isn't loaded.
-            particles.explosionFx(bx, by, 'fx_explosion', '#ff8030', 20);
+            particles.explosionFx(bx, by, 'fx_explosion', '#ff8030', 24);
             particles.shockRing(bx, by, 14, 16, '#ff5030');
             this.requestShake = Math.max(this.requestShake || 0, 2.2);
             // Splash damage — 24px radius, half the bullet's damage at edge,
@@ -2919,11 +2926,24 @@ export class Player {
         // Damage numbers on non-kill hits — only for high-HP targets (bosses /
         // miniboss). Grunts die in 1-2 hits, so a number would just be noise.
         // Helps players see chip-damage progress on long boss bars.
+        // One running total above the target while the hits keep coming: a label per
+        // bullet piled up into an orange smear.
         if (!killed && enemy.maxHp >= 8) {
-            const dmgLabel = bullet.damage >= 1 ? '-' + Math.round(bullet.damage) : '-' + bullet.damage.toFixed(1);
-            // Slight horizontal jitter so multi-hit bursts don't stack on one column
-            const jx = (Math.random() - 0.5) * 6;
-            particles.floatingText(bullet.x + jx, bullet.y - 2, dmgLabel, '#ff8050', 28, -0.7, 0);
+            const box = enemy.hurtBox?.() || enemy;
+            const x = box.x + box.w / 2, y = Math.max(box.y - 6, (this._cameraY || 0) + 48);
+            let f = enemy._dmgFloat;
+            // Texts come from a recycled pool, so this one may be someone else's by now.
+            if (!f?.alive || f.owner !== enemy || f.maxLife - f.life > 20) {
+                f = particles.floatingText(x, y, '', '#ff8050', 34, -0.25, 1);
+                f.owner = enemy;
+                f.total = 0;
+                enemy._dmgFloat = f;
+            }
+            f.total += bullet.damage;
+            f.text = '-' + Math.max(1, Math.round(f.total));
+            f.x = x;
+            f.y = Math.min(f.y, y);
+            f.life = Math.max(f.life, f.maxLife - 8);       // past the bounce of a new text
         }
         // Single-frame impact freeze on any non-kill hit so chip damage has
         // weight. Throttled by _impactFreezeCD (independent of fire cadence) so
@@ -2963,7 +2983,7 @@ export class Player {
         if (this.combo === 5 || this.combo === 10 || this.combo === 20 || this.combo === 30) {
             const tierSfx = this.combo >= 30 ? 'combo4' : this.combo >= 20 ? 'combo3' : this.combo >= 10 ? 'combo2' : 'combo';
             audio.sfx(tierSfx);
-            particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 14, this._comboLabel(), '#ffe070', 80, -0.4, 2);
+            particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 26, this._comboLabel(), '#ffe070', 80, -0.4, 2);
             const bonus = this.combo * 100;
             this.score += bonus;
             // Surface the bonus value so the player sees the milestone
@@ -2971,7 +2991,7 @@ export class Player {
             // y offset = -36 to clear the combo label (scale=2, ~12px tall
             // starting at y=-14); faster vy=-0.9 so it floats up out of
             // the way before the combo label finishes its intro bounce.
-            particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 36, '+' + bonus + ' BONUS', '#ff60ff', 70, -0.9, 1);
+            particles.floatingText(enemy.x + enemy.w / 2, enemy.y - 44, '+' + bonus + ' BONUS', '#ff60ff', 70, -0.9, 1);
             // Shock ring at enemy for the milestone — color matches combo tier
             const ringColor = this.combo >= 20 ? '#ff60ff' : this.combo >= 10 ? '#ff8050' : '#ffe070';
             particles.shockRing(enemy.x + enemy.w / 2, enemy.y + enemy.h / 2, 26, 18, ringColor);
@@ -2999,8 +3019,8 @@ export class Player {
             this.overchargeFlash = 24;
             audio.sfx('powerup');
             particles.weaponHitBurst(this.x + this.w / 2, this.y + this.h / 2, 'OVERCHARGE', '#ffd040');
-            particles.floatingText(this.x + this.w / 2, this.y - 12, 'OVERCHARGE!', '#ffd040', 70, -0.5, 1.6);
-            particles.shockRing(this.x + this.w / 2, this.y + this.h / 2, 30, 22, '#ffd040');
+            particles.floatingText(this.x + this.w / 2, this.textY(2), 'OVERCHARGE!', '#ffd040', 70, -0.5, 1.6);
+            particles.shockRing(this.x + this.w / 2, this.y + this.h - this._bodyMid(), 30, 22, '#ffd040');
             this.requestShake = Math.max(this.requestShake || 0, 4);
         }
     }
@@ -3014,7 +3034,7 @@ export class Player {
     pickup(type) {
         // Visual fanfare for ANY pickup — radial burst at Clippy's center
         const cx = this.x + this.w / 2;
-        const cy = this.y + this.h / 2;
+        const cy = this.y + this.h - this._bodyMid();
         const burstBurst = (color, count = 10) => {
             for (let i = 0; i < count; i++) {
                 const a = (i / count) * Math.PI * 2 + Math.random() * 0.2;
@@ -3031,7 +3051,7 @@ export class Player {
             audio.sfx('pickup');
             burstBurst('#50ff70');
             particles.shockRing(cx, cy, 18, 12, '#50ff70');
-            particles.floatingText(cx, this.y - 4, '+1 HP', '#50ff70', 55, -0.8, 1);
+            particles.floatingText(cx, this.textY(), '+1 HP', '#50ff70', 55, -0.8, 1);
             return;
         }
         if (type === '1UP') {
@@ -3043,7 +3063,7 @@ export class Player {
             // 1UP is a bigger deal — double ring (white core + gold flare)
             particles.shockRing(cx, cy, 18, 12, '#fff');
             particles.shockRing(cx, cy, 30, 18, '#ffe070');
-            particles.floatingText(cx, this.y - 4, '1 UP!', '#ffe070', 75, -0.7, 2);
+            particles.floatingText(cx, this.textY(2), '1 UP!', '#ffe070', 75, -0.7, 2);
             return;
         }
         // R223: CLIPPY_TAG (paperclip dog-tag) — counted collectible.
@@ -3059,7 +3079,7 @@ export class Player {
             burstBurst('#e0e0e8', 14);
             particles.shockRing(cx, cy, 22, 14, '#fff');
             particles.shockRing(cx, cy, 32, 18, '#a0a0b8');
-            particles.floatingText(cx, this.y - 4, 'CLIPPY TAG +500',
+            particles.floatingText(cx, this.textY(), 'CLIPPY TAG +500',
                                    '#e0e0e8', 80, -0.7, 1);
             return;
         }
@@ -3072,7 +3092,7 @@ export class Player {
             burstBurst('#ffd040', 14);
             particles.shockRing(cx, cy, 20, 14, '#fff');
             particles.shockRing(cx, cy, 30, 18, '#ffd040');
-            particles.floatingText(cx, this.y - 4, 'EXIT KEY', '#ffd040', 80, -0.7, 1);
+            particles.floatingText(cx, this.textY(), 'EXIT KEY', '#ffd040', 80, -0.7, 1);
             return;
         }
         if (type === 'GRENADE') {
@@ -3092,7 +3112,7 @@ export class Player {
             audio.sfx('pickup');
             burstBurst('#80ff40', 12);
             particles.shockRing(cx, cy, 18, 12, '#80ff40');
-            particles.floatingText(cx, this.y - 4,
+            particles.floatingText(cx, this.textY(),
                 gained > 0 ? `+${gained} GRENADE` : '+250',
                 '#80ff40', 60, -0.7, 1);
             return;
@@ -3104,7 +3124,7 @@ export class Player {
                 this.score += 250;
                 audio.sfx('pickup');
                 burstBurst('#ffe070', 10);
-                particles.floatingText(cx, this.y - 4, '+250', '#ffe070', 60, -0.7, 1);
+                particles.floatingText(cx, this.textY(), '+250', '#ffe070', 60, -0.7, 1);
                 return;
             }
             const w = WEAPON[type];
@@ -3114,7 +3134,7 @@ export class Player {
                     audio.sfx('powerup');
                     burstBurst(w.color, 12);
                     particles.shockRing(cx, cy, 20, 14, w.color);
-                    particles.floatingText(cx, this.y - 4,
+                    particles.floatingText(cx, this.textY(2),
                         'LV ' + this.weaponLevel + '!', w.color, 60, -0.7, 2);
                 } else {
                     // Already maxed — convert into score
@@ -3122,7 +3142,7 @@ export class Player {
                     audio.sfx('pickup');
                     burstBurst('#ffe070');
                     particles.shockRing(cx, cy, 16, 10, '#ffe070');
-                    particles.floatingText(cx, this.y - 4, '+500', '#ffe070', 50, -0.7, 1);
+                    particles.floatingText(cx, this.textY(), '+500', '#ffe070', 50, -0.7, 1);
                 }
             } else {
                 this.weapon = type;
@@ -3137,7 +3157,8 @@ export class Player {
                 particles.shockRing(cx, cy, 32, 20, '#fff');
                 // Weapon name in its own color — bigger scale
                 const label = type === 'MG' ? 'MACHINE' : type;
-                particles.floatingText(cx, this.y - 4, label, w.color, 80, -0.5, 2);
+                particles.floatingText(cx, this.textY(2), label, w.color, 80, -0.5, 2);
+                this._nameTimer = 80;   // keeps the HIDE sign off the same spot
                 // HUD glyph flash flag — read by hud.js
                 this.weaponPickupFlash = 30;
                 // R421: full-screen wash in the weapon's color so the swap
@@ -3186,7 +3207,7 @@ export class Player {
         }
         if (this.godMode) {
             this.iFrames = Math.max(this.iFrames, 12);
-            particles.floatingText(this.x + this.w / 2, this.y - 4, 'NOPE', '#80e0ff', 30);
+            particles.floatingText(this.x + this.w / 2, this.textY(), 'NOPE', '#80e0ff', 30);
             return;
         }
         // R180: shield absorb. If raised and charged, consume charge equal
@@ -3214,14 +3235,14 @@ export class Player {
                     this.x + this.w / 2, this.y + this.h / 2,
                     'SHIELD', '#80e0ff'
                 );
-                particles.floatingText(this.x + this.w / 2, this.y - 4, 'SHIELD!', '#ff8050', 36);
+                particles.floatingText(this.x + this.w / 2, this.textY(), 'SHIELD!', '#ff8050', 36);
                 // Light knockback on shatter so the player feels the break.
                 this.knockX = knockDir * 1.8;
                 this.vy = Math.min(this.vy, -2.0);
             } else {
                 if (typeof audio !== 'undefined') audio.sfx('bossHit');
                 particles.hitSpark(this.x + this.w / 2, this.y + this.h / 2, '#80e0ff');
-                particles.floatingText(this.x + this.w / 2, this.y - 4, 'BLOCK', '#80e0ff', 26);
+                particles.floatingText(this.x + this.w / 2, this.textY(), 'BLOCK', '#80e0ff', 26);
             }
             // Brief i-frames so the next overlapping bullet doesn't drain
             // multiple stacks in one frame.
@@ -3238,7 +3259,7 @@ export class Player {
             this.secondChanceUsed = true;
             this.hp = 1;
             this.bulletTimeFrames = 60;
-            particles.floatingText(this.x + this.w / 2, this.y - 4, 'CLOSE!', '#ff5050', 60);
+            particles.floatingText(this.x + this.w / 2, this.textY(), 'CLOSE!', '#ff5050', 60);
         }
         if (this.hp <= 0) {
             this.kill();
@@ -3273,7 +3294,7 @@ export class Player {
             this.weaponTimer = 0;
             this.weaponInventory = ['MG'];
             particles.floatingText(
-                this.x + this.w / 2, this.y - 10,
+                this.x + this.w / 2, this.textY(),
                 'LOST ' + lostWeapon, '#ff5050', 50, -0.4, 1
             );
         }
@@ -3302,7 +3323,7 @@ export class Player {
         // playerStart instead of decrementing lives.
         if (this.godMode) {
             this.iFrames = Math.max(this.iFrames, 30);
-            particles.floatingText(this.x + this.w / 2, this.y - 4, 'NOPE', '#80e0ff', 30);
+            particles.floatingText(this.x + this.w / 2, this.textY(), 'NOPE', '#80e0ff', 30);
             // Mark for game-layer respawn — uses a one-shot flag rather than
             // STATE.DIE so the death-fanfare animation doesn't play.
             this._godModeRespawn = true;
@@ -3356,7 +3377,7 @@ export class Player {
         const pool = isBoss ? CLIPPY_TAUNTS_BOSS : CLIPPY_TAUNTS_GRUNT;
         const line = pool[Math.floor(Math.random() * pool.length)];
         particles.floatingText(
-            this.x + this.w / 2, this.y - 4,
+            this.x + this.w / 2, this.textY(),
             line, isBoss ? '#ffe070' : '#80e0ff', 70, -0.45, 1,
         );
         this._tauntCooldown = TAUNT_COOLDOWN_F;
@@ -3388,6 +3409,28 @@ export class Player {
         return true;
     }
 
+    // One puff of the flamethrower. The sheet holds four flames for each of five ages, from
+    // the jet at the nozzle over tongues and clouds of fire to smoke. `n` counts them along
+    // the stream: it picks one, turns it over, and pushes it aside as it gets older.
+    _drawFlame(ctx, { x, y, vx, vy, age, n }) {
+        const sheet = sprites.images.get('fx_flames');
+        if (!sheet) return false;
+        const C = 20, speed = Math.hypot(vx, vy) || 1;
+        const late = age + n * 5 % 7;       // the ages blend into each other
+        const row = late < 11 ? 0 : late < 22 ? 1 : late < 35 ? 2 : age < 47 ? 3 : 4;
+        const lick = options.get('reducedMotion') ? 0 : age >> 2;
+        const aside = [0, 1.6, -1.2, 0.8, -2, 1.2, -0.6][n % 7] * Math.min(1.4, age / 16);
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = row < 4 ? 1 : Math.max(0, 0.7 - (age - 47) * 0.05);
+        ctx.translate(Math.round(x - vy / speed * aside), Math.round(y + vx / speed * aside));
+        ctx.rotate(Math.atan2(vy, vx) + (row > 2 ? (n * 3 % 4) * Math.PI / 2 : 0));
+        if ((n * 5 >> 1) & 1) ctx.scale(1, -1);
+        ctx.drawImage(sheet, (n * 7 + lick) % 4 * C, row * C, C, C, -C / 2, -C / 2, C, C);
+        ctx.restore();
+        return true;
+    }
+
     // ---------- drawing ----------
     // The body can skip a frame (i-frame flicker) or be hidden (ducked in water).
     // His shots, aim and shield must not go with it, so they are drawn apart.
@@ -3400,19 +3443,31 @@ export class Player {
     }
 
     _drawBody(ctx, camera, level) {
+        // Plates with words stand clear of his painted head and inside the screen. While
+        // one is up, texts that rise from him start above it (see textY).
+        this._plateUp = false;
+        const py = Math.round(this.y + this.h - 55 - camera.viewY);
+        const plateX = (w) => {
+            this._plateUp = true;
+            return Math.round(Math.max(w / 2 + 2, Math.min(GAME.W - 2 - w / 2, this.x + this.w / 2 - camera.viewX)));
+        };
+        // One at a time: the name of a weapon just picked up, then HIDE or POUNCE, then his remarks.
+        const naming = this._nameTimer > 0;
+        const canHide = level && !naming && this.state !== STATE.COVER && this.onGround && this._coverNearby(level);
+        const canPounce = (this.grassHidden || this.waterHidden || this.state === STATE.COVER)
+            && this._pounceTarget && this.state !== STATE.POUNCE;
         // R217: idle bark bubble. Renders BEFORE other prompts so the
         // POUNCE / cover prompts (which are conditional on enemy state)
         // can paint over it without flicker if the situation changes
         // mid-bark. Fades in over the first 12f, holds, fades out over
         // the last 24f.
-        if (this._idleBarkTimer > 0 && this._idleBarkText) {
-            const px = Math.round(this.x + this.w / 2 - camera.viewX);
-            const py = Math.round(this.y - 20 - camera.viewY);
+        if (this._idleBarkTimer > 0 && this._idleBarkText && !naming && !canHide && !canPounce) {
+            const w = this._idleBarkText.length * 6 + 8;
+            const px = plateX(w);
             const t = this._idleBarkTimer;
             const fadeIn = Math.min(1, (IDLE_BARK_DURATION - t) / 12);
             const fadeOut = Math.min(1, t / 24);
             const a = Math.min(fadeIn, fadeOut);
-            const w = this._idleBarkText.length * 6 + 8;
             ctx.save();
             ctx.globalAlpha = a * 0.9;
             ctx.fillStyle = 'rgba(12, 8, 20, 0.9)';
@@ -3420,8 +3475,8 @@ export class Player {
             ctx.fillStyle = '#a890b0';
             ctx.fillRect(px - w / 2, py - 2, w, 1);
             ctx.fillRect(px - w / 2, py + 8, w, 1);
-            // tail anchored to Clippy's head
-            ctx.fillRect(px - 1, py + 9, 2, 1);
+            // tail anchored to Clippy's head, wherever the edge of the screen pushed the plate
+            ctx.fillRect(Math.round(this.x + this.w / 2 - camera.viewX) - 1, py + 9, 2, 1);
             drawText(ctx, this._idleBarkText, px, py + 1, '#ffe070', 1, 'center');
             ctx.restore();
         }
@@ -3431,20 +3486,19 @@ export class Player {
         // clear "release now" tell.
         if (this._chargeTimer > 0) {
             const px = Math.round(this.x + this.w / 2 - camera.viewX);
-            const py = Math.round(this.y + this.h / 2 - camera.viewY);
+            const py = Math.round(this.y + this.h - this._bodyMid() - camera.viewY);
             const t = Math.min(1, this._chargeTimer / 45);
             // Outer radius starts wide and tightens toward Clippy as
             // charge fills. Once full, locks at min radius and pulses.
             const baseR = this._chargeActive
-                ? 16 + Math.sin(this._chargeTimer * 0.4) * 2
-                : 24 - t * 8;
+                ? 20 + Math.sin(this._chargeTimer * 0.4) * 2
+                : 28 - t * 8;
             ctx.save();
             ctx.globalAlpha = this._chargeActive ? 0.85 : 0.4 + t * 0.4;
-            ctx.strokeStyle = this._chargeActive ? '#ffffff' : '#ffe070';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.arc(px, py, baseR, 0, Math.PI * 2);
-            ctx.stroke();
+            ctx.fillStyle = this._chargeActive ? '#ffffff' : '#ffe070';
+            ctx.translate(px, py);
+            ctx.fill(particles.ringPath(baseR));   // whole pixels, like the art
+            ctx.translate(-px, -py);
             // Inner tick marks orbiting the ring — sells "energy."
             const tickCount = 4;
             for (let i = 0; i < tickCount; i++) {
@@ -3459,9 +3513,8 @@ export class Player {
         // Cover prompt: a pulsing "↑ HIDE" hint above the player when they're
         // near a cover tile and not already in cover. Drawn FIRST so it sits
         // behind the player sprite — feels less HUD-ish, more diegetic.
-        if (level && this.state !== STATE.COVER && this.onGround && this._coverNearby(level)) {
-            const px = Math.round(this.x + this.w / 2 - camera.viewX);
-            const py = Math.round(this.y - 24 - camera.viewY);
+        if (canHide) {
+            const px = plateX(44);
             const pulse = (Math.sin(performance.now() * 0.012) + 1) * 0.5;
             ctx.save();
             ctx.globalAlpha = 0.55 + pulse * 0.35;
@@ -3476,10 +3529,8 @@ export class Player {
         // Pounce prompt: when player is hidden AND a pounce target is in
         // range, show a pulsing cyan "C POUNCE" hint so they discover the move.
         // Cyan palette matches the parry-tier visual language.
-        const hiddenForPrompt = this.grassHidden || this.waterHidden || this.state === STATE.COVER;
-        if (hiddenForPrompt && this._pounceTarget && this.state !== STATE.POUNCE) {
-            const px = Math.round(this.x + this.w / 2 - camera.viewX);
-            const py = Math.round(this.y - 36 - camera.viewY);
+        if (canPounce) {
+            const px = plateX(52);
             const pulse = (Math.sin(performance.now() * 0.018) + 1) * 0.5;
             ctx.save();
             ctx.globalAlpha = 0.6 + pulse * 0.4;
@@ -3502,8 +3553,7 @@ export class Player {
             && !options.get('showReady')
             && !hiddenForPrompt && this.state !== STATE.POUNCE
             && this.state !== STATE.DIE) {
-            const px = Math.round(this.x + this.w / 2 - camera.viewX);
-            const py = Math.round(this.y - 24 - camera.viewY);
+            const px = plateX(48);
             const pulse = (Math.sin(performance.now() * 0.014) + 1) * 0.5;
             ctx.save();
             ctx.globalAlpha = 0.65 + pulse * 0.35;
@@ -3562,8 +3612,8 @@ export class Player {
             // torso, not the bbox center (else wide fire frames drift ~3px).
             const aCoreDX = getFrameAnchorX(a.frame) * (a.facing < 0 ? 1 : -1);
             const acx = a.x + this.w / 2 - camera.viewX + aCoreDX;
-            const acy = a.y + this.h - aDims.h / 2 - camera.viewY + 1;
-            const aAlpha = (1 - a.age / 14) * 0.55;
+            const acy = a.y + this.h - aDims.h / 2 - camera.viewY + 1 + (playerFrameData.get(a.frame)?.footOffset || 0);
+            const aAlpha = (1 - a.age / 14) * 0.3;
             if (aAlpha <= 0.03) continue;
             const drawX = Math.round(acx - aDims.w / 2);
             const drawY = Math.round(acy - aDims.h / 2);
@@ -3613,54 +3663,47 @@ export class Player {
             const t = this.overchargeFlash / 24;
             ctx.save();
             ctx.globalAlpha = 0.5 * t;
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(bcx, bcy, 8 + (1 - t) * 30, 0, Math.PI * 2);
-            ctx.stroke();
+            ctx.fillStyle = '#ffffff';
+            ctx.translate(bcx, bcy);
+            ctx.fill(particles.ringPath(8 + (1 - t) * 30, 2));
             ctx.restore();
         }
 
-        // Ducked in swamp water — replace sprite with surface ripple + tiny periscope head
-        if (this.waterHidden) {
-            const surfX = Math.round(this.x + this.w / 2 - camera.viewX);
-            const surfY = Math.round(this.y + this.h - 6 - camera.viewY);
-            // Two concentric ripple rings
-            ctx.strokeStyle = 'rgba(122,240,191,0.65)';
-            ctx.lineWidth = 1;
-            ctx.beginPath(); ctx.arc(surfX, surfY, 5, 0, Math.PI * 2); ctx.stroke();
-            ctx.strokeStyle = 'rgba(122,240,191,0.35)';
-            ctx.beginPath(); ctx.arc(surfX, surfY, 9, 0, Math.PI * 2); ctx.stroke();
-            // Just the tip of Clippy's clip visible above water — two grey pixels
-            ctx.fillStyle = '#a0a0b0';
-            ctx.fillRect(surfX - 1, surfY - 3, 2, 1);
-            ctx.fillRect(surfX, surfY - 4, 1, 1);
-            return;
-        }
-
-        // Wading in water — render Clippy with lower body cut off + splash
-        // particles at feet. R373: the early `return` here ATE bullet
-        // rendering, weapon arm rendering, crosshair, recoil decay — Clippy
-        // looked like he was shooting but no bullets/muzzle ever appeared
-        // because the rest of draw() was skipped. Use a flag instead: paint
-        // the wading-body now, then SKIP only the regular sprite draw below,
-        // letting everything else (bullets, arm, crosshair, decay) run.
+        // In the swamp his picture ends at the surface; what is under it only shimmers through.
+        const wading = this.inWater && this.waterFeet;
         let waded = false;
-        if (this.inWater && this.waterFeet) {
-            const surfY = Math.round(this.y + this.h - 6 - camera.viewY);
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(0, 0, GAME.W, surfY + 1);
-            ctx.clip();
-            const drawX = Math.round(cx - dims.w / 2);
-            const drawY = Math.round(cy - dims.h / 2);
-            drawClippyFrame(ctx, frame, drawX, drawY, this.facing < 0);
-            ctx.restore();
-            // Surface line at waist
+        if (this.waterHidden || wading) {
+            let surface = Math.floor((this.y + this.h - 2) / GAME.TILE) * GAME.TILE;
+            while (level?.isWater?.(this.x + this.w / 2, surface - 1)) surface -= GAME.TILE;
+            const surfY = Math.round(surface - camera.viewY), surfX = Math.round(this.x + this.w / 2 - camera.viewX);
+            // Ducked: only his loop, bandana and eyes look out, no gun.
+            const head = `r720_${this.character === 'bonzi' ? 'bonzi' : 'clippy'}_crouch`;
+            const shown = this.waterHidden && sprites.has(head) ? { ...pose, frame: head, dims: spriteDims(head),
+                drawX: Math.round(surfX - spriteDims(head).w / 2 + getFrameAnchorX(head) * (this.facing < 0 ? 1 : -1)) } : pose;
+            const drawY = this.waterHidden ? surfY - 13 : pose.drawY;
+            const half = (top, bottom, alpha) => {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(0, top, GAME.W, bottom - top);
+                ctx.clip();
+                ctx.globalAlpha *= alpha;
+                if (alpha < 1) sprites.draw(ctx, shown.frame, shown.drawX, drawY, this.facing < 0);
+                else this._drawLit(ctx, camera, level, shown, drawY);
+                ctx.restore();
+            };
+            if (wading && !this.waterHidden) half(surfY + 1, GAME.H, 0.3);
+            half(0, surfY + 1, 1);
+            this._waterTick = (this._waterTick || 0) + 0.2;
             ctx.fillStyle = '#7af0bf';
-            ctx.globalAlpha = 0.45 + Math.sin(this._waterTick = (this._waterTick || 0) + 0.2) * 0.2;
-            ctx.fillRect(Math.round(cx) - 8, surfY, 16, 1);
+            ctx.globalAlpha = 0.45 + Math.sin(this._waterTick) * 0.2;
+            ctx.fillRect(surfX - 9, surfY, 18, 1);
+            if (this.waterHidden) {     // one ripple tells that he is hiding
+                ctx.fillRect(surfX - 15 - Math.round(Math.sin(this._waterTick * 0.5) * 2), surfY + 2, 6, 1);
+                ctx.fillRect(surfX + 9 + Math.round(Math.sin(this._waterTick * 0.5) * 2), surfY + 2, 6, 1);
+            }
             ctx.globalAlpha = 1;
+            if (this.waterHidden) return;
+            // R373: shots, aim and recoil below still have to run.
             waded = true;
         }
 
@@ -3697,142 +3740,7 @@ export class Player {
                 drawClippyFrame(ctx, frame, drawX, drawY, this.facing < 0);
             }
         } else if (!waded) {   // R373: skip body re-draw when wading already drew clipped body
-            const drawX = Math.round(cx - dims.w / 2);
-            const drawY = pose.drawY;
-            if (pose.scaleY !== 1) {
-                const sx = pose.scaleX, sy = pose.scaleY;
-                ctx.save();
-                // Anchor at feet so the squash compresses toward the ground,
-                // not the center.
-                const feetX = drawX + dims.w / 2;
-                const feetY = drawY + dims.h;
-                ctx.translate(feetX, feetY);
-                ctx.scale(sx, sy);
-                ctx.translate(-feetX, -feetY);
-                drawClippyFrame(ctx, frame, drawX, drawY, this.facing < 0);
-                ctx.restore();
-            } else {
-                // R344: when hiding in cover, fade Clippy out as he 'steps
-                // inside' the door/cave. After 15 frames he's at 25% alpha
-                // so the player can still see his position without him
-                // visually standing in front of the cover prop.
-                if (this.state === STATE.COVER) {
-                    const ct = this._coverT || 0;
-                    const fadeT = Math.min(15, ct);
-                    const alpha = 1 - (fadeT / 15) * 0.75;
-                    ctx.save();
-                    ctx.globalAlpha = alpha;
-                    drawClippyFrame(ctx, frame, drawX, drawY, this.facing < 0);
-                    ctx.restore();
-                } else {
-                    drawClippyFrame(ctx, frame, drawX, drawY, this.facing < 0);
-                }
-            }
-
-            // R199: procedural leg overlay removed. User feedback:
-            // "stop with anything procedural. we need sprites." The real
-            // run cycle frames are queued at Local Howl (4-frame sheet)
-            // and will be wired into run_1..run_4 via the manifest when
-            // the painted asset lands.
-
-            // Per-stage rim light: thin colored wash on the side of the
-            // sprite facing the dominant scene light source.
-            //
-            // R178: previous implementation used `source-atop` + a fillRect
-            // bounded by the sprite's rect, expecting the composite mode to
-            // limit paint to actual sprite pixels. But source-atop on the
-            // main canvas paints against EVERY non-transparent destination
-            // pixel — which includes the painted background. With a thin
-            // sprite like Clippy that has lots of transparent space inside
-            // its bounding box, the rim band rendered as a translucent
-            // colored COLUMN running the full sprite height (a "blue strip"
-            // alongside the player in jungle, red in founder, etc.).
-            //
-            // Fix: stamp the silhouette in the rim color, offset by 1px on
-            // the lit side. The silhouette mask is built off the sprite's
-            // own pixels, so the rim only lands on real Clippy outline.
-            // Sells the same lit-edge effect without bleeding onto bg.
-            const rim = level ? RIM_BY_THEME[level.data.theme] : null;
-            if (rim) {
-                ctx.save();
-                ctx.globalAlpha = rim.alpha;
-                sprites.drawSilhouette(ctx, frame, rim.color,
-                    drawX + (rim.side > 0 ? 1 : -1),
-                    drawY,
-                    this.facing < 0);
-                if (rim.top) {
-                    ctx.globalAlpha = rim.alpha * 0.7;
-                    sprites.drawSilhouette(ctx, frame, rim.color,
-                        drawX, drawY - 1, this.facing < 0);
-                }
-                ctx.restore();
-            }
-
-            // Low-HP red rim wash — when below 30% HP and not in iframes,
-            // paint a pulsing red tint over the sprite. R178: same fix as
-            // the rim-light bug above — stamp the silhouette in red rather
-            // than fillRect+source-atop, so the wash stays on actual sprite
-            // pixels instead of bleeding onto the painted background.
-            if (this.hp > 0 && this.hp <= this.maxHp * 0.3 && this.iFrames === 0) {
-                const beat = (Math.sin(performance.now() * 0.013) + 1) * 0.5;
-                ctx.save();
-                ctx.globalAlpha = 0.18 + beat * 0.32;
-                sprites.drawSilhouette(ctx, frame, '#ff3030', drawX, drawY, this.facing < 0);
-                ctx.restore();
-            }
-
-            // R418: RAGE overlay — alternating red/white silhouette flash at
-            // 6Hz + an outward glow halo so Clippy reads as "ON FIRE." Late
-            // in the rage window the glow fades to telegraph "almost over."
-            if (this.rageFrames > 0) {
-                const t = this.rageFrames / this.rageMaxFrames;        // 1 → 0
-                const tail = Math.min(1, this.rageFrames / 45);         // last 45f fades
-                const phase = (performance.now() * 0.025) | 0;
-                const flashCol = (phase % 2 === 0) ? '#ff2020' : '#ffffff';
-                ctx.save();
-                ctx.globalAlpha = 0.55 * tail;
-                sprites.drawSilhouette(ctx, frame, flashCol, drawX, drawY, this.facing < 0);
-                ctx.restore();
-                // Soft radial glow halo — additive
-                ctx.save();
-                ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = (0.3 + 0.2 * Math.sin(performance.now() * 0.02)) * tail;
-                ctx.fillStyle = '#ff4020';
-                ctx.beginPath();
-                ctx.arc(this.x + this.w / 2 - this._cameraX, this.y + this.h / 2 - this._cameraY,
-                        this.h * 0.95, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.restore();
-            }
-
-            // Muzzle-flash light cast: while firing, paint a weapon-colored
-            // wash over the sprite from the muzzle outward. Uses 'lighter'
-            // so the wash adds to the existing pixels instead of replacing.
-            // Decays with recoilTimer so it pulses with each shot.
-            if (this.recoilTimer > 0 && this._shotRecoil
-                && this._shotRecoil.weapon !== 'CHAINSAW' && !options.get('reducedMotion')) {
-                const flashT = Math.min(1, this.recoilTimer / this._shotRecoil.duration);
-                const hex = parseInt(this._shotRecoil.color.slice(1), 16);
-                const rgb = `${hex >> 16},${(hex >> 8) & 255},${hex & 255}`;
-                const muzzle = this._muzzleWorldPos(camera);
-                const muzzleX = muzzle.x - camera.viewX;
-                const muzzleY = muzzle.y - camera.viewY;
-                ctx.save();
-                // Clip to the sprite's rect + a couple pixels of bleed so the
-                // wash only colors the player and doesn't bleed onto the bg.
-                ctx.beginPath();
-                ctx.rect(drawX - 1, drawY - 1, dims.w + 2, dims.h + 2);
-                ctx.clip();
-                ctx.globalCompositeOperation = 'lighter';
-                const grad = ctx.createRadialGradient(muzzleX, muzzleY, 0, muzzleX, muzzleY, 22);
-                const a = (0.55 * flashT).toFixed(3);
-                grad.addColorStop(0, `rgba(${rgb},${a})`);
-                grad.addColorStop(0.5, `rgba(${rgb},${(0.30 * flashT).toFixed(3)})`);
-                grad.addColorStop(1, `rgba(${rgb},0)`);
-                ctx.fillStyle = grad;
-                ctx.fillRect(drawX - 1, drawY - 1, dims.w + 2, dims.h + 2);
-                ctx.restore();
-            }
+            this._drawLit(ctx, camera, level, pose, pose.drawY);
         }
 
         // The painted pose owns the gun; its muzzle metadata also anchors fire.
@@ -3888,6 +3796,99 @@ export class Player {
         }
     }
 
+    // His picture and every light that falls on it, all squashed together on landing.
+    _drawLit(ctx, camera, level, pose, drawY) {
+        const { frame, dims, drawX } = pose;
+        const flip = this.facing < 0, calm = options.get('reducedMotion');
+        const solid = ctx.globalAlpha;      // less than 1 while he fades out after a swap: his light goes with him
+        ctx.save();
+        if (pose.scaleY !== 1) {
+            // Anchor at feet so the squash compresses toward the ground,
+            // not the center.
+            const feetX = drawX + dims.w / 2, feetY = drawY + dims.h;
+            ctx.translate(feetX, feetY);
+            ctx.scale(pose.scaleX, pose.scaleY);
+            ctx.translate(-feetX, -feetY);
+        }
+        // R344: when hiding in cover, fade Clippy out as he 'steps
+        // inside' the door/cave. After 15 frames he's at 25% alpha
+        // so the player can still see his position without him
+        // visually standing in front of the cover prop.
+        if (this.state === STATE.COVER) {
+            ctx.globalAlpha = solid * (1 - (Math.min(15, this._coverT || 0) / 15) * 0.6);
+            drawClippyFrame(ctx, frame, drawX, drawY, flip);
+            ctx.restore();
+            return;
+        }
+        // R418: RAGE. A soft glow behind him, then a red and white rim: he is on
+        // fire, and still himself. The last 45 frames fade, "almost over".
+        const rage = Math.min(1, this.rageFrames / 45);
+        if (rage > 0) {
+            const glow = sprites.halo('#ff4020', 30), beat = calm ? 0.8 : 0.7 + 0.2 * Math.sin(performance.now() * 0.02);
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = solid * beat * rage;
+            ctx.drawImage(glow, Math.round(pose.pivotX) - 30, Math.round(this.y + this.h - this._bodyMid() - camera.viewY) - 30);
+            ctx.restore();
+        }
+        drawClippyFrame(ctx, frame, drawX, drawY, flip);
+
+        const rim = level && (RIM_BY_THEME[level.data.theme] || RIM_NEUTRAL);
+        if (rim) {
+            ctx.globalAlpha = solid * (rim.alpha || RIM_ALPHA);
+            sprites.drawEdge(ctx, frame, rim.color, rim.side + 't', drawX, drawY, flip);
+        }
+        if (rage > 0) {
+            ctx.globalAlpha = solid * rage;
+            sprites.drawEdge(ctx, frame, !calm && ((performance.now() / 125) & 1) ? '#ffffff' : '#ff3020', 'lrtb', drawX, drawY, flip);
+        } else if (this.hp > 0 && this.hp <= this.maxHp * 0.3 && this.iFrames === 0) {
+            // Low health: his edge pulses red.
+            const beat = (Math.sin(performance.now() * 0.013) + 1) * 0.5;
+            ctx.globalAlpha = solid * (0.35 + beat * 0.6);
+            sprites.drawEdge(ctx, frame, '#ff3030', 'lrtb', drawX, drawY, flip);
+        }
+
+        // Muzzle light: every shot lights his body and gun from the barrel outward,
+        // and nothing around him. Decays with recoilTimer, so it pulses with each shot.
+        const picture = sprites.images.get(frame);    // none while he is only a drawn stand-in
+        if (picture && this.recoilTimer > 0 && this._shotRecoil && this._shotRecoil.weapon !== 'CHAINSAW' && !calm) {
+            const flashT = Math.min(1, this.recoilTimer / this._shotRecoil.duration);
+            const hex = parseInt(this._shotRecoil.color.slice(1), 16);
+            const rgb = `${hex >> 16},${(hex >> 8) & 255},${hex & 255}`;
+            const tip = getFrameMuzzle(frame) || [dims.w, dims.h / 2];
+            const c = (lightCanvas ||= document.createElement('canvas')), g = c.getContext('2d');
+            if (c.width < dims.w || c.height < dims.h) { c.width = Math.max(128, dims.w); c.height = Math.max(128, dims.h); }
+            g.globalCompositeOperation = 'source-over';
+            g.clearRect(0, 0, dims.w, dims.h);
+            g.drawImage(picture, 0, 0);
+            g.globalCompositeOperation = 'source-in';
+            const grad = g.createRadialGradient(tip[0], tip[1], 0, tip[0], tip[1], 34);
+            grad.addColorStop(0, `rgba(${rgb},${(0.42 * flashT).toFixed(3)})`);
+            grad.addColorStop(0.45, `rgba(${rgb},${(0.15 * flashT).toFixed(3)})`);
+            grad.addColorStop(1, `rgba(${rgb},0)`);
+            g.fillStyle = grad;
+            g.fillRect(0, 0, dims.w, dims.h);
+            ctx.globalAlpha = solid;
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.imageSmoothingEnabled = false;
+            ctx.translate(drawX + (flip ? dims.w : 0), drawY);
+            if (flip) ctx.scale(-1, 1);
+            ctx.drawImage(c, 0, 0, dims.w, dims.h, 0, 0, dims.w, dims.h);
+        }
+        ctx.restore();
+    }
+
+    // Where a text goes that must not lie across his face: `scale` 2 for double-size letters.
+    textY(scale = 1) {
+        return this.y + this.h - 42 - (scale > 1 ? 15 : 8) - (this._plateUp ? 14 : 0);
+    }
+
+    // Half the height he is painted at, up from his soles. The hit box only covers his
+    // lower half, so its middle is his knees.
+    _bodyMid() {
+        return this.h > STAND_HEIGHT - 4 ? 20 : this.h > PRONE_HEIGHT ? 14 : 9;
+    }
+
     // Aim reticle, shots, grenades and shield bubble.
     _drawOverlays(ctx, camera) {
         // Aim crosshair at actual cursor. The lead-line from player-to-cursor
@@ -3911,6 +3912,12 @@ export class Player {
             ctx.fillRect(cx + 4, cy - 4, 1, 1);
             ctx.fillRect(cx - 4, cy + 4, 1, 1);
             ctx.fillRect(cx + 4, cy + 4, 1, 1);
+            // A dark edge first: bare red ticks vanished on the red and brown stages.
+            ctx.fillStyle = '#1a0500';
+            ctx.fillRect(cx - 5, cy - 1, 5, 3);
+            ctx.fillRect(cx + 1, cy - 1, 5, 3);
+            ctx.fillRect(cx - 1, cy - 5, 3, 5);
+            ctx.fillRect(cx - 1, cy + 1, 3, 5);
             ctx.fillStyle = '#ff5050';
             ctx.fillRect(cx - 4, cy, 3, 1);
             ctx.fillRect(cx + 2, cy, 3, 1);
@@ -3936,6 +3943,11 @@ export class Player {
             ctx.fillRect(ax + 4, ay - 4, 1, 1);
             ctx.fillRect(ax - 4, ay + 4, 1, 1);
             ctx.fillRect(ax + 4, ay + 4, 1, 1);
+            ctx.fillStyle = '#1a0500';
+            ctx.fillRect(ax - 4, ay - 1, 4, 3);
+            ctx.fillRect(ax + 1, ay - 1, 4, 3);
+            ctx.fillRect(ax - 1, ay - 4, 3, 4);
+            ctx.fillRect(ax - 1, ay + 1, 3, 4);
             ctx.fillStyle = '#ff5050';
             ctx.fillRect(ax - 3, ay, 2, 1);
             ctx.fillRect(ax + 2, ay, 2, 1);
@@ -3946,9 +3958,29 @@ export class Player {
         }
 
         // Bullets
+        const tip = this.bullets.length ? this._muzzleWorldPos(camera) : null;
+        let flame = null;       // the one drawn before, for what burns between the two
         for (const b of this.bullets) {
             const shown = tracerPos(b);
             if (!shown) continue;   // still inside the painted barrel
+            // He runs half as fast as a bullet flies and nearly as fast as fire: whatever he
+            // shoots shows once it is clear of the gun he points that way. Rockets and flames gain
+            // on him too slowly for that: they begin on the barrel.
+            if (!b.banana && !b._decorative && !b.stuck) {
+                const speed = Math.hypot(b.vx, b.vy) || 1, ux = b.vx / speed, uy = b.vy / speed;
+                const ahead = (shown.x - tip.x) * ux + (shown.y - tip.y) * uy;
+                if (ahead < ({ HOMING: -14, FLAME: -7 }[b.weapon] ?? 2) && ahead > -40 && ux * this.aim.x + uy * this.aim.y > 0.7) continue;
+            }
+            // Fire is hardly faster than he runs. Aimed at a slant it would rise beside the gun:
+            // the first stretch of the stream bends from the muzzle into its own way.
+            if (b.weapon === 'FLAME' && !b._decorative && !b.stuck) {
+                const speed = Math.hypot(b.vx, b.vy) || 1, ux = b.vx / speed, uy = b.vy / speed;
+                const ahead = (shown.x - tip.x) * ux + (shown.y - tip.y) * uy, k = 1 - Math.max(0, Math.min(1, ahead / 30));
+                if (ahead > -40 && ux * this.aim.x + uy * this.aim.y > 0.7) {
+                    shown.x -= (shown.x - tip.x - ahead * ux) * k;
+                    shown.y -= (shown.y - tip.y - ahead * uy) * k;
+                }
+            }
             const trailX = shown.x - b.x, trailY = shown.y - b.y;
             const bx = Math.round(shown.x - camera.viewX);
             const by = Math.round(shown.y - camera.viewY);
@@ -4014,23 +4046,20 @@ export class Player {
                 ctx.fillStyle = '#fff';
                 ctx.fillRect(bx, by, 1, 1);
             } else if (b.weapon === 'THUNDER') {
-                drawThunderBolt(ctx, b, camera, options.get('reducedMotion'));
+                // It stays on the barrel while he moves on, as long as he points that way.
+                const ox = b.boltX - b.chainStartX, oy = b.boltY - b.chainStartY, nx = b.boltX - tip.x, ny = b.boltY - tip.y, far = Math.hypot(nx, ny);
+                const held = nx * ox + ny * oy > 0.9 * far * Math.hypot(ox, oy) && nx * this.aim.x + ny * this.aim.y > 0.7 * far;
+                drawThunderBolt(ctx, b, camera, options.get('reducedMotion'), sprites.images.get('fx_spark_cold_2'), held ? tip : null);
             } else if (b.weapon === 'FLAME') {
-                // R646: animated painted flame-puff loop if present. Each puff
-                // gets a per-bullet phase offset (b.fxPhase, set once below) so
-                // the stream isn't all on the same frame, then advances on a
-                // ~70ms cadence through whatever fx_flame_* frames exist.
-                if (sprites.has('fx_flame_1')) {
-                    const frames = ['fx_flame_1', 'fx_flame_2', 'fx_flame_3', 'fx_flame_4']
-                        .filter(k => sprites.has(k));
-                    if (frames.length) {
-                        if (b.fxPhase === undefined) b.fxPhase = (Math.random() * frames.length) | 0;
-                        const idx = (Math.floor(performance.now() / 70) + b.fxPhase) % frames.length;
-                        if (this._drawProjectileSprite(ctx, frames[idx], bx, by, b.vx, b.vy)) {
-                            continue;
-                        }
-                    }
+                // One stream of fire: between a puff and the one fired before it burns
+                // another, and no two neighbours look alike.
+                b.puff ??= this._puffs = (this._puffs || 0) + 1;
+                const puff = { x: shown.x - camera.viewX, y: shown.y - camera.viewY, vx: b.vx, vy: b.vy, age: 60 - (b.life ?? 60), n: 2 * b.puff };
+                if (flame?.n === puff.n - 2 && Math.hypot(flame.x - puff.x, flame.y - puff.y) < 24) {
+                    this._drawFlame(ctx, { x: (flame.x + puff.x) / 2, y: (flame.y + puff.y) / 2, vx: flame.vx + b.vx, vy: flame.vy + b.vy, age: (flame.age + puff.age) / 2, n: puff.n - 1 });
                 }
+                flame = puff;
+                if (this._drawFlame(ctx, puff)) continue;
                 // Soft flame puff
                 ctx.fillStyle = b.color;
                 ctx.globalAlpha = 0.6;
@@ -4088,8 +4117,8 @@ export class Player {
                 // R646: shared painted bullet sprite for MG/SPREAD/SHOTGUN.
                 if ((b.weapon === 'MG' || b.weapon === 'SPREAD' || b.weapon === 'SHOTGUN')
                     && sprites.has('proj_bullet')) {
-                    const bKey = (sprites.has('proj_bullet_2') && (Math.floor((b.life || 0) / 2) % 2 === 0))
-                        ? 'proj_bullet_2' : 'proj_bullet';
+                    // The bright one only: the dark red flicker frame got lost on red stages.
+                    const bKey = sprites.has('proj_bullet_2') ? 'proj_bullet_2' : 'proj_bullet';
                     if (this._drawProjectileSprite(ctx, bKey, bx, by, b.vx, b.vy)) {
                         continue;
                     }
@@ -4132,68 +4161,27 @@ export class Player {
             }
         }
 
-        // Thrown grenades — pixel-art M67 pineapple. Drawn as a 7x9 oval
-        // body in olive-drab with darker grooves, silver lever along one
-        // side, and a pin ring on top. Whole sprite rotates with `g.spin`
-        // so it tumbles through the air. Blinks red+yellow in the final
-        // 15 frames before detonation.
+        // Thrown grenades: the picture of the pickup, tumbling in quarter turns so its
+        // pixels stay whole. It blinks red in the final 15 frames before detonation.
         for (const g of this.thrownGrenades) {
             const gx = Math.round(g.x - camera.viewX);
             const gy = Math.round(g.y - camera.viewY);
             const blink = g.fuse < 15 && Math.floor(g.fuse / 3) % 2 === 0;
-            // Palette — blink overrides body color so the tell is unmissable
-            const dark = blink ? '#a02020' : '#2a3818';
-            const body = blink ? '#ff5050' : '#506030';
-            const mid  = blink ? '#ffa040' : '#647540';
-            const hi   = blink ? '#ffe070' : '#8aa050';
-            const metal = '#b8b8c0';
-            const metalHi = '#e8e8f0';
+            const img = sprites.images.get('pickup_grenade');
+            if (!img) {
+                ctx.fillStyle = blink ? '#ff5050' : '#506030';
+                ctx.fillRect(gx - 3, gy - 4, 6, 8);
+                continue;
+            }
             ctx.save();
+            ctx.imageSmoothingEnabled = false;
             ctx.translate(gx, gy);
-            ctx.rotate(g.spin);
-            // Body — 7x9 oval. Outline with `dark` then fill with `body`.
-            // Drawn as fillRect rows for crisp pixel shape.
-            // Row layout (relative to center):
-            //   -4: . X X X .       outline cap
-            //   -3: X . . . X
-            //   -2: X . . . X
-            //   -1: X . . . X
-            //    0: X . . . X       widest row
-            //    1: X . . . X
-            //    2: X . . . X
-            //    3: X . . . X
-            //    4: . X X X .       outline cap
-            // Outline
-            ctx.fillStyle = dark;
-            ctx.fillRect(-2, -5, 4, 1);     // top cap
-            ctx.fillRect(-2,  4, 4, 1);     // bottom cap
-            ctx.fillRect(-3, -4, 1, 8);     // left
-            ctx.fillRect( 2, -4, 1, 8);     // right
-            // Body fill
-            ctx.fillStyle = body;
-            ctx.fillRect(-2, -4, 4, 8);
-            // Cross-hatch grooves (mid)
-            ctx.fillStyle = mid;
-            ctx.fillRect(-2, -2, 4, 1);
-            ctx.fillRect(-2,  1, 4, 1);
-            ctx.fillRect(-1, -4, 1, 8);
-            // Side highlight strip
-            ctx.fillStyle = hi;
-            ctx.fillRect(-2, -3, 1, 1);
-            ctx.fillRect(-2,  0, 1, 1);
-            ctx.fillRect(-2,  3, 1, 1);
-            // Silver lever (spoon) along right edge
-            ctx.fillStyle = metal;
-            ctx.fillRect( 3, -3, 1, 5);
-            ctx.fillStyle = metalHi;
-            ctx.fillRect( 3, -3, 1, 1);
-            // Pin ring on top — small silver loop
-            ctx.fillStyle = metal;
-            ctx.fillRect(-1, -6, 3, 1);     // ring top
-            ctx.fillRect(-1, -5, 1, 1);     // ring left
-            ctx.fillRect( 1, -5, 1, 1);     // ring right
-            ctx.fillStyle = metalHi;
-            ctx.fillRect(0, -6, 1, 1);
+            ctx.rotate(Math.round(g.spin / (Math.PI / 2)) * (Math.PI / 2));
+            ctx.drawImage(img, -(img.width >> 1), -(img.height >> 1));
+            if (blink) {
+                ctx.globalAlpha = 0.75;
+                ctx.drawImage(sprites.silhouette('pickup_grenade', '#ff4030'), -(img.width >> 1), -(img.height >> 1));
+            }
             ctx.restore();
         }
 
@@ -4204,13 +4192,10 @@ export class Player {
         // expanding broken-ring particles for `shieldBreakTimer` frames.
         if (this.shieldActive || this.shieldBreakTimer > 0) {
             const bcx = Math.round(this.x + this.w / 2 - camera.viewX);
-            const bcy = Math.round(this.y + this.h / 2 - camera.viewY);
-            // R199: baseR was 16 — the bubble centered on hitbox-center but
-            // the painted v5 sprite is ~24px tall and rendered taller than
-            // the hitbox so the head and feet poked outside the shield.
-            // 22 wraps the full sprite silhouette top-to-bottom with a small
-            // halo, so the bubble actually reads as enveloping Clippy.
-            const baseR = 22;
+            // Around the painted body, head to soles, not around the short hit box.
+            const mid = this._bodyMid();
+            const bcy = Math.round(this.y + this.h - mid - camera.viewY);
+            const baseR = mid === 20 ? 24 : 20;
             ctx.save();
             if (this.shieldBreakTimer > 0) {
                 // Shatter: ring expanding outward over the timer, alpha
@@ -4250,7 +4235,7 @@ export class Player {
                     const py = Math.round(bcy + Math.sin(a) * baseR);
                     ctx.fillRect(px, py, 1, 1);
                 }
-                // Charge ticks: bright nodes at top of the ring, one per
+                // Charge ticks: bright nodes just above the ring, one per
                 // remaining whole-unit charge. Helps the player read "I
                 // have 2 hits left" without staring at the HUD.
                 const ticks = Math.ceil(this.shieldCharge);
@@ -4258,8 +4243,8 @@ export class Player {
                 ctx.fillStyle = '#ffffff';
                 for (let i = 0; i < ticks; i++) {
                     const a = -Math.PI / 2 + (i - (ticks - 1) / 2) * 0.35;
-                    const px = Math.round(bcx + Math.cos(a) * baseR);
-                    const py = Math.round(bcy + Math.sin(a) * baseR);
+                    const px = Math.round(bcx + Math.cos(a) * (baseR + 4));
+                    const py = Math.round(bcy + Math.sin(a) * (baseR + 4));
                     ctx.fillRect(px - 1, py - 1, 3, 3);
                 }
             }
@@ -4416,7 +4401,12 @@ export class Player {
                           : ((Math.floor(probeX / T) + 1) * T);
         this.vx = 0; this.vy = 0;
         this.state = STATE.LEDGE_HANG;
-        this._ledgeAnchor = { x: this.x, y: this.y, ledgeY: ledgeTopY };
+        // How far down the floor is, for his picture: in a shaft one tile deep he has no
+        // room to hang and kneels at the edge instead.
+        const mid = this.x + this.w / 2;
+        let room = T;
+        while (room < 4 * T && !level.isSolid(mid, ledgeTopY + room + 2) && level.tileAt(mid, ledgeTopY + room + 2) !== 2 /* TILE.PLATFORM */) room += T;
+        this._ledgeAnchor = { x: this.x, y: this.y, ledgeY: ledgeTopY, room };
         this._ledgeFacing = side;
         this.facing = side;
         this.airJumpsLeft = 1;             // fresh air-jump granted on release
@@ -4615,9 +4605,13 @@ export class Player {
             ? (this._chainsawAge % 2) * this.facing : 0;
         const cx = this.x + this.w / 2 - camera.viewX + recoil.x + coreDX + sawVibration;
         const footOffset = playerFrameData.get(frame)?.footOffset || 0;
-        const cy = this.y + this.h - dims.h / 2 - camera.viewY + 1 + recoil.y + footOffset;
+        // At a ledge his box reaches into a floor that is near, his boots must not.
+        const ledge = (this.state === STATE.LEDGE_HANG || this.state === STATE.LEDGE_CLIMB) && this._ledgeAnchor;
+        const lift = ledge ? Math.max(0, this.y + this.h + footOffset - ledge.ledgeY - ledge.room) : 0;
+        const cy = this.y + this.h - dims.h / 2 - camera.viewY + 1 + recoil.y + footOffset - lift;
         const wading = this.inWater && this.waterFeet;
-        const bob = !wading && this.state === STATE.IDLE && this.onGround
+        // Clippy breathes with his chest instead (r720-player-art.js).
+        const bob = this.character === 'bonzi' && !wading && this.state === STATE.IDLE && this.onGround
             && Math.abs(this.vx) < 0.1 && this.recoilTimer <= 0
             && Math.sin(performance.now() * 0.008) > 0 ? -1 : 0;
         let scaleY = 1;

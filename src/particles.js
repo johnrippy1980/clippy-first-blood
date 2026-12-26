@@ -1,6 +1,7 @@
 // Particle system. Ring buffer; particles age out automatically.
 import { sprites } from './sprites.js';
 import { options } from './options.js';
+import { GAME } from './constants.js';
 import { bossProjectileImpactLife, drawBossProjectileImpact } from './r724-projectile-art.js';
 import { hazardImpactLife, drawHazardImpact } from './r725-hazard-art.js';
 
@@ -13,10 +14,10 @@ const MUZZLE_FLASH_PROFILES = {
     _default: { core: 3, coreSize: 3, count: 8,  spread: 0.6,  speed: 1.4, speedVar: 1.2, life: 5, size: 1, smoke: 4 },
     MG:       { core: 2, coreSize: 2, count: 5,  spread: 0.35, speed: 1.6, speedVar: 1.0, life: 4, size: 1, smoke: 2 },
     SPREAD:   { core: 3, coreSize: 3, count: 11, spread: 1.1,  speed: 1.3, speedVar: 1.3, life: 6, size: 1, smoke: 3 },
-    LASER:    { core: 4, coreSize: 4, count: 6,  spread: 0.12, speed: 2.6, speedVar: 1.4, life: 7, size: 1, smoke: 1 },
-    FLAME:    { core: 1, coreSize: 2, count: 3,  spread: 0.5,  speed: 1.1, speedVar: 0.8, life: 5, size: 2, smoke: 1 },
-    HOMING:   { core: 4, coreSize: 4, count: 10, spread: 0.7,  speed: 1.1, speedVar: 1.0, life: 8, size: 2, smoke: 6 },
-    THUNDER:  { core: 5, coreSize: 3, count: 9,  spread: 0.9,  speed: 1.8, speedVar: 1.6, life: 5, size: 1, smoke: 1 },
+    LASER:    { core: 0, coreSize: 4, count: 6,  spread: 0.12, speed: 2.6, speedVar: 1.4, life: 7, size: 1, smoke: 1 },
+    FLAME:    { core: 0, coreSize: 2, count: 2,  spread: 0.5,  speed: 1.1, speedVar: 0.8, life: 5, size: 1, smoke: 1 },
+    HOMING:   { core: 0, coreSize: 4, count: 8,  spread: 0.7,  speed: 2.2, speedVar: 1.0, life: 6, size: 1, smoke: 6 },
+    THUNDER:  { core: 0, coreSize: 3, count: 9,  spread: 0.9,  speed: 1.8, speedVar: 1.6, life: 5, size: 1, smoke: 1 },
     SHOTGUN:  { core: 4, coreSize: 4, count: 12, spread: 1.0,  speed: 1.7, speedVar: 1.5, life: 6, size: 2, smoke: 5 },
     BANANA:   { core: 0, coreSize: 1, count: 4,  spread: 0.8,  speed: 0.8, speedVar: 0.6, life: 7, size: 2, smoke: 0 },
 };
@@ -78,14 +79,48 @@ class FloatingText {
         this.life = life; this.maxLife = life;
         this.vy = vy;
         this.scale = scale;
+        this.owner = null;      // whose running total this is (see Player.onBulletHit)
         this.alive = true;
+        this.who = null;        // whose words these are (see shout)
     }
     update() {
         this.y += this.vy;
+        if (this.who?.alive) {
+            this.rise -= this.vy;
+            this.x = this.who.x + this.who.w / 2;
+            this.y = this.who.hurtBox().y - this.rise;
+        }
         this.vy *= 0.96;
         this.life--;
         if (this.life <= 0) this.alive = false;
     }
+}
+
+// A ring in whole pixels round 0,0: rings drawn with arc() are smooth thin lines
+// that look foreign on pixel art. One path per size, made once and kept. `broken`
+// leaves gaps, for a ring that is only gathering.
+const rings = new Map();
+export function pixelRing(r, thick = 1, broken = false) {
+    r = Math.max(1, Math.round(r));
+    const key = (r * 8 + thick) * (broken ? -1 : 1);
+    let path = rings.get(key);
+    if (!path) {
+        path = new Path2D();
+        const whole = (x) => Math.floor(Math.sqrt(Math.max(0, x)));
+        for (let y = -r; y <= r; y++) {
+            // One run of pixels on the right of this row and its mirror image.
+            const out = whole((r + 0.5) ** 2 - y * y), hole = (r + 0.5 - thick) ** 2 - y * y;
+            const from = hole > 0 ? whole(hole) + 1 : 0;
+            if (!broken) {
+                path.rect(from, y, out - from + 1, 1);
+                path.rect(-out, y, out - from + 1, 1);
+            } else for (let x = from; x <= out; x++) for (const at of [x, -x]) {
+                if (Math.floor((Math.atan2(y, at) + Math.PI) / (Math.PI / 12)) % 2) path.rect(at, y, 1, 1);
+            }
+        }
+        rings.set(key, path);
+    }
+    return path;
 }
 
 class ShockRing {
@@ -103,8 +138,10 @@ class ShockRing {
     }
     update() {
         if (this.follow && this.follow.alive !== false) {
-            this.x = this.follow.x + (this.follow.w || 0) / 2;
-            this.y = this.follow.y + (this.follow.h || 0) / 2;
+            // Round what is painted, not round the small box at a boss's feet.
+            const on = this.follow.hurtBox ? this.follow.hurtBox() : this.follow;
+            this.x = on.x + (on.w || 0) / 2;
+            this.y = on.y + (on.h || 0) / 2;
         }
         this.life--;
         if (this.life <= 0) this.alive = false;
@@ -126,11 +163,10 @@ class ShockRing {
         }
         ctx.save();
         ctx.globalAlpha = a;
-        ctx.strokeStyle = this.color;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(dx, dy, r, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.fillStyle = this.color;
+        ctx.translate(dx, dy);
+        // The warning is two pixels thick: it has to be seen.
+        ctx.fill(pixelRing(r, this.inward && r > 3 ? 2 : 1));
         ctx.restore();
     }
 }
@@ -179,7 +215,11 @@ class SpriteBurst {
 // when no art is present.
 class MuzzleFlash {
     constructor() { this.alive = false; }
-    init(x, y, dx, dy, prefix = 'fx_muzzle', framesEach = 2) {
+    init(x, y, dx, dy, prefix = 'fx_muzzle', framesEach = 2, centred = false, who = null) {
+        this.centred = centred;
+        // Whoever fired it: the flash stays at his gun, also in a jump. Seen from him:
+        this.who = who;
+        if (who) { this.fromX = x - who.x; this.fromY = y - who.y; }
         this.prefix = sprites.has(`${prefix}_1`) ? prefix : null;
         if (!this.prefix) { this.alive = false; return; }
         // Frame count = however many sequential frames exist (1..N).
@@ -204,6 +244,7 @@ class MuzzleFlash {
         const idx = Math.min(this.frameCount, Math.floor(elapsed / this.framesEach) + 1);
         const img = sprites.images.get(`${this.prefix}_${idx}`);
         if (!img) return;
+        if (this.who) { this.x = this.who.x + this.fromX; this.y = this.who.y + this.fromY; }
         const dx = Math.round(this.x - camera.viewX);
         const dy = Math.round(this.y - camera.viewY);
         ctx.save();
@@ -213,7 +254,7 @@ class MuzzleFlash {
         if (this.flipY) ctx.scale(1, -1);
         // Flash authored pointing right, grip end at left edge so it reads as
         // erupting from the barrel tip outward.
-        ctx.drawImage(img, 0, -(img.height >> 1));
+        ctx.drawImage(img, this.centred ? -(img.width >> 1) : 0, -(img.height >> 1));
         ctx.restore();
     }
 }
@@ -295,8 +336,20 @@ class ParticleSystem {
     // R646: spawn an oriented painted muzzle flash. No-op (init disables it)
     // when the prefix's frames aren't loaded, so callers can fire-and-forget
     // alongside the procedural muzzleFlash() particle burst.
-    muzzleFlashSprite(x, y, dx, dy, prefix = 'fx_muzzle') {
-        this._takeMuzzle().init(x, y, dx, dy, prefix);
+    muzzleFlashSprite(x, y, dx, dy, prefix = 'fx_muzzle', who = null) {
+        this._takeMuzzle().init(x, y, dx, dy, prefix, 2, false, who);
+    }
+    // The same for guns that spark instead: a star on the end of the barrel.
+    muzzleStar(x, y, prefix, who = null) {
+        this._takeMuzzle().init(x, y, 1, 0, prefix, 2, true, who);
+    }
+    // A painted star where a shot lands. One for a whole volley: pellets that arrive
+    // together on the same spot share it.
+    hitStar(x, y, prefix = 'fx_spark') {
+        for (const m of this.muzzles) {
+            if (m.alive && m.centred && m.life > m.maxLife - 3 && Math.hypot(m.x - x, m.y - y) < 10) return;
+        }
+        this._takeMuzzle().init(x, y, 1, 0, prefix, 2, true);
     }
     _takeBurst() {
         for (let i = 0; i < this.bursts.length; i++) {
@@ -341,6 +394,9 @@ class ParticleSystem {
         return r;
     }
 
+    // For whoever draws a ring of his own (centre at 0,0; see pixelRing).
+    ringPath(r, thick = 1, broken = false) { return pixelRing(r, thick, broken); }
+
     // Outward-expanding shock ring — pairs with enemy death to sell the
     // impact beat. Tunable: maxR default 22, life default 14f (~233ms).
     shockRing(x, y, maxR = 22, life = 14, color = '#fff') {
@@ -381,7 +437,9 @@ class ParticleSystem {
     }
 
     floatingText(x, y, text, color, life = 40, vy = -0.6, scale = 1) {
-        this._takeFloat().init(x, y, text, color, life, vy, scale);
+        const f = this._takeFloat();
+        f.init(x, y, text, color, life, vy, scale);
+        return f;
     }
 
     explosion(x, y, color = '#ff8050', count = 24) {
@@ -398,6 +456,14 @@ class ParticleSystem {
         for (let i = 0; i < 8; i++) {
             this.spawn(x, y, (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 1.5, 8, '#fff', 1, 0);
         }
+    }
+
+    // Words from somebody's mouth: they start `above` his painted head and rise from
+    // there, and wherever he goes meanwhile they go with him.
+    shout(who, above, text, color, life, vy, scale = 1) {
+        const f = this.floatingText(who.x + who.w / 2, who.hurtBox().y - above, text, color, life, vy, scale);
+        f.who = who;
+        f.rise = above;
     }
 
     hitSpark(x, y, color = '#fff') {
@@ -436,6 +502,8 @@ class ParticleSystem {
     // damage / knockback / DOT differences.
     weaponHitBurst(x, y, weapon, color, vx = 1, vy = 0) {
         const impactAngle = Math.atan2(vy, vx);
+        if (weapon === 'MG' || weapon === 'SHOTGUN' || weapon === 'SPREAD') this.hitStar(x, y);
+        else if (weapon === 'LASER') this.hitStar(x, y, 'fx_spark_cold');
         switch (weapon) {
             case 'MG':
                 // Tight 4-spark fan in the direction of fire — punchy, minimal
@@ -636,25 +704,47 @@ class ParticleSystem {
     }
 
     drawFloats(ctx, camera, drawText, drawTextOutlined = null) {
+        const shown = [];
         for (const f of this.floats) {
             if (!f.alive) continue;
-            // viewX/viewY so floating score/combo text tracks shake on hits.
-            const dx = Math.round(f.x - camera.viewX);
-            const dy = Math.round(f.y - camera.viewY);
-            const a = f.life / f.maxLife;
-            // Bouncy intro: scale up over first ~6 frames then settle
             const age = f.maxLife - f.life;
+            // Bouncy intro: scale up over first ~6 frames then settle
             const intro = Math.min(1, age / 6);
             const bounce = 1 + Math.sin(intro * Math.PI) * 0.4;
-            const baseScale = (f.scale || 1) * (intro < 1 ? bounce : 1);
-            ctx.globalAlpha = Math.max(0, Math.min(1, a));
+            const scale = Math.round((f.scale || 1) * (intro < 1 ? bounce : 1));
+            // viewX/viewY so floating score/combo text tracks shake on hits.
+            const x = Math.round(f.x - camera.viewX), y = Math.round(f.y - camera.viewY);
+            const half = f.text.length * 3 * scale;
+            if (x + half < 0 || x - half > GAME.W || y < -40 || y > GAME.H) continue;
+            // Whole words: a text that reaches over the side of the picture moves in,
+            // and one that rises out of it stays below the HUD.
+            shown.push({ f, age, scale, half, h: 8 * scale, y: Math.max(32, y),
+                x: half * 2 + 6 > GAME.W ? GAME.W >> 1 : Math.max(half + 3, Math.min(GAME.W - half - 3, x)) });
+        }
+        // Where two meet, the newer one stays with whoever it belongs to and the older
+        // one makes room above it, for up to three lines. Numbers of hits and the same
+        // words once more just take the older one's place.
+        shown.sort((a, b) => a.age - b.age);
+        for (let i = 1; i < shown.length; i++) {
+            const t = shown[i], own = t.y;
+            for (let k = 0; k < i; k++) {
+                const o = shown[k];
+                if (o.gone || Math.abs(t.x - o.x) >= t.half + o.half || t.y >= o.y + o.h || t.y + t.h <= o.y) continue;
+                t.y = o.y - t.h;
+                if (t.f.text[0] === '-' || t.f.text === o.f.text || t.y < 30 || t.y < own - 26) { t.gone = true; break; }
+                k = -1;             // it may have landed on another one
+            }
+        }
+        for (const { f, x, y, scale, gone } of shown) {
+            if (gone) continue;
+            ctx.globalAlpha = Math.max(0, Math.min(1, f.life / f.maxLife));
             // Outline if the helper is available — float text reads against
             // painted bgs without it, since the color often clashes with the
             // bg tones (yellow damage numbers vs. jungle moonlight, etc).
             if (drawTextOutlined) {
-                drawTextOutlined(ctx, f.text, dx, dy, f.color, '#000', Math.round(baseScale), 'center');
+                drawTextOutlined(ctx, f.text, x, y, f.color, '#000', scale, 'center');
             } else {
-                drawText(ctx, f.text, dx, dy, f.color, Math.round(baseScale), 'center');
+                drawText(ctx, f.text, x, y, f.color, scale, 'center');
             }
             ctx.globalAlpha = 1;
         }

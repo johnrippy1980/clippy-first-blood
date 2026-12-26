@@ -95,7 +95,11 @@ const looks = await page.evaluate(() => {
             const kind = DOOR[id];
             if (kind) {
                 (out.doors[kind] ||= new Set()).add(face);
-                const [r, gr, b] = g.ctx.getImageData(110, 80, 1, 1).data;
+                // The colour is in the lamp over the door since R729 (the whole door was
+                // washed in it before), so look at it from a tile and a half away.
+                stand(d, x + 2 * side[0] + 0.5, y + 2 * side[1] + 0.5, side[2]);
+                d._raycast();
+                const [r, gr, b] = g.ctx.getImageData(110, 38, 1, 1).data;
                 out.colours[kind] = [r, gr, b];
             } else (out.walls[face] ||= 0, out.walls[face]++);
         }
@@ -243,6 +247,9 @@ const flash = await page.evaluate(() => {
     const g = window.__game, d = stage(16);
     stand(d, 20.5, 30.5, 0);
     const px = () => { g.render(); const p = g.ctx.getImageData(30, 90, 1, 1).data; return [p[0], p[1], p[2]]; };
+    // The weapon picked up in the check before this one still glows for a few
+    // frames, more or fewer with the speed of the machine. Let that pass first.
+    for (let i = 0; i < 30; i++) g.render();
     const before = px();
     g.triggerScreenFlash(20, '#00ff00', 0.6);
     const during = px();

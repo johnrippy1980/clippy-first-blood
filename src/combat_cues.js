@@ -107,3 +107,26 @@ export function drawIncomingThreats(ctx, cues) {
     }
     ctx.restore();
 }
+
+// Where the last hit came from: a red light on the edge of the picture on that side,
+// fading with `fade` (1 to 0). It leaves the middle, where the enemies are, alone.
+// `angle` points from the middle to the source, 0 to the right, down is positive.
+// Returns the spot on the edge.
+export function drawHurtEdge(ctx, angle, fade, w = GAME.W, h = GAME.H) {
+    const R = 36, dx = Math.cos(angle), dy = Math.sin(angle);
+    const reach = Math.min(w / 2 / Math.max(0.001, Math.abs(dx)), h / 2 / Math.max(0.001, Math.abs(dy)));
+    const x = w / 2 + dx * reach, y = h / 2 + dy * reach;
+    const glow = ctx.createRadialGradient(x, y, 0, x, y, R);
+    glow.addColorStop(0, 'rgba(255, 48, 48, 1)');
+    glow.addColorStop(0.5, 'rgba(208, 24, 24, 0.55)');
+    glow.addColorStop(1, 'rgba(192, 16, 16, 0)');
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    ctx.clip();
+    ctx.globalAlpha = 0.6 * Math.max(0, Math.min(1, fade));
+    ctx.fillStyle = glow;
+    ctx.fillRect(x - R, y - R, R * 2, R * 2);
+    ctx.restore();
+    return { x, y };
+}

@@ -1,35 +1,168 @@
 // HUD overlay. Lives, hp, weapon, score, combo, boss bar, speedrun timer.
 
 import { GAME, WEAPON } from './constants.js';
-import { drawText, drawTextOutlined } from './pixelfont.js';
-import { drawClippyFrame, sprites } from './sprites.js';
+import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
+import { drawClippyFrame, sprites, HUD_MANIFEST } from './sprites.js';
 import { input } from './input.js';
 import { achievements } from './achievements.js';
+import { options } from './options.js';
+import { drawHurtEdge } from './combat_cues.js';
+
+// What every stage needs, whatever its engine: these small pictures (15 KB in all) and
+// fallen Clippy, for the game over screen that may follow.
+export const HUD_ART = [...Object.keys(HUD_MANIFEST), 'r725_clippy_death_settled'];
+
+// How far down the column under the clock reaches. The partner's lines come first, then
+// what a special mode counts; the danger face sits right below.
+const column = (coop) => (coop ? 58 : 30);
+export const hudCornerEnd = ({ endless, coop, timed }) => column(coop) + (endless ? 26 : timed ? 18 : 0);
+
+// ---- pieces all engines share, so hearts, lives, icons and boss bars look the same everywhere
+
+// A small painted icon with its top left corner at x, y; pale for a slot that is empty.
+export function drawHudIcon(ctx, name, x, y, empty = false) {
+    const img = sprites.images.get(name);
+    if (!img) return false;
+    const a = ctx.globalAlpha;
+    if (empty) ctx.globalAlpha = a * 0.3;
+    ctx.drawImage(img, x, y);
+    ctx.globalAlpha = a;
+    return true;
+}
+
+export const weaponIcon = (weapon) => 'weapon_icon_' + String(weapon || 'MG').toLowerCase();
+
+// Clippy's head and how many of him are left: 8x10 px, the number at +10. Blinks red with the last one.
+export function drawLives(ctx, x, y, lives, color = '#fff') {
+    const last = lives <= 0 && Math.floor(performance.now() / 250) % 2 === 0;
+    if (!drawHudIcon(ctx, 'hud_life', x, y)) {
+        ctx.fillStyle = '#c0c0d0'; ctx.fillRect(x + 1, y + 1, 7, 9);
+        ctx.fillStyle = '#ff3030'; ctx.fillRect(x, y + 3, 9, 2);
+    }
+    if (last) sprites.drawSilhouette(ctx, 'hud_life', '#ff5050', x, y);
+    drawText(ctx, 'x' + lives, x + 10, y + 2, last ? '#ff5050' : color, 1);
+}
+
+// Health as one heart per point, 8 px apart. They blink while only two are left.
+const HEART = [[1, 0, 2], [4, 0, 2], [0, 1, 7], [0, 2, 7], [1, 3, 5], [2, 4, 3], [3, 5, 1]];
+export function drawHearts(ctx, x, y, hp, max, { full = '#ff4048', empty = '#3a1018' } = {}) {
+    const beat = hp <= 2 && Math.floor(performance.now() / 133) % 2 === 0;
+    for (let i = 0; i < max; i++, x += 8) {
+        ctx.fillStyle = i < hp ? (beat ? '#ffe070' : full) : empty;
+        for (const [dx, dy, w] of HEART) ctx.fillRect(x + dx, y + dy, w, 1);
+        if (i < hp) { ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.fillRect(x + 1, y + 1, 2, 1); }
+    }
+}
+
+// A boss's name and health: one thin strip along the bottom edge. The floor of the
+// lowest arenas ends 5 px above it, so nobody's feet are ever behind it.
+export function drawBossBar(ctx, boss, { name = boss.name || 'BOSS', shielded = false } = {}) {
+    const top = GAME.H - 11, h = 7, y = top + 2;
+    const x = textWidth(name) + 11, w = GAME.W - 4 - x;
+    ctx.fillStyle = 'rgba(8, 4, 14, 0.85)';
+    ctx.fillRect(0, top, GAME.W, 11);
+    ctx.fillStyle = '#3a2a4a';
+    ctx.fillRect(0, top, GAME.W, 1);
+    drawText(ctx, name, 5, y, '#ff6060', 1);
+    // What the last hits took stays pale for a moment and then drains away.
+    if (boss._ghostHp == null || boss._ghostHp < boss.hp) boss._ghostHp = boss.hp;
+    if (boss._ghostHp > boss.hp) boss._ghostHp = Math.max(boss.hp, boss._ghostHp - boss.maxHp / 24);
+    const share = Math.max(0, boss.hp / boss.maxHp), was = Math.max(0, boss._ghostHp / boss.maxHp);
+    ctx.fillStyle = '#5a4668';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#1a0810';
+    ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
+    if (was > share + 0.005) {
+        ctx.fillStyle = '#fff8c8';
+        ctx.fillRect(x + 1, y + 1, Math.round((w - 2) * was), h - 2);
+    }
+    // Three steps: dark red above three quarters, red, and a pulse in the last quarter.
+    ctx.fillStyle = shielded ? '#7a4a68' : share > 0.75 ? '#b41e2c' : share > 0.25 ? '#e03038'
+        : Math.sin(performance.now() * 0.012) > 0 ? '#ff5050' : '#ff9030';
+    const fill = share > 0 ? Math.max(1, Math.round((w - 2) * share)) : 0;
+    ctx.fillRect(x + 1, y + 1, fill, h - 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(x + 1, y + 1, fill, 1);
+    ctx.fillStyle = '#1a0810';
+    for (const q of [0.25, 0.5, 0.75]) ctx.fillRect(x + Math.round(w * q), y + 1, 1, h - 2);
+}
+
+// Who is playing, once it gets dangerous: two hearts left, the last one, or in a rage.
+export function drawDangerFace(ctx, p, x, y, { bonzi = p.character === 'bonzi', shake = 0 } = {}) {
+    const mood = (p.rageFrames || 0) > 0 ? 'rage' : p.hp <= 1 ? 'low' : p.hp <= 2 ? 'hurt' : '';
+    const img = mood && sprites.images.get(`face_${bonzi ? 'bonzi' : 'clippy'}_${mood}`);
+    if (!img) return;
+    ctx.fillStyle = mood === 'rage' ? '#3a060c' : '#0e0814';
+    ctx.fillRect(x + 1, y + 1, 28, 26);
+    ctx.drawImage(img, x + 1 + shake, y + 1);
+    ctx.fillStyle = mood === 'rage' ? '#a82020' : '#5a4668';
+    ctx.fillRect(x, y, 30, 1); ctx.fillRect(x, y + 27, 30, 1);
+    ctx.fillRect(x, y, 1, 28); ctx.fillRect(x + 29, y, 1, 28);
+}
+
+// The verdict on a beaten boss. It drops in above him, straight and in whole pixels, so
+// his last moment stays in view. `t` counts up from 0, `left` down to 0; y is its top.
+export function drawStamp(ctx, text, t, left, y) {
+    const w = textWidth(text, 2) + 12, h = 22, x = (GAME.W - w) >> 1;
+    y -= Math.round(Math.max(0, 1 - t / 7) * 14);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, (t + 1) / 5, left / 30));
+    ctx.fillStyle = 'rgba(26, 2, 6, 0.6)';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#ff1a1a';
+    for (const [d, thick] of [[0, 2], [-3, 1]]) {
+        ctx.fillRect(x + d, y + d, w - 2 * d, thick);
+        ctx.fillRect(x + d, y + h - d - thick, w - 2 * d, thick);
+        ctx.fillRect(x + d, y + d, thick, h - 2 * d);
+        ctx.fillRect(x + w - d - thick, y + d, thick, h - 2 * d);
+    }
+    drawTextOutlined(ctx, text, GAME.W / 2, y + 4, '#ff3030', '#3a0a0a', 2, 'center');
+    ctx.restore();
+}
+
+// The name of a game mode in its slot under the health bar, clear of both lines.
+function drawBadge(ctx, label, tint, back) {
+    const w = textWidth(label) + 8;
+    ctx.save();
+    ctx.globalAlpha = 0.75 + Math.sin(performance.now() * 0.005) * 0.25;
+    ctx.fillStyle = back;
+    ctx.fillRect(4, 17, w, 11);
+    ctx.fillStyle = tint;
+    ctx.fillRect(4, 17, w, 1);
+    ctx.fillRect(4, 27, w, 1);
+    drawText(ctx, label, 8, 19, tint, 1);
+    ctx.restore();
+}
+
+// Red light along the edges only, 22 px deep. The middle stays clear.
+function hurtFrame() {
+    const c = document.createElement('canvas'), D = 22;
+    c.width = GAME.W; c.height = GAME.H;
+    const g = c.getContext('2d');
+    for (const [x0, y0, x1, y1] of [[0, 0, D, 0], [GAME.W, 0, GAME.W - D, 0], [0, 16, 0, 16 + D], [0, GAME.H, 0, GAME.H - D]]) {
+        const s = g.createLinearGradient(x0, y0, x1, y1);
+        s.addColorStop(0, 'rgba(255,40,40,0.9)');
+        s.addColorStop(0.4, 'rgba(210,10,10,0.4)');
+        s.addColorStop(1, 'rgba(180,0,0,0)');
+        g.fillStyle = s;
+        g.fillRect(0, 0, GAME.W, GAME.H);
+    }
+    return c;
+}
 
 export function drawHUD(ctx, state) {
     const { player, score, time, boss, camera, training,
             bossRush, timeTrial, stageTime,
-            bestBossRushTime, bestTimeTrialTime, daily, endless, coopHud,
+            bestBossRushTime, bestTimeTrialTime, daily, endless, coopHud, announcing,
             lives = player.lives } = state;   // co-op passes its shared pool
-    // Lazy-build a single radial gradient cached on the function (geometry is constant)
-    if (!drawHUD._vignetteGrad) {
-        const g = ctx.createRadialGradient(GAME.W / 2, GAME.H / 2, 30, GAME.W / 2, GAME.H / 2, GAME.W * 0.7);
-        g.addColorStop(0, 'rgba(255,0,0,0)');
-        g.addColorStop(0.6, 'rgba(180,0,0,0.3)');
-        g.addColorStop(1, 'rgba(255,40,40,1)');
-        drawHUD._vignetteGrad = g;
-    }
     // Only actual damage flashes red. Respawn, dodge and shield invulnerability
     // also grant iFrames and must not falsely signal that the player was hit.
     if (player.hurtTimer > 0) {
-        const t = player.hurtTimer / 36;
-        const alpha = Math.min(0.55, t * 0.55);
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = drawHUD._vignetteGrad;
-        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        ctx.globalAlpha = Math.min(1, player.hurtTimer / 36) * 0.8;
+        ctx.drawImage(drawHUD._hurtFrame ||= hurtFrame(), 0, 0);
         ctx.globalAlpha = 1;
     }
-    // Off-screen damage indicator — arrow on the screen edge pointing to the source
+    // Off-screen damage indicator — light and an arrow on the edge, towards the source
     // Note: frame countdown happens in player.update, not here
     if (player.lastHurtSrc && player.lastHurtSrc.frames > 0 && camera) {
         const s = player.lastHurtSrc;
@@ -42,31 +175,19 @@ export function drawHUD(ctx, state) {
         const fromBehind = (player.facing > 0 && dxFromPlayer < -20) ||
                            (player.facing < 0 && dxFromPlayer >  20);
         if (!onScreen || fromBehind) {
-            // Project the source position onto the screen edge from screen center
-            const cxn = GAME.W / 2, cyn = GAME.H / 2;
-            const dx = sx - cxn, dy = sy - cyn;
-            const ang = Math.atan2(dy, dx);
-            // Find edge intersection
-            const mx = GAME.W / 2 - 12, my = GAME.H / 2 - 12;
-            const sc = Math.min(mx / Math.abs(Math.cos(ang) || 0.001), my / Math.abs(Math.sin(ang) || 0.001));
-            const ax = Math.round(cxn + Math.cos(ang) * sc);
-            const ay = Math.round(cyn + Math.sin(ang) * sc);
-            // Pulse + fade with frames
-            const a = Math.min(1, s.frames / 30) * (0.6 + Math.sin(s.frames * 0.4) * 0.3);
-            ctx.globalAlpha = a;
-            ctx.fillStyle = '#ff3030';
-            // Triangle arrow pointing toward source
-            const len = 7;
-            const c = Math.cos(ang), si = Math.sin(ang);
-            for (let i = 0; i < len; i++) {
-                const w = len - i;
-                for (let j = -w; j <= w; j++) {
-                    const px = ax + c * (i - len) - si * j;
-                    const py = ay + si * (i - len) + c * j;
-                    ctx.fillRect(Math.round(px), Math.round(py), 1, 1);
-                }
+            const ang = Math.atan2(sy - GAME.H / 2, sx - GAME.W / 2);
+            const at = drawHurtEdge(ctx, ang, s.frames / 30);
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, s.frames / 30);
+            ctx.translate(Math.max(10, Math.min(GAME.W - 10, at.x)), Math.max(40, Math.min(GAME.H - 22, at.y)));
+            ctx.rotate(ang);
+            for (const [r, color] of [[8, '#1a0408'], [5, '#ff5a50']]) {
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.moveTo(r, 0); ctx.lineTo(2 - r, -r); ctx.lineTo(2 - r, r);
+                ctx.fill();
             }
-            ctx.globalAlpha = 1;
+            ctx.restore();
         }
     }
 
@@ -82,46 +203,12 @@ export function drawHUD(ctx, state) {
     ctx.fillRect(92, 28, GAME.W - 92, 1);
     ctx.fillRect(91, 16, 1, 13);
 
-    // Lives icon — tiny Clippy paperclip silhouette. Flashes red when on
-    // the final life (lives===0 = last respawn ahead).
-    const lastLife = lives <= 0;
-    const lifePulse = lastLife && (Math.floor(performance.now() / 250) % 2 === 0);
-    const clipCol = lifePulse ? '#ff5050' : '#c0c0d0';
-    // Mini-Clippy paperclip shape (8px tall × 6px wide), anchored at (2, 3).
-    // Outer loop + inner notch on the right side — reads as paperclip even
-    // at this size.
-    ctx.fillStyle = clipCol;
-    ctx.fillRect(2, 4, 5, 1); // top bar
-    ctx.fillRect(2, 4, 1, 9); // left vert
-    ctx.fillRect(6, 4, 1, 7); // right outer vert
-    ctx.fillRect(2, 12, 6, 1); // bottom bar
-    ctx.fillRect(4, 6, 1, 6); // inner divider
-    ctx.fillRect(4, 6, 2, 1); // inner top
-    // Red headband across the top — Clippy's signature
-    ctx.fillStyle = '#ff3030';
-    ctx.fillRect(2, 3, 5, 1);
-    // Two eye dots
-    ctx.fillStyle = '#000';
-    ctx.fillRect(3, 7, 1, 1);
-    ctx.fillRect(5, 7, 1, 1);
-    drawText(ctx, 'x' + lives, 10, 5, lifePulse ? '#ff5050' : '#fff', 1);
+    drawLives(ctx, 0, 3, lives);
 
-    // R207: heart icon beside the HP bar. 5×5 pixel-art heart sits in
-    // the 6px gutter between lives-counter and bar start. Pulses red
-    // when HP is low so it doubles as a danger telltale even if the
-    // bar itself is hidden by overlays.
-    const heartX = 22, heartY = 6;
-    const heartPulse = (player.hp <= 1) && (Math.floor(performance.now() / 200) % 2 === 0);
-    ctx.fillStyle = heartPulse ? '#fff' : '#ff4060';
-    // Heart shape — two top bumps + diamond tail
-    ctx.fillRect(heartX + 0, heartY + 1, 2, 1);   // left bump
-    ctx.fillRect(heartX + 3, heartY + 1, 2, 1);   // right bump
-    ctx.fillRect(heartX + 0, heartY + 2, 5, 1);   // mid bar
-    ctx.fillRect(heartX + 1, heartY + 3, 3, 1);   // tail wide
-    ctx.fillRect(heartX + 2, heartY + 4, 1, 1);   // tail tip
-    // Highlight pixel — top-left of the left bump
-    ctx.fillStyle = heartPulse ? '#ff8080' : '#ffa0b0';
-    ctx.fillRect(heartX + 0, heartY + 1, 1, 1);
+    // R207: heart icon beside the HP bar, in the gutter between the lives
+    // and the bar. Blinks when HP is low so it doubles as a danger telltale.
+    const heartX = 22;
+    drawHearts(ctx, heartX, 5, player.hp > 1 ? 3 : player.hp, 1, { full: '#ff4060', empty: '#ff4060' });
 
     // HP bar — dark grey-violet bg so empty segments read as "empty" not
     // "red"; was #1a1018 which merged with the low-HP red border treatment.
@@ -216,72 +303,25 @@ export function drawHUD(ctx, state) {
         FLAME: 'FLAME',   HOMING: 'ROCKET', THUNDER: 'THUNDER',
         SHOTGUN: 'SHOTGUN', CHAINSAW: 'CHAINSAW', BANANA: 'BANANA',
     };
-    // Weapon icon glyph: 7x7 colored bullet shape based on weapon.
-    // On pickup, flash a bright ring behind the glyph for ~30 frames.
-    const ix = 94, iy = 4;
+    // The gun itself, 14x8, cut from the same painting as the one in his hands.
+    // On pickup, flash its colour behind it for ~30 frames.
+    const ix = 92, iy = 4, nameX = ix + 17;
     if ((player.weaponPickupFlash || 0) > 0) {
-        const t = player.weaponPickupFlash / 30;
-        ctx.globalAlpha = t;
+        ctx.globalAlpha = player.weaponPickupFlash / 30;
         ctx.fillStyle = w.color;
-        ctx.fillRect(ix - 2, iy - 2, 11, 11);
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(ix - 1, iy - 1, 9, 9);
+        ctx.fillRect(ix - 1, iy - 2, 16, 12);
         ctx.globalAlpha = 1;
     }
-    ctx.fillStyle = w.color;
-    if (player.weapon === 'SPREAD') {
-        // 3-prong fan
-        ctx.fillRect(ix, iy + 2, 2, 2);
-        ctx.fillRect(ix + 2, iy, 2, 2);
-        ctx.fillRect(ix + 2, iy + 4, 2, 2);
-        ctx.fillRect(ix + 4, iy + 2, 2, 2);
-    } else if (player.weapon === 'LASER') {
-        ctx.fillRect(ix, iy + 2, 7, 2);
-    } else if (player.weapon === 'FLAME') {
-        ctx.fillRect(ix + 1, iy + 1, 5, 5);
-        ctx.fillStyle = '#ffe070';
-        ctx.fillRect(ix + 2, iy + 2, 3, 3);
-    } else if (player.weapon === 'HOMING') {
-        // diamond
-        ctx.fillRect(ix + 3, iy, 2, 2);
-        ctx.fillRect(ix + 1, iy + 2, 6, 2);
-        ctx.fillRect(ix + 3, iy + 4, 2, 2);
-    } else if (player.weapon === 'THUNDER') {
-        // lightning zigzag
-        ctx.fillRect(ix + 2, iy, 2, 2);
-        ctx.fillRect(ix + 1, iy + 2, 2, 2);
-        ctx.fillRect(ix + 3, iy + 4, 2, 2);
-    } else if (player.weapon === 'SHOTGUN') {
-        // 6-pellet scatter cluster
-        ctx.fillRect(ix, iy, 2, 2);
-        ctx.fillRect(ix + 3, iy, 2, 2);
-        ctx.fillRect(ix + 5, iy + 1, 2, 2);
-        ctx.fillRect(ix + 1, iy + 3, 2, 2);
-        ctx.fillRect(ix + 4, iy + 4, 2, 2);
-        ctx.fillRect(ix + 6, iy + 5, 1, 1);
-    } else if (player.weapon === 'CHAINSAW') {
-        // Tiny chainsaw bar w/ teeth
-        ctx.fillRect(ix, iy + 2, 7, 2);
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(ix + 1, iy + 4, 1, 1);
-        ctx.fillRect(ix + 3, iy + 4, 1, 1);
-        ctx.fillRect(ix + 5, iy + 4, 1, 1);
-        ctx.fillStyle = w.color;
-    } else {
-        // MG: 3-round burst
-        ctx.fillRect(ix, iy + 2, 2, 2);
-        ctx.fillRect(ix + 3, iy + 2, 2, 2);
-        ctx.fillRect(ix + 6, iy + 2, 2, 2);
-    }
+    drawHudIcon(ctx, weaponIcon(player.weapon), ix, iy);
     // Weapon name (shorter for HUD: drop the long ones)
     const label = WEAPON_LABELS[player.weapon] || player.weapon;
-    drawText(ctx, label, ix + 12, 5, w.color, 1);
+    drawText(ctx, label, nameX, 5, w.color, 1);
     // Weapon tier indicator: up to 3 filled chevrons next to the name showing
     // the current weapon level. Filled chevrons in weapon color, unfilled
     // muted grey. Replaces the old "xN" text — reads as an upgrade tier
     // strip instead of a multiplier number.
     const tier = Math.max(1, Math.min(3, player.weaponLevel || 1));
-    const tx = ix + 12 + (label.length * 6) + 3;
+    const tx = nameX + (label.length * 6) + 3;
     for (let i = 0; i < 3; i++) {
         const filled = i < tier;
         ctx.fillStyle = filled ? w.color : '#3a2a4a';
@@ -298,7 +338,7 @@ export function drawHUD(ctx, state) {
     if (player.weapon === 'MG') {
         const heat = player.mgHeat || 0;
         const venting = (player.mgVentLock || 0) > 0;
-        const hx = ix + 12;
+        const hx = nameX;
         const hy = 13;   // clear of the weapon name, whose last row it used to hide
         const hw = 20, hh = 2;
         ctx.fillStyle = '#1a0810';
@@ -320,30 +360,20 @@ export function drawHUD(ctx, state) {
     // count is 0 (Milos playtest feedback: needs to be a persistent slot
     // so it reads as "this is where grenades live", not appear/vanish).
     {
-        const gx = 96, gy = 19;
+        const gx = 95, gy = 17;
         const grenCount = player.grenades || 0;
         const hasGren = grenCount > 0;
-        // Pickup flash — green halo behind the pellet, decays over 30f
+        // Pickup flash — green halo behind the grenade, decays over 30f
         if (hasGren && (player.grenadePickupFlash || 0) > 0) {
-            const t = player.grenadePickupFlash / 30;
-            ctx.globalAlpha = t;
+            ctx.globalAlpha = player.grenadePickupFlash / 30;
             ctx.fillStyle = '#80ff40';
-            ctx.fillRect(gx - 2, gy - 2, 8, 9);
-            ctx.fillStyle = '#fff';
-            ctx.fillRect(gx - 1, gy - 1, 6, 7);
+            ctx.fillRect(gx - 2, gy - 1, 11, 12);
             ctx.globalAlpha = 1;
         }
-        // Pellet body — full color when held, dimmed when empty.
-        ctx.fillStyle = hasGren ? '#406030' : '#1a2418';
-        ctx.fillRect(gx, gy, 4, 5);
-        ctx.fillStyle = hasGren ? '#80a040' : '#3a4830';
-        ctx.fillRect(gx + 1, gy + 1, 2, 3);
-        // Pin/lever
-        ctx.fillStyle = hasGren ? '#a0a0a0' : '#404040';
-        ctx.fillRect(gx + 1, gy - 1, 2, 1);
+        drawHudIcon(ctx, 'hud_grenade', gx, gy, !hasGren);
         // Count text — green when held, dim grey when empty.
-        drawText(ctx, 'x' + grenCount, gx + 6, gy + 1,
-                 hasGren ? '#80ff40' : '#404848', 1);
+        drawText(ctx, 'x' + grenCount, gx + 9, gy + 2,
+                 hasGren ? '#80ff40' : '#606868', 1);
     }
 
     // R223: CLIPPY TAG counter — next to the grenade slot. Persists
@@ -351,33 +381,16 @@ export function drawHUD(ctx, state) {
     // main stages) drives the FULL SET achievement. Drawn even when
     // 0 so the player learns the slot exists; dim when empty.
     {
-        const tx = 132, ty = 19;
+        const tx = 128, ty = 17;
         const count = player.tagsFound || 0;
         const has = count > 0;
-        // Tiny paperclip glyph (5×7)
-        ctx.fillStyle = has ? '#c0c0d0' : '#404048';
-        ctx.fillRect(tx, ty, 1, 5);          // left wire
-        ctx.fillRect(tx + 3, ty + 1, 1, 4);  // right wire (inset)
-        ctx.fillRect(tx, ty, 4, 1);          // top arc
-        ctx.fillRect(tx, ty + 4, 3, 1);      // bottom curl
-        if (has) {
-            ctx.fillStyle = '#fff';
-            ctx.fillRect(tx + 1, ty + 1, 1, 1);  // glint
-        }
-        drawText(ctx, 'x' + count, tx + 6, ty,
-                 has ? '#e0e0e8' : '#404848', 1);
+        drawHudIcon(ctx, 'hud_tag', tx, ty, !has);
+        drawText(ctx, 'x' + count, tx + 12, ty + 2,
+                 has ? '#e0e0e8' : '#606868', 1);
     }
 
     // A collected exit key remains visible after its world-space fanfare.
-    if (player.hasExitKey) {
-        ctx.fillStyle = '#ffd040';
-        ctx.fillRect(200, 19, 4, 4);
-        ctx.fillRect(203, 21, 5, 1);
-        ctx.fillRect(206, 22, 1, 2);
-        ctx.fillRect(208, 21, 1, 2);
-        ctx.fillStyle = '#0a0612';
-        ctx.fillRect(201, 20, 2, 2);
-    }
+    if (player.hasExitKey) drawHudIcon(ctx, 'hud_key', 193, 19);
 
     // Weapon inventory dots — small color-keyed pips to the right of the
     // weapon icon block showing held weapons. Active slot gets a 2px halo;
@@ -385,7 +398,7 @@ export function drawHUD(ctx, state) {
     // the player has picked up at least one non-MG weapon.
     const inv = player.weaponInventory;
     if (inv && inv.length > 1) {
-        const dx0 = ix + 36;
+        const dx0 = nameX + 24;
         for (let i = 0; i < inv.length; i++) {
             const code = inv[i];
             const wInv = WEAPON[code] || { color: '#fff' };
@@ -476,28 +489,14 @@ export function drawHUD(ctx, state) {
     const t = `${String(min).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
     drawTextOutlined(ctx, t, GAME.W - 4, 18, '#7af0ff', '#001020', 1, 'right');
 
-    // R467: Doom-style face portrait — only shown during DANGER (HP ≤ 2) or
-    // RAGE. Avoids cluttering the platformer HUD during normal play but
-    // gives a strong visual beat when things get dire. Uses the Doom face
-    // sprites generated in R435.
-    let faceKey = null;
-    if ((player.rageFrames || 0) > 0) faceKey = 'doom_face_rage';
-    else if (player.hp <= 1) faceKey = 'doom_face_hurt3';
-    else if (player.hp <= 2) faceKey = 'doom_face_hurt2';
-    if (faceKey) {
-        const faceImg = sprites.images?.get(faceKey);
-        if (faceImg?.complete && faceImg.naturalWidth > 0) {
-            // Timer and special-mode pace readouts own the top-right.
-            const fx = GAME.W - 28 - 4;
-            const fy = endless ? (coopHud ? 82 : 58) : coopHud ? 54 : bossRush || timeTrial ? 48 : 30;
-            ctx.save();
-            ctx.imageSmoothingEnabled = false;
-            // Damage shake when iframes high
-            const shake = (player.iFrames > 60) ? ((Math.random() - 0.5) * 2) | 0 : 0;
-            ctx.drawImage(faceImg, fx + shake, fy + shake, 24, 24);
-            ctx.restore();
-        }
-    }
+    // R467: face portrait — only shown during DANGER (HP ≤ 2) or RAGE. Avoids
+    // cluttering the platformer HUD during normal play but gives a strong visual
+    // beat when things get dire. The timer and the special modes' pace own the
+    // corner above it.
+    drawDangerFace(ctx, player, GAME.W - 32,
+        hudCornerEnd({ endless, coop: coopHud, timed: bossRush || timeTrial }) + 1,
+        // Damage shake when iframes high
+        { shake: player.iFrames > 60 && !options.get('reducedMotion') ? ((Math.random() - 0.5) * 3) | 0 : 0 });
 
     // Controller icon (small) when gamepad connected
     if (input.gamepadIndex != null) {
@@ -512,7 +511,8 @@ export function drawHUD(ctx, state) {
 
     // In-game achievement unlock banner — top-center, fades over 300f (5s).
     // Phases: 0-20 slide-in + fade-in, 20-250 hold, 250-300 fade-out.
-    const banner = achievements.activeBanner?.();
+    // One announcement at a time: it waits for the name of a boss or a wave.
+    const banner = announcing ? null : achievements.activeBanner?.();
     if (banner) {
         const a = achievements.get(banner.id);
         if (a) {
@@ -528,7 +528,9 @@ export function drawHUD(ctx, state) {
             }
             else if (age > 250) alpha = Math.max(0, (300 - age) / 50);
             ctx.globalAlpha = alpha;
-            const bx = GAME.W / 2 - 70, by = 32 + slideY, bw = 140, bh = 22;
+            // Moved over where a column hangs under the clock, down in Training
+            const bw = 146, bh = 23, by = (training ? 84 : 32) + slideY;
+            const bx = coopHud || endless || bossRush || timeTrial ? 40 : (GAME.W - bw) / 2;
             ctx.fillStyle = '#0a0612';
             ctx.fillRect(bx, by, bw, bh);
             ctx.fillStyle = '#ffe070';
@@ -536,10 +538,10 @@ export function drawHUD(ctx, state) {
             ctx.fillRect(bx, by + bh - 1, bw, 1);
             // Trophy chip on the left
             ctx.fillStyle = '#3a2818';
-            ctx.fillRect(bx + 3, by + 3, 14, 16);
+            ctx.fillRect(bx + 3, by + 3, 14, 17);
             ctx.fillStyle = '#1a0000';
-            ctx.fillRect(bx + 4, by + 4, 12, 14);
-            drawText(ctx, a.icon, bx + 10, by + 7, '#ffe070', 1, 'center');
+            ctx.fillRect(bx + 4, by + 4, 12, 15);
+            drawText(ctx, a.icon, bx + 10, by + 8, '#ffe070', 1, 'center');
             drawText(ctx, 'ACHIEVEMENT UNLOCKED', bx + 21, by + 4, '#ffe070', 1, 'left');
             drawText(ctx, a.name, bx + 21, by + 13, '#fff', 1, 'left');
             ctx.globalAlpha = 1;
@@ -548,81 +550,20 @@ export function drawHUD(ctx, state) {
 
     // Boss HP bar
     if (boss && boss.alive) {
-        const bx = 30, by = GAME.H - 18, bw = GAME.W - 60, bh = 6;
-        ctx.fillStyle = 'rgba(0,0,0,0.8)';
-        ctx.fillRect(bx - 2, by - 8, bw + 4, bh + 12);
-        drawTextOutlined(ctx, boss.name || 'BOSS', GAME.W / 2, by - 7, '#ff5050', '#1a0000', 1, 'center');
-        const bp = boss.hp / boss.maxHp;
-        // Damage-chip ghost bar — track the previous HP we drew. When boss.hp
-        // drops, the ghost bar drains from old → new over ~24 frames so the
-        // player can read the magnitude of the hit. Cached on the boss instance
-        // (so per-boss; clears with the boss).
-        if (boss._ghostHp == null || boss._ghostHp < boss.hp) boss._ghostHp = boss.hp;
-        if (boss._ghostHp > boss.hp) {
-            // Drain at ~maxHp/24 per tick — landing at boss.hp after ~24 frames.
-            const drainRate = boss.maxHp / 24;
-            boss._ghostHp = Math.max(boss.hp, boss._ghostHp - drainRate);
-        }
-        ctx.fillStyle = '#1a0810';
-        ctx.fillRect(bx, by, bw, bh);
-        // Ghost (white "lost chunk") band — drawn BEFORE the real red bar so
-        // the red bar sits on top and the ghost extends past it.
-        const ghostP = (boss._ghostHp || 0) / boss.maxHp;
-        if (ghostP > bp + 0.005) {
-            ctx.fillStyle = '#fff8c8';
-            ctx.fillRect(bx, by, Math.floor(bw * Math.max(0, ghostP)), bh);
-        }
-        // Three-tier color: dark red > 75%, medium red > 25%, bright pulsing
-        // red below 25% (boss is nearly dead — telegraphs the finishing window).
-        let barColor;
-        if (bp > 0.75) {
-            barColor = '#7a1018';
-        } else if (bp > 0.25) {
-            barColor = '#c01a28';
-        } else {
-            // Pulse between bright red and warning orange at low HP
-            const pulse = Math.sin(performance.now() * 0.012);
-            barColor = pulse > 0 ? '#ff5050' : '#ff9030';
-        }
-        ctx.fillStyle = barColor;
-        ctx.fillRect(bx, by, Math.floor(bw * Math.max(0, bp)), bh);
-        // tick marks at 75% and 25% — threshold beats
-        ctx.fillStyle = '#000';
-        ctx.fillRect(bx + bw * 0.75 - 1, by, 1, bh);
-        ctx.fillRect(bx + bw * 0.25 - 1, by, 1, bh);
-        ctx.fillStyle = '#3a2a4a';
-        ctx.fillRect(bx + bw / 2 - 1, by, 1, bh);
-        // outline
-        ctx.fillStyle = '#3a2a4a';
-        ctx.fillRect(bx, by, bw, 1);
-        ctx.fillRect(bx, by + bh - 1, bw, 1);
-        // Off-screen arrow — if boss is outside the visible camera rect,
-        // pulse a red triangle at the edge pointing toward it. Keeps players
-        // oriented during big arenas where the boss can drift off-screen.
-        if (camera) {
-            const bossCX = boss.x + boss.w / 2;
-            const bossCY = boss.y + boss.h / 2;
-            const viewL = camera.viewX, viewR = camera.viewX + GAME.W;
-            const viewT = camera.viewY, viewB = camera.viewY + GAME.H;
-            const off = bossCX < viewL || bossCX > viewR || bossCY < viewT || bossCY > viewB;
-            if (off) {
-                const pulse = (Math.sin(performance.now() * 0.012) + 1) * 0.5;
-                ctx.fillStyle = `rgba(255,80,80,${0.5 + pulse * 0.5})`;
-                // Pick edge — clamp boss center to screen rect, position arrow at clamp
-                const ax = Math.max(8, Math.min(GAME.W - 8, bossCX - camera.viewX));
-                const ay = Math.max(20, Math.min(GAME.H - 22, bossCY - camera.viewY));
-                // Triangle pointing toward bossCX/bossCY from clamped position
-                const dx = (bossCX - camera.viewX) - ax;
-                const dy = (bossCY - camera.viewY) - ay;
-                const ang = Math.atan2(dy, dx);
-                const r = 6;
-                ctx.beginPath();
-                ctx.moveTo(ax + Math.cos(ang) * r, ay + Math.sin(ang) * r);
-                ctx.lineTo(ax + Math.cos(ang + 2.6) * r, ay + Math.sin(ang + 2.6) * r);
-                ctx.lineTo(ax + Math.cos(ang - 2.6) * r, ay + Math.sin(ang - 2.6) * r);
-                ctx.closePath();
-                ctx.fill();
-            }
+        drawBossBar(ctx, boss);
+        // A boss off to the side has a marker of its own (bossMarker). One above
+        // or below the picture gets a pulsing arrow at the edge, but only when
+        // nothing that is painted of him shows any more, or it lies on his face.
+        const body = boss.hurtBox?.() || boss;
+        const above = camera && body.y + body.h - camera.viewY < 30;
+        const below = camera && body.y - camera.viewY > GAME.H - 14;
+        const beside = camera && (boss.x >= camera.viewX + GAME.W || boss.x + boss.w <= camera.viewX);
+        if ((above || below) && !beside) {
+            const x = Math.max(10, Math.min(GAME.W - 10, Math.round(boss.x + boss.w / 2 - camera.viewX)));
+            ctx.save();
+            ctx.globalAlpha = 0.75 + Math.sin(performance.now() * 0.012) * 0.25;
+            drawTextOutlined(ctx, above ? '^' : 'v', x + 1, above ? 34 : GAME.H - 34, '#ff5050', '#1a0000', 2, 'center');
+            ctx.restore();
         }
     }
     // Boss Rush + Time Trial badges — same top-left slot as training so
@@ -630,24 +571,11 @@ export function drawHUD(ctx, state) {
     // trial also surface the current stageTime + best on the right side of
     // the HUD so progress reads at a glance.
     if (bossRush || timeTrial) {
-        const pulse = 0.7 + Math.sin(performance.now() * 0.005) * 0.25;
-        ctx.save();
-        ctx.globalAlpha = pulse;
-        const tx = 4;
-        const ty = 18;
-        const label = bossRush ? 'BOSS RUSH' : 'TIME TRIAL';
         const tint = bossRush ? '#ff80a0' : '#80c0ff';
-        const bgTint = bossRush ? '#1a0810' : '#08141a';
-        const labelW = 56;
-        ctx.fillStyle = bgTint;
-        ctx.fillRect(tx, ty, labelW, 9);
-        ctx.fillStyle = tint;
-        ctx.fillRect(tx, ty, labelW, 1);
-        ctx.fillRect(tx, ty + 8, labelW, 1);
-        drawText(ctx, label, tx + labelW / 2, ty + 2, tint, 1, 'center');
-        ctx.restore();
+        drawBadge(ctx, bossRush ? 'BOSS RUSH' : 'TIME TRIAL', tint, bossRush ? '#1a0810' : '#08141a');
         // Prominent run-clock + best — drawn under the score / timer column
         // on the top-right so the player sees their pace as they fight.
+        const ry = column(coopHud) + 2;
         const m = Math.floor((stageTime || 0) / 3600);
         const s = Math.floor(((stageTime || 0) / 60) % 60);
         const runStr = String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
@@ -657,12 +585,12 @@ export function drawHUD(ctx, state) {
         // No best yet → neutral tint (no pace to beat).
         const aheadOfBest = best > 0 && (stageTime || 0) < best;
         const runCol = aheadOfBest ? '#80ff80' : tint;
-        drawText(ctx, 'RUN  ' + runStr, GAME.W - 4, 30, runCol, 1, 'right');
+        drawTextOutlined(ctx, 'RUN  ' + runStr, GAME.W - 4, ry, runCol, '#0a0612', 1, 'right');
         if (best > 0) {
             const bm = Math.floor(best / 3600);
             const bs = Math.floor((best / 60) % 60);
             const bestStr = String(bm).padStart(2, '0') + ':' + String(bs).padStart(2, '0');
-            drawText(ctx, 'BEST ' + bestStr, GAME.W - 4, 38, '#c0a0d0', 1, 'right');
+            drawTextOutlined(ctx, 'BEST ' + bestStr, GAME.W - 4, ry + 8, '#c0a0d0', '#0a0612', 1, 'right');
         }
     }
     // R609: Endless / Survival badge + wave readout. Gold pulsing label in the
@@ -670,29 +598,17 @@ export function drawHUD(ctx, state) {
     // the score so survival depth reads at a glance. A centered "WAVE N" banner
     // flashes at each wave start (bannerT > 0).
     if (endless) {
-        const pulse = 0.7 + Math.sin(performance.now() * 0.005) * 0.25;
-        ctx.save();
-        ctx.globalAlpha = pulse;
-        const tx = 4, ty = 18;
-        const labelW = 52;
-        ctx.fillStyle = '#1a1408';
-        ctx.fillRect(tx, ty, labelW, 9);
-        ctx.fillStyle = '#ffd040';
-        ctx.fillRect(tx, ty, labelW, 1);
-        ctx.fillRect(tx, ty + 8, labelW, 1);
-        drawText(ctx, 'ENDLESS', tx + labelW / 2, ty + 2, '#ffd040', 1, 'center');
-        ctx.restore();
-        // Wave + best on the right column. R701: the co-op corner HUD (P1/P2
-        // labels) owns y=24..44 top-right, so the column drops below it.
-        const ey = coopHud ? 54 : 30;
-        drawText(ctx, 'WAVE ' + (endless.wave || 0), GAME.W - 4, ey, '#ffd040', 1, 'right');
+        drawBadge(ctx, 'ENDLESS', '#ffd040', '#1a1408');
+        // Wave + best on the right column. R701: below the co-op corner HUD.
+        const ey = column(coopHud) + 2;
+        drawTextOutlined(ctx, 'WAVE ' + (endless.wave || 0), GAME.W - 4, ey, '#ffd040', '#0a0612', 1, 'right');
         if (endless.best > 0) {
-            drawText(ctx, 'BEST ' + endless.best, GAME.W - 4, ey + 8, '#c0a0d0', 1, 'right');
+            drawTextOutlined(ctx, 'BEST ' + endless.best, GAME.W - 4, ey + 8, '#c0a0d0', '#0a0612', 1, 'right');
         }
         // R696: active mutator tag under the wave readout — persistent
         // reminder of what's twisting the current wave.
         if (endless.mutator && endless.state === 'active') {
-            drawText(ctx, endless.mutator.name, GAME.W - 4, ey + 16, '#ff6040', 1, 'right');
+            drawTextOutlined(ctx, endless.mutator.name, GAME.W - 4, ey + 16, '#ff6040', '#0a0612', 1, 'right');
         }
         // Center wave-start banner.
         if (endless.bannerT > 0 && endless.state === 'active') {
@@ -704,7 +620,7 @@ export function drawHUD(ctx, state) {
             // announced the moment the wave starts.
             if (endless.mutator) {
                 drawTextOutlined(ctx, endless.mutator.name, GAME.W / 2, 58, '#ff6040', '#1a0800', 1, 'center');
-                drawText(ctx, endless.mutator.desc, GAME.W / 2, 68, '#c0a0d0', 1, 'center');
+                drawTextOutlined(ctx, endless.mutator.desc, GAME.W / 2, 68, '#c0a0d0', '#0a0612', 1, 'center');
             }
             ctx.restore();
         }
@@ -712,38 +628,11 @@ export function drawHUD(ctx, state) {
     // Training-ground badge — small green pulsing label tucked into the
     // top-LEFT, just under the HP bar. Won't collide with the score / timer
     // on the right, the lives icon stack, or the centered zone banners.
-    if (training) {
-        const pulse = 0.65 + Math.sin(performance.now() * 0.005) * 0.25;
-        ctx.save();
-        ctx.globalAlpha = pulse;
-        const tx = 4;
-        const ty = 18;
-        ctx.fillStyle = '#0a1a14';
-        ctx.fillRect(tx, ty, 50, 9);
-        ctx.fillStyle = '#7af0bf';
-        ctx.fillRect(tx, ty, 50, 1);
-        ctx.fillRect(tx, ty + 8, 50, 1);
-        drawText(ctx, 'TRAINING', tx + 25, ty + 2, '#7af0bf', 1, 'center');
-        ctx.restore();
-    }
+    if (training) drawBadge(ctx, 'TRAINING', '#7af0bf', '#0a1a14');
     // Daily Challenge badge — gold pulsing label in the same top-left slot,
     // showing the active challenge name (e.g. "AUSTERITY") so the player is
     // always reminded which modifiers are in effect this run.
-    if (daily && daily.name) {
-        const pulse = 0.65 + Math.sin(performance.now() * 0.005) * 0.25;
-        ctx.save();
-        ctx.globalAlpha = pulse;
-        const tx = 4;
-        const ty = 18;
-        const w = Math.max(50, daily.name.length * 6 + 8);
-        ctx.fillStyle = '#1a1408';
-        ctx.fillRect(tx, ty, w, 9);
-        ctx.fillStyle = '#ffe070';
-        ctx.fillRect(tx, ty, w, 1);
-        ctx.fillRect(tx, ty + 8, w, 1);
-        drawText(ctx, daily.name, tx + w / 2, ty + 2, '#ffe070', 1, 'center');
-        ctx.restore();
-    }
+    if (daily && daily.name) drawBadge(ctx, daily.name, '#ffe070', '#1a1408');
 }
 
 // Small icon for title and menus.

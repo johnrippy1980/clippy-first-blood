@@ -23,12 +23,16 @@ import { GAME } from './constants.js';
 import { input, input2 } from './input.js';
 import { audio } from './audio.js';
 import { achievements } from './achievements.js';
-import { sprites } from './sprites.js';
+import { sprites, loopOf } from './sprites.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { particles } from './particles.js';
 import { RAGE_BARKS } from './player.js';
+import { drawBossBar, drawDangerFace, drawHearts, drawHudIcon, drawLives, weaponIcon } from './hud.js';
+import { drawHurtEdge } from './combat_cues.js';
+import { hitLight } from './enemies.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { actionPrompt } from './control_prompts.js';
+import { compose, playerFrameData } from './r720-player-art.js';
 
 // Playable street region — Clippy moves WITHIN this band, no jumping.
 //   STREET_TOP    = far edge of the street (smaller y = "further away")
@@ -46,6 +50,38 @@ const PLAYER_FAR_Y = 124;
 const PLAYER_SPEED_X = 1.6;
 const PLAYER_SPEED_Y = 1.1;        // y-axis movement is "moving in depth"
 const BULLET_FIRE_COOLDOWN = 6;
+// R729: which picture shows which move, for both heroes. Side views facing right,
+// feet on the bottom row. The new ground set (r729_<who>_idle, r729_<who>_run_1
+// to 6) is used as soon as it exists; until then the poses given with each hero
+// stand in for it. "Gun" is for the stage where his gun is not jammed.
+const moves = (who, ground) => ({
+    newIdle:    [`r729_${who}_idle`],
+    newRun:     [1, 2, 3, 4, 5, 6].map(n => `r729_${who}_run_${n}`),
+    rise:       [`r720_${who}_jump_rise`],
+    fall:       [`r720_${who}_jump_fall`],
+    jab:        [`r722_${who}_backdash_1`],
+    cross:      [`r722_${who}_backdash_4`],
+    hook:       [2, 3, 3, 4].map(n => `r722_${who}_dash_attack_${n}`),
+    roundhouse: [2, 3, 3, 2].map(n => `r722_${who}_backdash_${n}`),
+    jumpkick:   [`r722_${who}_backdash_3`],
+    hurt:       [`r725_${who}_hurt_recoil`, `r725_${who}_hurt_brace`],
+    down:       [`r725_${who}_death_buckle`, `r725_${who}_death_collapse`, `r725_${who}_death_settled`],
+    ...ground,
+});
+const POSES = {
+    clippy: moves('clippy', {
+        idle: ['r725_clippy_hurt_recover'], run: ['r725_clippy_pounce_vault', 'r725_clippy_hurt_recover'],
+        idleGun: ['r722_clippy_backdash_4'], runGun: ['r722_clippy_backdash_1', 'r722_clippy_backdash_4'],
+    }),
+    bonzi: moves('bonzi', {
+        idle: ['r720_bonzi_idle'], run: [1, 2, 3, 2].map(n => `r720_bonzi_walk_${n}`),
+        idleGun: ['r720_bonzi_idle'], runGun: [1, 2, 3, 2].map(n => `r720_bonzi_walk_${n}`),
+    }),
+};
+const HERO_TALL = 40;       // both stand this high; the r725 pictures are painted a little larger
+const HURT_T = 20;          // ticks the picture of being hit shows
+const DOWN_T = 110;         // how long the beaten lie on the street, the last 24 blinking
+
 // How far inside the screen edge an enemy walks before it stops to attack: the
 // player's own centre can only get within 22px of the edge.
 const EDGE_ROOM = 34;
@@ -53,8 +89,21 @@ const EDGE_ROOM = 34;
 // a new player can see it coming and step away.
 const WINDUP = 34;
 
-// Depth-scale: enemies higher on screen (smaller y) draw smaller +
-// dimmer, mimicking distance.
+// A reduced copy has soft edges; make every pixel solid or clear again, once.
+const hard = new WeakSet();
+function hardEdged(name) {
+    const c = sprites.images.get(name);
+    if (c?.getContext && !hard.has(c)) {
+        const g = c.getContext('2d'), d = g.getImageData(0, 0, c.width, c.height);
+        for (let i = 3; i < d.data.length; i += 4) d.data[i] = d.data[i] < 128 ? 0 : 255;
+        g.putImageData(d, 0, 0);
+        hard.add(c);
+    }
+    return name;
+}
+
+// Depth-scale: how much of a body counts for a shot up the street. (R729: the
+// pictures themselves are all drawn at the size they are painted.)
 function depthScale(y) {
     const t = (y - STREET_TOP) / (STREET_BOTTOM - STREET_TOP);
     return Math.max(0.6, Math.min(1.05, 0.7 + t * 0.4));
@@ -76,8 +125,8 @@ const PHASE2_BARKS = [
 export class BeatEmUp {
     // Looked up per frame, not stored: a street that finishes downloading after
     // the stage was built has to be able to appear.
-    get bgImg() { return sprites.images.get(this.data.bgKey) || null; }
-    get bgImgDark() { return sprites.images.get(this.data.bgKey + '_dark') || null; }
+    get bgImg() { return sprites.images.get(loopOf(this.data.bgKey)) || null; }
+    get bgImgDark() { return sprites.images.get(loopOf(this.data.bgKey + '_dark')) || null; }
 
     constructor(stageData, ctx, game) {
         this.ctx = ctx;
@@ -116,7 +165,6 @@ export class BeatEmUp {
         this.bullets = [];        // player shots
         this.enemyBullets = [];
         this.enemies = [];
-        this.particles = [];
         // Hearts and spare throws lying on the street. The stage data always had
         // them; nothing read it, so the finale offered no relief.
         this.pickups = (stageData.pickupSpawns || []).map(k => ({ ...k }));
@@ -151,132 +199,10 @@ export class BeatEmUp {
         // (vs the discarded R361 random-vector approach).
         this.spriteKeys = stageData.spriteKeys || {};
 
-        // R361: atmospheric ambient layer — REBUILT.
-        //   * Window lights are now WORLD-anchored (scroll past as the
-        //     player walks) and rendered as visible 2x3-pixel rectangles
-        //     with HARD on/off flicker (not soft sine fade) so the user
-        //     actually sees the lights flickering.
-        //   * Fire clusters are placed at world positions in the rubble
-        //     foreground — each cluster emits 3-5 dancing flame pixels +
-        //     rising ember particles every tick. As the player walks
-        //     past, fires move from on-screen to off-screen naturally.
-        //   * Original screen-anchored embers kept for "wind across the
-        //     foreground" effect — drifting ash above the action.
-        const stageW = stageData.stageWidth || GAME.W * 4;
-        this._ambientEmbers = [];
-        for (let i = 0; i < 22; i++) {
-            this._ambientEmbers.push({
-                x: Math.random() * GAME.W,
-                y: STREET_TOP + Math.random() * (STREET_BOTTOM - STREET_TOP) * 0.8,
-                vx: (Math.random() - 0.5) * 0.4,
-                vy: -0.4 - Math.random() * 0.6,
-                phase: Math.random() * Math.PI * 2,
-                hue: Math.random() < 0.6 ? '#ff7030' : '#ffb050',
-            });
-        }
-        // Window lights — dense, world-anchored, bright enough to read
-        this._windowLights = [];
-        const windowDensity = Math.floor(stageW / 24);   // ~one per 24 px
-        for (let i = 0; i < windowDensity; i++) {
-            this._windowLights.push({
-                x: Math.random() * stageW,
-                y: 24 + Math.random() * (STREET_TOP - 40),
-                w: 2 + ((Math.random() < 0.3) ? 1 : 0),
-                h: 3 + ((Math.random() < 0.3) ? 1 : 0),
-                // Hard flicker: per-window cooldown, randomly toggles
-                state: Math.random() < 0.7 ? 'on' : 'off',
-                stateT: 30 + (Math.random() * 90) | 0,
-                color: Math.random() < 0.15 ? '#ff6030' : '#ffd060',
-            });
-        }
-        // Fire clusters — world-anchored, animated dancing pixels
-        this._fireClusters = [];
-        const fireDensity = Math.floor(stageW / 64);  // one per ~64 px
-        for (let i = 0; i < fireDensity; i++) {
-            this._fireClusters.push({
-                x: 80 + Math.random() * (stageW - 160),
-                y: STREET_BOTTOM - 6 + Math.random() * 4,
-                size: 4 + Math.random() * 4,
-                phase: Math.random() * Math.PI * 2,
-                emitT: 0,
-            });
-        }
-        // Rising-ember particle list (separate from drifting screen embers)
-        this._fireEmbers = [];   // {x, y, vx, vy, life, hue}
+        // Open sky: its fires flicker over the upper half of the street
+        this._outdoors = /apocalypse/.test(stageData.bgKey || '');
         this._lightningT = 0;
         this._lightningCooldown = 240 + (Math.random() * 360) | 0;
-        // R365: foreground parallax props — burning cars, crumbling
-        // powerline poles, mailbox husks. Sit IN FRONT of the action
-        // and scroll FASTER than the player (parallax depth feel).
-        // World-anchored, sparse so they pass dramatically.
-        this._foregroundProps = [];
-        // R367: dropped 'burningCar' from the foreground kinds list —
-        // the painted bg_apocalypse_street.png already has burning cars,
-        // and the procedural one read as a duplicate banner in the
-        // foreground. Stick to silhouettes the bg doesn't have.
-        const fgKinds = ['powerlinePole', 'mailbox', 'powerlinePole'];
-        const fgDensity = Math.floor(stageW / 280);  // ~one per 280 world px
-        for (let i = 0; i < fgDensity; i++) {
-            this._foregroundProps.push({
-                x: 100 + i * 280 + (Math.random() * 80 - 40),
-                kind: fgKinds[i % fgKinds.length],
-                phase: Math.random() * Math.PI * 2,
-            });
-        }
-
-        // R376: foreground debris — paper sheets, plastic shreds, leaves
-        // blowing horizontally across the entire foreground. Screen-space
-        // x with horizontal gust drift so they pass continuously
-        // regardless of player scroll position. ~14 active at once.
-        this._fgDebris = [];
-        for (let i = 0; i < 14; i++) {
-            this._fgDebris.push({
-                x: Math.random() * GAME.W,
-                y: STREET_TOP - 6 + Math.random() * (STREET_BOTTOM - STREET_TOP + 16),
-                vx: -1.2 - Math.random() * 1.2,   // always blowing left
-                vy: (Math.random() - 0.5) * 0.15, // tiny vertical drift
-                spin: 0,
-                spinRate: (Math.random() - 0.5) * 0.18,
-                w: 2 + ((Math.random() < 0.4) ? 1 : 0),
-                h: 1 + ((Math.random() < 0.3) ? 1 : 0),
-                tint: Math.random() < 0.55 ? '#d8d0b8'    // paper
-                    : Math.random() < 0.5  ? '#605068'    // plastic shred
-                    : '#3a5824',                          // dead leaf
-            });
-        }
-        // R376: slow distant cloud strip — drifts horizontally across the
-        // upper sky band at ~0.25x scroll. Adds living-sky feel without
-        // competing with the boss action.
-        this._cloudStrip = [];
-        for (let i = 0; i < 6; i++) {
-            this._cloudStrip.push({
-                x: Math.random() * stageW,
-                y: 10 + Math.random() * 30,
-                w: 28 + (Math.random() * 24) | 0,
-                h: 4 + (Math.random() * 4) | 0,
-                vx: -0.04 - Math.random() * 0.03,  // very slow drift left
-                alpha: 0.18 + Math.random() * 0.12,
-            });
-        }
-        // R376: neon-sign flicker accents — small bright color dots anchored
-        // to specific world-x positions, mapped to the painted storefront
-        // signage in bg_apocalypse_street.png. Flicker hard on/off with
-        // per-sign random timer. World-anchored so they line up with the
-        // painted signs as the player walks past.
-        this._neonSigns = [];
-        const neonColors = ['#ff5060', '#7af0ff', '#ff60c0', '#50ff70'];
-        for (let i = 0; i < Math.floor(stageW / 180); i++) {
-            this._neonSigns.push({
-                x: 80 + i * 180 + (Math.random() * 60 - 30),
-                y: 60 + (Math.random() * 40) | 0,
-                w: 2,
-                h: 2,
-                color: neonColors[i % neonColors.length],
-                state: Math.random() < 0.6 ? 'on' : 'off',
-                stateT: 30 + (Math.random() * 90) | 0,
-                dimT: 0,   // single-frame "dim flicker dip" while lit
-            });
-        }
 
         // Boot first wave
         this._spawnWave(0);
@@ -347,96 +273,7 @@ export class BeatEmUp {
 
     // R307 / R361 — ambient layer helpers
     _tickAmbience() {
-        for (const e of this._ambientEmbers) {
-            const gust = 1 + Math.sin((this.t + e.phase * 40) * 0.025) * 0.7;
-            e.x += e.vx * gust;
-            e.y += e.vy;
-            if (e.y < 16) {
-                e.y = STREET_BOTTOM + 4;
-                e.x = Math.random() * GAME.W;
-                e.vx = (Math.random() - 0.5) * 0.4;
-                e.vy = -0.4 - Math.random() * 0.6;
-            }
-            if (e.x < -4) e.x = GAME.W + 4;
-            if (e.x > GAME.W + 4) e.x = -4;
-        }
-        // R361: hard flicker — each window randomly toggles on/off
-        // based on its own countdown. Reads as a real flickering bulb,
-        // not the old smooth sine duty cycle.
-        for (const w of this._windowLights) {
-            w.stateT--;
-            if (w.stateT <= 0) {
-                w.state = w.state === 'on' ? 'off' : 'on';
-                // Lit windows stay on longer than dark ones (~70/30 duty)
-                w.stateT = w.state === 'on'
-                    ? 60 + (Math.random() * 180) | 0
-                    : 8 + (Math.random() * 28) | 0;
-            }
-        }
-        // R361: fire clusters — dance + emit a rising ember every 4-8 frames
-        for (const f of this._fireClusters) {
-            f.phase += 0.18 + Math.random() * 0.06;
-            f.emitT--;
-            if (f.emitT <= 0) {
-                f.emitT = 4 + (Math.random() * 4) | 0;
-                this._fireEmbers.push({
-                    x: f.x + (Math.random() - 0.5) * f.size,
-                    y: f.y - 2,
-                    vx: (Math.random() - 0.5) * 0.4,
-                    vy: -0.6 - Math.random() * 0.8,
-                    life: 28 + (Math.random() * 16) | 0,
-                    hue: Math.random() < 0.5 ? '#ff5020' : '#ffb050',
-                });
-            }
-        }
-        // Tick + retire fire embers
-        for (let i = this._fireEmbers.length - 1; i >= 0; i--) {
-            const e = this._fireEmbers[i];
-            e.x += e.vx;
-            e.y += e.vy;
-            e.vy += 0.02;   // slight upward easing
-            e.life--;
-            if (e.life <= 0) this._fireEmbers.splice(i, 1);
-        }
-        // R376: foreground debris drift. Screen-anchored, wrap-around.
-        if (this._fgDebris) {
-            for (const d of this._fgDebris) {
-                d.x += d.vx;
-                d.y += d.vy;
-                d.spin += d.spinRate;
-                // Wrap when off the left edge
-                if (d.x < -6) {
-                    d.x = GAME.W + 4 + Math.random() * 60;
-                    d.y = STREET_TOP - 6 + Math.random() * (STREET_BOTTOM - STREET_TOP + 16);
-                }
-                // Clamp vertical so they don't drift off the band
-                if (d.y < STREET_TOP - 10) d.y = STREET_TOP - 10;
-                if (d.y > STREET_BOTTOM + 8) d.y = STREET_BOTTOM + 8;
-            }
-        }
-        // R376: distant cloud strip drift. World-anchored, wraps.
-        if (this._cloudStrip) {
-            const stageW = this.data.stageWidth || GAME.W * 4;
-            for (const c of this._cloudStrip) {
-                c.x += c.vx;
-                if (c.x < -c.w) c.x = stageW + c.w;
-            }
-        }
-        // R376: neon-sign flicker. Each sign has its own on/off timer with
-        // brief dim-dips while lit. World-anchored.
-        if (this._neonSigns) {
-            for (const s of this._neonSigns) {
-                s.stateT--;
-                if (s.stateT <= 0) {
-                    s.state = s.state === 'on' ? 'off' : 'on';
-                    s.stateT = s.state === 'on'
-                        ? 90 + (Math.random() * 180) | 0
-                        : 10 + (Math.random() * 30) | 0;
-                }
-                if (s.dimT > 0) s.dimT--;
-                else if (s.state === 'on' && Math.random() < 0.05) s.dimT = 2;
-            }
-        }
+        if (!this._outdoors) return;        // no storm in a closed room
         this._lightningCooldown--;
         if (this._lightningCooldown <= 0) {
             this._lightningT = 18;
@@ -445,328 +282,22 @@ export class BeatEmUp {
         if (this._lightningT > 0) this._lightningT--;
     }
 
-    _drawWindowLights(ctx) {
-        ctx.save();
-        // R361: world-anchored — subtract scroll so windows pass by
-        // as the player walks. Hard on/off + small glow halo + occasional
-        // single-frame flicker dip while lit.
-        const sc = this.scroll;
-        for (const w of this._windowLights) {
-            if (w.state !== 'on') continue;
-            const sx = (w.x - sc) | 0;
-            if (sx < -8 || sx > GAME.W + 4) continue;
-            // Brief flicker dip — random 1-frame dim while lit
-            const dip = (Math.random() < 0.04) ? 0.35 : 1;
-            // Halo glow first (lighter blend) — bigger, dimmer rectangle
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.35 * dip;
-            ctx.fillStyle = w.color;
-            ctx.fillRect(sx - 1, (w.y | 0) - 1, w.w + 2, w.h + 2);
-            // Solid window core
-            ctx.globalAlpha = 0.92 * dip;
-            ctx.fillRect(sx, w.y | 0, w.w, w.h);
-        }
-        ctx.restore();
-    }
-
-    // R376: distant cloud strip drifting across the upper sky band.
-    // World-anchored, ~0.25x scroll for slow back-parallax depth.
-    _drawCloudStrip(ctx) {
-        if (!this._cloudStrip) return;
-        const sc = this.scroll * 0.25;
-        ctx.save();
-        for (const c of this._cloudStrip) {
-            const sx = (c.x - sc) | 0;
-            if (sx < -c.w - 8 || sx > GAME.W + 8) continue;
-            ctx.globalAlpha = c.alpha;
-            ctx.fillStyle = '#1a0a14';
-            ctx.fillRect(sx, c.y | 0, c.w, c.h);
-            // Soft fade band at the bottom
-            ctx.globalAlpha = c.alpha * 0.4;
-            ctx.fillRect(sx, (c.y | 0) + c.h, c.w, 1);
-        }
-        ctx.restore();
-    }
-
-    // R376: foreground debris drifting left across the entire viewport.
-    // Screen-anchored so they pass continuously regardless of scroll.
-    _drawDebris(ctx) {
-        if (!this._fgDebris) return;
-        ctx.save();
-        for (const d of this._fgDebris) {
-            const sx = d.x | 0;
-            const sy = d.y | 0;
-            // Spin rotation — keep small + cheap (alternating dim/bright)
-            const flat = Math.cos(d.spin) > 0;
-            ctx.globalAlpha = 0.55 + (flat ? 0.25 : 0);
-            ctx.fillStyle = d.tint;
-            ctx.fillRect(sx, sy, d.w, d.h);
-        }
-        ctx.restore();
-    }
-
-    // R376: neon-sign flicker accents — small bright color points anchored
-    // to specific world-x positions matching painted storefront signage.
-    _drawNeonSigns(ctx) {
-        if (!this._neonSigns) return;
-        const sc = this.scroll;
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        for (const s of this._neonSigns) {
-            if (s.state !== 'on') continue;
-            const sx = (s.x - sc) | 0;
-            if (sx < -6 || sx > GAME.W + 6) continue;
-            const dim = s.dimT > 0 ? 0.35 : 1;
-            // Halo first
-            ctx.globalAlpha = 0.35 * dim;
-            ctx.fillStyle = s.color;
-            ctx.fillRect(sx - 1, s.y - 1, s.w + 2, s.h + 2);
-            // Sign core
-            ctx.globalAlpha = 0.95 * dim;
-            ctx.fillRect(sx, s.y, s.w, s.h);
-        }
-        ctx.restore();
-    }
-
-    // R361: world-anchored animated fire clusters in the rubble. Each
-    // cluster paints a 3-tone dancing flame body; the rising embers it
-    // emits each frame come through via _drawFireEmbers below.
-    _drawFireClusters(ctx) {
-        // R411: replaced vector flame with painted ambient_fire sprites.
-        // Each cluster picks a frame from its own phase so the field of
-        // fires animates out of sync (more organic). Glow underlay
-        // remains rgba for the additive light cast on the painted bg.
-        const sc = this.scroll;
-        const fireFrames = ['ambient_fire_1', 'ambient_fire_2', 'ambient_fire_3', 'ambient_fire_4'];
-        for (const f of this._fireClusters) {
-            const sx = (f.x - sc) | 0;
-            if (sx < -16 || sx > GAME.W + 16) continue;
-            const flick = 0.75 + 0.25 * Math.sin(f.phase);
-            const baseY = f.y | 0;
-            // Additive glow halo on the painted bg
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.30 * flick;
-            ctx.fillStyle = '#ff5020';
-            const haloR = 14 + (f.size || 6);
-            ctx.beginPath();
-            ctx.ellipse(sx, baseY - 10, haloR, haloR * 0.6, 0, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-            // Painted flame, scaled per cluster size. f.size~6 → 1×;
-            // bigger clusters get scaled up slightly.
-            const phaseOff = (f.phase * 12) | 0;
-            const frameIdx = Math.floor((this.t + phaseOff) / 8) % 4;
-            const img = sprites.images.get(fireFrames[frameIdx]);
-            if (img) {
-                const scale = Math.max(0.8, (f.size || 6) / 6);
-                const dw = img.width * scale;
-                const dh = img.height * scale;
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(img,
-                    Math.round(sx - dw / 2),
-                    Math.round(baseY - dh),
-                    dw, dh);
-            }
-        }
-    }
-
-    _drawFireEmbers(ctx) {
-        const sc = this.scroll;
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        for (const e of this._fireEmbers) {
-            const sx = (e.x - sc) | 0;
-            if (sx < -2 || sx > GAME.W + 2) continue;
-            const a = Math.max(0, e.life / 32);
-            ctx.globalAlpha = 0.75 * a;
-            ctx.fillStyle = e.hue;
-            ctx.fillRect(sx, e.y | 0, 1, 1);
-        }
-        ctx.restore();
-    }
-
-    _drawAmbientEmbers(ctx) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        for (const e of this._ambientEmbers) {
-            const flicker = 0.6 + 0.4 * Math.sin((this.t + e.phase * 50) * 0.18);
-            ctx.globalAlpha = 0.6 * flicker;
-            ctx.fillStyle = e.hue;
-            ctx.fillRect(e.x | 0, e.y | 0, 1, 1);
-        }
-        ctx.restore();
-    }
-
-    // R365: foreground parallax props — large silhouettes that sit in
-    // FRONT of the action and scroll FASTER than the world (1.5x player
-    // scroll). User: "create a parallax effect. like a big burning car,
-    // a crumbling powerline pole or such in the front." Procedural draws
-    // so we don't need to gen sprite assets — the silhouettes are bold
-    // simple shapes that read as foreground at any scale.
-    _drawForegroundProps(ctx) {
-        if (!this._foregroundProps) return;
-        const sc = this.scroll;
-        const PARALLAX = 1.5;   // foreground scrolls 1.5x faster than world
-        for (const p of this._foregroundProps) {
-            // World-x mapped to faster-scrolling screen-x for parallax.
-            // The "anchor" position is the actual world spot, but its
-            // apparent screen position drifts ahead at PARALLAX rate.
-            const sx = (p.x - sc * PARALLAX) | 0;
-            if (sx < -80 || sx > GAME.W + 80) continue;
-            if (p.kind === 'burningCar') this._drawFGBurningCar(ctx, sx, p);
-            else if (p.kind === 'powerlinePole') this._drawFGPole(ctx, sx, p);
-            else if (p.kind === 'mailbox') this._drawFGMailbox(ctx, sx, p);
-        }
-    }
-
-    _drawFGBurningCar(ctx, sx, p) {
-        // 64-wide wrecked car silhouette at floor level. R366b: brighter
-        // body palette + light-edge highlight so the silhouette reads
-        // against the painted apocalypse bg (was invisible-on-bg before;
-        // only the flame jets showed, giving the appearance of a red
-        // banner floating in midair).
-        const baseY = STREET_BOTTOM + 4;
-        // Car body — twisted metal, mid-grey so it reads against bg
-        ctx.fillStyle = '#3a3038';
-        ctx.fillRect(sx - 32, baseY - 14, 64, 14);
-        // Top highlight catch-light
-        ctx.fillStyle = '#5a4a52';
-        ctx.fillRect(sx - 32, baseY - 14, 64, 1);
-        // Bottom shadow
-        ctx.fillStyle = '#1a0e14';
-        ctx.fillRect(sx - 32, baseY - 2, 64, 2);
-        // Cabin
-        ctx.fillStyle = '#2a2028';
-        ctx.fillRect(sx - 18, baseY - 24, 30, 10);
-        ctx.fillStyle = '#4a3848';
-        ctx.fillRect(sx - 18, baseY - 24, 30, 1);
-        // Cracked windshield (red glow from flames inside)
-        ctx.fillStyle = '#a02018';
-        ctx.fillRect(sx - 14, baseY - 22, 8, 6);
-        ctx.fillRect(sx + 2, baseY - 22, 8, 6);
-        // Cracked-glass jag highlights
-        ctx.fillStyle = '#ffe070';
-        ctx.fillRect(sx - 11, baseY - 20, 1, 3);
-        ctx.fillRect(sx + 5,  baseY - 20, 1, 3);
-        // Wheels — burnt-tire silhouettes
-        ctx.fillStyle = '#080406';
-        ctx.fillRect(sx - 28, baseY - 4, 10, 5);
-        ctx.fillRect(sx + 18, baseY - 4, 10, 5);
-        ctx.fillStyle = '#5a484a';
-        ctx.fillRect(sx - 27, baseY - 3, 1, 1);
-        ctx.fillRect(sx + 26, baseY - 3, 1, 1);
-        // R411: replaced rgba flame-jets with the R410 painted flame
-        // sprites. 3 flames sit across the hood, each cycling through
-        // the 4-frame animation at slightly different phases so they
-        // don't strobe in lockstep. Soft additive glow underlay so
-        // the fire casts light on the car body + painted bg behind.
-        const fireFrames = ['ambient_fire_1', 'ambient_fire_2', 'ambient_fire_3', 'ambient_fire_4'];
-        const flick = 0.7 + 0.3 * Math.sin((this.t + p.phase * 30) * 0.4);
-        // Additive glow halo over the car hood
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = 0.30 * flick;
-        ctx.fillStyle = '#ff5020';
-        ctx.beginPath();
-        ctx.ellipse(sx, baseY - 30, 28, 16, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-        // Three painted flames across the hood
-        const offsets = [-12, 0, 12];
-        for (let i = 0; i < offsets.length; i++) {
-            const dx = sx + offsets[i];
-            const phaseOff = i * 3 + (p.phase * 4) | 0;
-            const frameIdx = Math.floor((this.t + phaseOff) / 8) % 4;
-            const img = sprites.images.get(fireFrames[frameIdx]);
-            if (img) {
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(img, dx - Math.round(img.width / 2), baseY - 14 - img.height);
-            }
-        }
-    }
-
-    _drawFGPole(ctx, sx, p) {
-        // Crumbling powerline pole leaning ~15deg
-        const baseY = STREET_BOTTOM + 4;
-        const lean = Math.sin(p.phase) > 0 ? 6 : -6;   // some lean left, some right
-        ctx.save();
-        // Pole shaft
-        ctx.fillStyle = '#1a0e08';
-        for (let i = 0; i < 60; i++) {
-            const ox = (lean * i / 60) | 0;
-            ctx.fillRect(sx + ox, baseY - i, 3, 1);
-        }
-        ctx.fillStyle = '#3a2818';
-        for (let i = 0; i < 60; i++) {
-            const ox = (lean * i / 60) | 0;
-            ctx.fillRect(sx + ox, baseY - i, 1, 1);
-        }
-        // Crossbeam at top, broken
-        const topX = sx + lean;
-        const topY = baseY - 60;
-        ctx.fillStyle = '#1a0e08';
-        ctx.fillRect(topX - 14, topY, 28, 2);
-        // Snapped cables hanging down
-        ctx.strokeStyle = '#0a0610';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(topX - 12, topY + 2);
-        ctx.lineTo(topX - 18, topY + 14);
-        ctx.lineTo(topX - 14, topY + 22);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(topX + 12, topY + 2);
-        ctx.lineTo(topX + 18, topY + 12);
-        ctx.lineTo(topX + 14, topY + 24);
-        ctx.stroke();
-        // Sparking end on one cable — animated
-        if (((this.t + p.phase * 20) % 30) < 6) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.fillStyle = '#7af0ff';
-            ctx.fillRect((topX + 14) | 0, (topY + 24) | 0, 2, 2);
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect((topX + 14) | 0, (topY + 24) | 0, 1, 1);
-            ctx.restore();
-        }
-        ctx.restore();
-    }
-
-    _drawFGMailbox(ctx, sx, p) {
-        // Beat-up USPS-style mailbox, tipped over
-        const baseY = STREET_BOTTOM + 2;
-        ctx.fillStyle = '#1a1a28';
-        ctx.fillRect(sx - 8, baseY - 14, 16, 14);
-        ctx.fillStyle = '#0a0a18';
-        ctx.fillRect(sx - 8, baseY - 14, 16, 2);
-        // Door — askew
-        ctx.fillStyle = '#3a3a48';
-        ctx.fillRect(sx - 6, baseY - 11, 12, 8);
-        // Slot
-        ctx.fillStyle = '#000';
-        ctx.fillRect(sx - 4, baseY - 9, 8, 1);
-        // Legs
-        ctx.fillStyle = '#1a1a28';
-        ctx.fillRect(sx - 7, baseY, 2, 4);
-        ctx.fillRect(sx + 5, baseY, 2, 4);
-        // Spilled letters at base
-        ctx.fillStyle = '#d8d0b8';
-        ctx.fillRect(sx - 14, baseY + 3, 4, 2);
-        ctx.fillRect(sx + 10, baseY + 3, 5, 2);
-        ctx.fillRect(sx - 8, baseY + 5, 6, 1);
-    }
-
     _drawLightning(ctx) {
-        if (this._lightningT <= 0) return;
+        if (this._lightningT <= 0 || options.get('reducedMotion')) return;
         let a;
         if (this._lightningT > 14) a = (18 - this._lightningT) / 4;
         else a = this._lightningT / 14;
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = Math.max(0, Math.min(1, a)) * 0.5;
-        ctx.fillStyle = '#ffe0b0';
-        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        ctx.globalAlpha = Math.max(0, Math.min(1, a));
+        // It lights the sky and fades out above the street.
+        if (!this._skyLight) {
+            this._skyLight = ctx.createLinearGradient(0, 0, 0, STREET_TOP);
+            this._skyLight.addColorStop(0, 'rgba(255,224,176,0.22)');
+            this._skyLight.addColorStop(1, 'rgba(255,224,176,0)');
+        }
+        ctx.fillStyle = this._skyLight;
+        ctx.fillRect(0, 0, GAME.W, STREET_TOP);
         ctx.restore();
     }
 
@@ -890,6 +421,7 @@ export class BeatEmUp {
         }
         if (this.phase === 'clear') {
             this.clearT++;
+            this._tickAftermath();
             const autoNext = this.data.nextStage;
             // R365: stage 22 (Mecha-Gates final beat-em-up) used to sit
             // forever on the clear screen — no nextStage and the engine
@@ -984,7 +516,6 @@ export class BeatEmUp {
         this._tickBullets();
         this._tickEnemies();
         this._tickEnemyBullets();
-        this._tickParticles();
         this._tickCamera();
         // Wave-clear check — advance when all enemies dead.
         if (this.waveSpawned && this._waveCleared()) {
@@ -998,14 +529,14 @@ export class BeatEmUp {
                 // _onStageClear), so stages 7/20/22 were never credited —
                 // MECHA TRILOGY / THE LAST CLIPPY could not unlock.
                 if (this.game) this.game._creditStageClear?.();
-                // R516: melee stage — spawn the gun pickup at clear so the
-                // player can re-arm before the stage transitions. Skipping
-                // the pickup is fine; visual reward for getting through
-                // unarmed.
-                if (this.meleeMode && !this._meleeGunPickup) {
+                // What was in the air goes with the last of them
+                this.enemyBullets.length = 0;
+                // R516: melee stage — a new gun drops in front of whoever is left
+                if (this.meleeMode) {
                     const p = this._nearestPlayer(this.scroll + GAME.W / 2,
                                                   (STREET_TOP + STREET_BOTTOM) / 2);
-                    this._meleeGunPickup = { x: p.x + 80, y: p.y + p.h - 4 };
+                    const side = p.x + p.w / 2 - this.scroll > GAME.W - 60 ? -1 : p.x - this.scroll < 40 ? 1 : p.facing;
+                    this._meleeGunPickup = { x: p.x + p.w / 2 + side * 30, y: p.y + p.h, pIdx: p.pIdx };
                     audio.sfx?.('attract');
                 }
             } else {
@@ -1030,6 +561,33 @@ export class BeatEmUp {
         }
     }
 
+    // The fight is won, the picture runs on: the last of them finishes falling, a
+    // jump lands, and he picks up the new gun that dropped at his feet.
+    _tickAftermath() {
+        this._tickBullets();
+        for (const e of this.enemies) if (!e.alive) this._tickBeaten(e);
+        for (const p of this.players) {
+            p.vx = p.vy = 0;
+            if (p._hurtT > 0) p._hurtT--;
+            if (p.iframes > 0) p.iframes--;
+            if (p.airY > 0) {
+                p.airVy += 0.32;
+                p.airY = Math.max(0, p.airY - p.airVy);
+                if (!p.airY) p.airVy = 0;
+            }
+        }
+        const g = this._meleeGunPickup;
+        if (g && this.clearT === 48) {
+            this._meleeGunPickup = null;
+            const p = this.players[g.pIdx];
+            p._armed = true;
+            particles.floatingText(Math.max(60, Math.min(GAME.W - 60, p.x + p.w / 2 - this.scroll)), p.y - 6,
+                'BACK IN BUSINESS.', '#ffe070', 90, -0.15, 1);
+            audio.sfx?.('pickup');
+            audio.sfx?.('mgCharged');
+        }
+    }
+
     // R707: parameterized on (player, input source) so duo ticks P1 on
     // input and P2 on input2 through the exact same body.
     _tickPlayer(p, src = input) {
@@ -1037,20 +595,6 @@ export class BeatEmUp {
         const late = p._latePress;       // pressed while the street was frozen
         p._latePress = null;
         const pressed = a => src.isPressed(a) || !!late?.has(a);
-        // R516: melee gun pickup collision — once spawned, walking onto it
-        // re-enables ranged fire and clears the pickup.
-        if (this._meleeGunPickup) {
-            const g = this._meleeGunPickup;
-            if (Math.abs((p.x + p.w / 2) - g.x) < 12 && Math.abs(p.y - g.y) < 24) {
-                this.meleeMode = false;
-                this._meleeGunPickup = null;
-                this._meleeBarkT = 90;
-                this._meleeIntroShown = false; // reuse bark slot for new line
-                this._meleeBarkLines = ["GOT ONE.", "BACK IN BUSINESS."];
-                audio.sfx?.('pickup');
-                audio.sfx?.('mgCharged');
-            }
-        }
         // R418: rage tick + 1.5× movement boost
         if (p.rageFrames > 0) p.rageFrames--;
         const rageMul = p.rageFrames > 0 ? 1.5 : 1;
@@ -1112,11 +656,11 @@ export class BeatEmUp {
                 }
             }
         }
-        if (Math.abs(ax.x) > 0.1) {
-            p.runFrame = (p.runFrame + 0.25) % 4;
-            p.facing = ax.x > 0 ? 1 : -1;
-        }
+        if (Math.abs(ax.x) > 0.1 || Math.abs(ax.y) > 0.1) p.runFrame = (p.runFrame + 0.25) % 4;
+        if (Math.abs(ax.x) > 0.1) p.facing = ax.x > 0 ? 1 : -1;
         if (p.iframes > 0) p.iframes--;
+        if (p._hurtT > 0) p._hurtT--;
+        if (p._aimT > 0) p._aimT--;
         if (p.shootCD > 0) p.shootCD--;
         // R516: in melee mode the SHOOT button punches/kicks instead of firing.
         // Press (not hold) to commit a discrete attack; rapid-fire builds combo.
@@ -1238,18 +782,18 @@ export class BeatEmUp {
             if (Math.abs(dy) > 32) continue;
             // Land the hit
             e.hp -= dmg;
-            e.hitFlash = 12;
+            this._lightUp(e);
+            e._sore = 14;
             // A punched grunt has to wind up again; brawlers and bosses do not
             // flinch, so they always get their swing in.
             if (e.type !== 'brawler') e.attackCD = Math.max(e.attackCD, WINDUP);
             e.vx = Math.sign(dx || p.facing) * knockback;
             e.vy = (kind === 'jumpkick') ? 1.2 : -0.6;
             this._meleeImpacts = this._meleeImpacts || [];
-            this._meleeImpacts.push({ x: ex - this.scroll, y: ey - (e.airY || 0), age: 0, color: hitColor });
+            this._meleeImpacts.push({ x: (px + ex) / 2 + p.facing * 6 - this.scroll, y: (py + ey) / 2, age: 0, color: hitColor });
             hitAny = true;
             if (e.hp <= 0) {
-                e.alive = false;
-                e.deathT = 0;
+                this._fell(e, Math.sign(dx) || p.facing);
                 p.kills = (p.kills || 0) + 1;
                 // R707: duo boss-kill attribution for RIDE OR DIE
                 if (e.isBoss && this.duo && this.game?.coopStageStats) {
@@ -1305,14 +849,26 @@ export class BeatEmUp {
         // Origin uses the visual y (subtracts airY so bullets exit the
         // jumping sprite's chest, not the ground silhouette).
         const visY = (p.y - (p.airY || 0));
-        this.bullets.push({
+        const b = {
             x: p.x + p.w / 2 + p.facing * 8,
             y: visY + p.h / 2 - 2,
             vx, vy,
             life: 60,
             _pIdx: p.pIdx || 0,   // R707: kill/score attribution
-        });
+        };
+        this.bullets.push(b);
         audio.sfx('mg');
+        // The picture: which way the gun points, and the flash and the shot at its muzzle
+        p._aim = vx === 0 ? 'up' : vy ? 'high' : 'forward';
+        p._aimT = 10;
+        const pic = this._heroPicture(this._heroPose(p), true, p._aim);
+        if (pic?.muzzle) {
+            const mx = (pic.muzzle[0] - pic.ax) * p.facing, my = visY + p.h - pic.foot + pic.muzzle[1];
+            particles.muzzleFlashSprite(p.x + p.w / 2 + mx, my, vx, vy);
+            b._x0 = p.x + p.w / 2;
+            b._clear = vx ? Math.abs(mx) + 3 : 0;
+            b._dy = vy ? 0 : my - b.y;
+        }
     }
 
     _tickBullets() {
@@ -1344,10 +900,11 @@ export class BeatEmUp {
                 if (b.x >= e.x && b.x <= e.x + e.w &&
                     b.y >= e.y && b.y <= e.y + e.h) {
                     e.hp -= (b._damage || 1);
-                    e.hitFlash = 4;
+                    this._lightUp(e);
+                    e._sore = 14;
                     this.bullets.splice(i, 1);
                     if (e.hp <= 0) {
-                        e.alive = false;
+                        this._fell(e, Math.sign(b.vx) || 1);
                         // R456: kill combo + score multiplier (mirrors Doom).
                         // Chained kills within 4s bump combo counter.
                         const now = this.t;
@@ -1385,20 +942,11 @@ export class BeatEmUp {
                             if (multiplier >= 4) audio.sfx?.('bone_crack');
                         }
                         audio.sfx('enemyDie');
-                        this._explosion(e.x + e.w / 2, e.y + e.h / 2,
-                                         e.type === 'helicopter' ? '#ff8040' : '#a08060');
                         // R420: boss kill → frame-skip hitstop + slow-mo
                         if (e.isBoss) {
                             this._hitStopFrames = Math.max(this._hitStopFrames || 0, 12);
                             this._slowMoFrames = Math.max(this._slowMoFrames || 0, 60);
                             this.game?.camera?.shake?.(8);
-                            // Big payoff burst
-                            for (let k = 0; k < 3; k++) {
-                                this._explosion(
-                                    e.x + e.w / 2 + (Math.random() - 0.5) * 24,
-                                    e.y + e.h / 2 + (Math.random() - 0.5) * 16,
-                                    '#ff8040');
-                            }
                         }
                     } else {
                         audio.sfx('hit');
@@ -1409,16 +957,39 @@ export class BeatEmUp {
         }
     }
 
+    // Hit: one flash, then an even light for as long as more hits land (hitLight).
+    _lightUp(e) {
+        if (!(this.t - e._hitAt < 24)) e._flashAt = this.t;
+        e._hitAt = this.t;
+    }
+
+    // Beaten: people fall away from the blow, machines blow up first.
+    _fell(e, dir) {
+        e.alive = false;
+        e.deathT = 0;
+        e.fallDir = dir;
+        const x = e.x + e.w / 2, y = e.y + e.h / 2;
+        if (e.type === 'drone') this._explosion(x, y);
+        else if (e.type === 'helicopter') for (const d of [-34, 0, 30]) this._explosion(x + d, y + Math.abs(d) / 4 - 14);
+        else if (e.isMechaPhase1) for (const [dx, dy] of [[0, -20], [-22, 6], [20, 14]]) this._explosion(x + dx, y + dy);
+    }
+
+    // R522: the beaten only count how long they have been lying there; past DOWN_T
+    // they leave the draw list (but stay in the array, the wave-cleared check uses
+    // .alive). The helicopter and the mech go on blowing up while they come down.
+    _tickBeaten(e) {
+        if (e.deathT == null) return;
+        const t = ++e.deathT;
+        if ((e.type === 'helicopter' || e.isMechaPhase1) && t < 26 && t % 7 === 3) {
+            this._explosion(e.x + e.w / 2 + (t * 13 % 50) - 25, this._footY(e) - 20 - (t * 7 % 45));
+        }
+    }
+
     _tickEnemies() {
         for (const e of this.enemies) {
-            // R522: dead enemies tick their death animation timer up to 40.
-            // Past that they're removed from the draw list (still kept in
-            // the array so wave-cleared check uses .alive).
-            if (!e.alive) {
-                if (e.deathT != null) e.deathT++;
-                continue;
-            }
+            if (!e.alive) { this._tickBeaten(e); continue; }
             if (e.hitFlash > 0) e.hitFlash--;
+            if (e._sore > 0) e._sore--;
             // Knockback from a punch, bleeding off over about ten frames
             if (e.vx) {
                 e.x += e.vx;
@@ -1454,9 +1025,9 @@ export class BeatEmUp {
             if (inRange && !e._inRange) e.attackCD = Math.max(e.attackCD, WINDUP);
             e._inRange = inRange;
             // R466: charge-tell — a brawler about to swing, or MECHA-GATES about
-            // to fire, glows first. Two, not one: the glow is only drawn on even
-            // counts, so it was never seen. The volley clock runs by itself, or
-            // standing next to him would stall it mid-tell.
+            // to fire, glows first. Two, not one: at one the glow has just gone
+            // out. The volley clock runs by itself, or standing next to him
+            // would stall it mid-tell.
             const mecha = e.isMechaPhase1 || e.isMechaPhase2;
             if (mecha && onScreen) {
                 e._patternCD = (e._patternCD ?? 70) - 1;
@@ -1485,6 +1056,7 @@ export class BeatEmUp {
                             vy: Math.sin(a) * speed,
                             life: 180,
                             damage: e.damage,
+                            _lift: 26,
                         });
                     }
                     audio.sfx('enemyShoot');
@@ -1492,8 +1064,8 @@ export class BeatEmUp {
                     this._barkBoss(e, PHASE1_BARKS);
                 }
                 // R413: MECHA-GATES phase 2 (exposed pilot) — throws
-                // chairs in an arc every 130 frames. Slower volley but
-                // each chair is a heavier projectile.
+                // his discs in an arc every 130 frames. Slower volley but
+                // each disc is a heavier projectile.
                 else if (e.isBoss && e.isMechaPhase2 && e._patternCD <= 0) {
                     e._patternCD = 130;
                     e.attackCD = 24;
@@ -1509,8 +1081,8 @@ export class BeatEmUp {
                             gravity: 0.06,                     // arcs down
                             life: 200,
                             damage: e.damage,
-                            color: '#604030',                  // chair brown
-                            big: true,
+                            big: true,                         // one of his discs
+                            _lift: 12,
                         });
                     }
                     audio.sfx('enemyShoot');
@@ -1614,6 +1186,8 @@ export class BeatEmUp {
             if (p._duoDownT != null || p.hp <= 0 || p.iframes > 0) continue;
             if (p.x + p.w >= attacker.x && p.x <= attacker.x + attacker.w &&
                 p.y + p.h >= attacker.y && p.y <= attacker.y + attacker.h) {
+                // The red light on the edge points at him (drawHurtEdge)
+                this._lastHitAngle = Math.atan2(attacker.y + attacker.h / 2 - p.y - p.h / 2, attacker.x + attacker.w / 2 - p.x - p.w / 2);
                 this._hitPlayer(dmg, p);
                 return;
             }
@@ -1629,6 +1203,7 @@ export class BeatEmUp {
         }
         p.hp -= dmg;
         p.iframes = 60;
+        p._hurtT = HURT_T;
         // R706: report damage to the game's per-stage stats — the noDamage
         // medal + co-op TWO GHOSTS read stageStats.damageTaken, which no
         // engine wrote before (engine clears would have granted the medal
@@ -1655,10 +1230,11 @@ export class BeatEmUp {
         audio.sfx?.('explosion');
         // Floats are drawn with no camera here, so they need a screen position.
         const sx = p.x + p.w / 2 - this.scroll;
-        particles.floatingText?.(sx, p.y - 10, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
-        // R418b: bark so the player reads WHY they're invuln
-        const bark = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
-        particles.floatingText?.(sx, p.y - 26, bark, '#ffe070', 150, -0.35, 1);
+        particles.floatingText?.(sx, p.y - 12, 'RAGE!!', '#ff3030', 70, -0.35, 1.4);
+        // R418b: bark so the player reads WHY they're invuln. Both rise together, so
+        // neither is printed over the other.
+        const bark = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0], half = textWidth(bark) / 2 + 4;
+        particles.floatingText?.(Math.max(half, Math.min(GAME.W - half, sx)), p.y - 28, bark, '#ffe070', 150, -0.35, 1);
         for (let i = 0; i < 16; i++) {
             const a = (i / 16) * Math.PI * 2;
             particles.spawn?.(p.x, p.y + p.h / 2,
@@ -1678,6 +1254,7 @@ export class BeatEmUp {
     }
 
     _onPlayerDeath() {
+        this._leaveBody(this.player);
         this.player.lives--;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
         if (this.game) this.game.totalDeaths++;   // and the run's own count
@@ -1688,8 +1265,15 @@ export class BeatEmUp {
         }
         this.player.hp = this.player.maxHp;
         this.player.iframes = 120;
+        this.player._hurtT = 0;
         this.player.x = 24;
         this.player.y = (STREET_TOP + STREET_BOTTOM) / 2;
+    }
+
+    // Only a picture: he collapses where he was hit while the new life starts.
+    _leaveBody(p) {
+        this._body = { x: p.x + p.w / 2, y: p.y + p.h, facing: p.facing, t: 0,
+                       poses: POSES[this.duo && p.pIdx === 1 ? 'bonzi' : 'clippy'].down };
     }
 
     // R707: duo death — mirrors the platformer's R698 down/revive rules.
@@ -1772,74 +1356,10 @@ export class BeatEmUp {
         // future "scroll-and-fight" multi-screen levels.
     }
 
-    // R314: richer explosion FX — shockwave ring + smoke puff + debris.
-    _explosion(x, y, color) {
-        this.particles.push({
-            x, y, vx: 0, vy: 0,
-            life: 18, maxLife: 18,
-            color: '#ffffff',
-            _ring: true, ringR: 2, ringRMax: 22,
-        });
-        for (let i = 0; i < 5; i++) {
-            this.particles.push({
-                x: x + (Math.random() - 0.5) * 6,
-                y: y + (Math.random() - 0.5) * 4,
-                vx: (Math.random() - 0.5) * 0.4,
-                vy: -0.25 - Math.random() * 0.35,
-                life: 40 + (Math.random() * 20) | 0,
-                color: '#303030',
-                _smoke: true,
-            });
-        }
-        for (let i = 0; i < 22; i++) {
-            const a = Math.random() * Math.PI * 2;
-            const s = 1.2 + Math.random() * 3;
-            this.particles.push({
-                x, y,
-                vx: Math.cos(a) * s,
-                vy: Math.sin(a) * s,
-                life: 28 + (Math.random() * 10) | 0,
-                color,
-            });
-        }
-        for (let i = 0; i < 6; i++) {
-            const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI;
-            const s = 1 + Math.random() * 2;
-            this.particles.push({
-                x, y,
-                vx: Math.cos(a) * s,
-                vy: Math.sin(a) * s,
-                life: 50,
-                color: '#1a1208',
-                _debris: true,
-            });
-        }
-    }
-
-    _tickParticles() {
-        for (let i = this.particles.length - 1; i >= 0; i--) {
-            const p = this.particles[i];
-            if (p._ring) {
-                p.ringR += (p.ringRMax - p.ringR) * 0.25;
-                p.life--;
-                if (p.life <= 0) this.particles.splice(i, 1);
-                continue;
-            }
-            if (p._smoke) {
-                p.x += p.vx;
-                p.y += p.vy;
-                p.vy *= 0.98;
-                p.life--;
-                if (p.life <= 0) this.particles.splice(i, 1);
-                continue;
-            }
-            p.x += p.vx;
-            p.y += p.vy;
-            p.vy += p._debris ? 0.15 : 0.05;
-            if (p._debris) p.vx *= 0.985;
-            p.life--;
-            if (p.life <= 0) this.particles.splice(i, 1);
-        }
+    // The painted fireball the platform stages use, with its sparks. x is a street
+    // position, like everything particles.draw() gets.
+    _explosion(x, y, color = '#ff8040') {
+        particles.explosion(x, y, color, 24);
     }
 
     // ==== draw ====
@@ -1848,20 +1368,19 @@ export class BeatEmUp {
         // R331: parallax-scrolling bg. Bg moves at 0.5x scroll so it
         // reads as distant cityscape. Tile horizontally so we always
         // cover the screen even when scroll is large.
-        if (this.bgImg) {
-            ctx.imageSmoothingEnabled = false;
-            const scale = Math.max(GAME.W / this.bgImg.width, GAME.H / this.bgImg.height);
-            const dw = this.bgImg.width * scale;
-            const dh = this.bgImg.height * scale;
-            // Parallax offset — bg moves 0.5x player scroll
-            const bgOffset = -((this.scroll * 0.5) % dw);
-            const bgY = (GAME.H - dh) / 2;
-            // Render two copies side-by-side to handle wrap
-            ctx.drawImage(this.bgImg, bgOffset,           bgY, dw, dh);
-            ctx.drawImage(this.bgImg, bgOffset + dw,      bgY, dw, dh);
-            if (bgOffset > -dw / 2) {
-                ctx.drawImage(this.bgImg, bgOffset - dw,  bgY, dw, dh);
-            }
+        ctx.imageSmoothingEnabled = false;
+        // Each painting is reduced once to the height of the screen and laid down
+        // pixel for pixel; shrinking it every frame turned it into sand. One that has
+        // that height already was made to loop and is used as it is.
+        const bg = this.bgImg, loops = bg?.height === GAME.H;
+        const tall = GAME.H, wide = bg ? Math.round(bg.width * Math.max(GAME.W / bg.width, tall / bg.height)) : 0;
+        const bgX = Math.round(this.scroll * 0.5);
+        const lay = (img, y = 0) => {
+            for (let x = -(bgX % wide); x < GAME.W; x += wide) ctx.drawImage(img, x, y);
+        };
+        let dark = 0;
+        if (bg) {
+            lay(loops ? bg : sprites.fitted(this.data.bgKey, wide, tall));
             // R362: cross-fade DARK variant over the bright BG with a
             // flicker-driven alpha. Two oscillators: a slow sine breathe
             // (fires) at 0.04 rad/f + a fast noisy term (windows flicker)
@@ -1877,44 +1396,27 @@ export class BeatEmUp {
                 const noise = this._bgFlickerNoise || 0.5;
                 // 60% slow breathe + 40% fast flicker → reads as warm
                 // pulse with occasional dips. Scale so max ~ 0.65.
-                const alpha = Math.min(0.65, 0.20 + slow * 0.20 + noise * 0.25);
-                ctx.save();
-                ctx.globalAlpha = alpha;
-                ctx.drawImage(this.bgImgDark, bgOffset,           bgY, dw, dh);
-                ctx.drawImage(this.bgImgDark, bgOffset + dw,      bgY, dw, dh);
-                if (bgOffset > -dw / 2) {
-                    ctx.drawImage(this.bgImgDark, bgOffset - dw,  bgY, dw, dh);
-                }
-                ctx.restore();
+                dark = Math.min(0.65, 0.20 + slow * 0.20 + noise * 0.25);
+                ctx.globalAlpha = dark;
+                lay(loops ? this.bgImgDark : sprites.fitted(this.data.bgKey + '_dark', wide, tall));
+                ctx.globalAlpha = 1;
             }
         } else {
             ctx.fillStyle = '#0a0612';
             ctx.fillRect(0, 0, GAME.W, GAME.H);
         }
-        // R376: slow distant cloud strip — drifts across the upper sky
-        // band at 0.25x scroll for back-parallax depth. Sits just above
-        // the bright-fire ambient tint so the warm sky glow shows
-        // through the clouds.
-        this._drawCloudStrip(ctx);
-        // Flickering window-light ambience — randomly dim/bright tint over
-        // the upper third to suggest fires + flickering building windows.
-        if ((this.t % 4) === 0) this._flickerSeed = Math.random();
-        const flick = 0.05 + (this._flickerSeed || 0.5) * 0.05;
-        ctx.fillStyle = `rgba(255, 90, 30, ${flick})`;
-        ctx.fillRect(0, 0, GAME.W, STREET_TOP);
-        // R362: DISABLED R361's _drawWindowLights / _drawFireClusters /
-        // _drawAmbientEmbers / _drawFireEmbers — those placed random
-        // bright yellow rectangles at scene-init coords that DIDN'T
-        // match the actual windows + fires baked into the painted bg.
-        // Result: floating yellow vector boxes scattered across the
-        // foreground rubble. User: "sprites not vectors for the windows
-        // and fire. it has to match actual windows and placements of
-        // the images in the background." Correct fix is a 2-frame
-        // painted bg cross-fade keyed to the real window/fire positions
-        // — coming in a follow-up commit. Until then, no vector overlay.
-        // Floor line — subtle separator between street and far area
-        ctx.fillStyle = 'rgba(20, 8, 12, 0.55)';
-        ctx.fillRect(0, STREET_TOP - 1, GAME.W, 2);
+        this.game._ambientProps?.drawFar?.(ctx, { viewX: this.scroll, viewY: 0 });
+        // Under the open sky the fires flicker over the upper half, fading out
+        // towards the street.
+        if (this._outdoors) {
+            if ((this.t % 4) === 0) this._flickerSeed = Math.random();
+            const flick = 0.05 + (this._flickerSeed || 0.5) * 0.05;
+            const glow = ctx.createLinearGradient(0, 60, 0, 130);
+            glow.addColorStop(0, `rgba(255, 90, 30, ${flick})`);
+            glow.addColorStop(1, 'rgba(255, 90, 30, 0)');
+            ctx.fillStyle = glow;
+            ctx.fillRect(0, 0, GAME.W, 130);
+        }
         // Pickups lie flat on the street, so everyone walks in front of them.
         for (const k of this.pickups) {
             const img = sprites.images.get(k.type === 'LIFE' ? 'pickup_life' : 'pickup_grenade');
@@ -1927,160 +1429,63 @@ export class BeatEmUp {
             halo.addColorStop(1, 'rgba(0,0,0,0)');
             ctx.fillStyle = halo;
             ctx.fillRect(kx - 16, top - 7, 32, 32);
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, kx - 9, top, 18, 18);
+            const w = img.width < 14 ? 18 : img.width;
+            ctx.drawImage(img, kx - (w >> 1), top + 18 - w, w, w);
         }
-        // Depth-sort entities so far ones draw first
-        // R522: include dying enemies (alive=false but within 40-frame death
-        // animation window) so the fall-fade-tilt renders.
-        const drawList = [...this.enemies.filter(e => e.alive || (e.deathT != null && e.deathT < 40))].sort((a, b) => a.y - b.y);
-        // R707: one marker per living player (downed duo players render as
-        // a soul marker instead — see _drawDuoSouls below).
-        for (const p of this.players) {
-            if (p._duoDownT != null) continue;
-            drawList.push({ _isPlayer: true, _p: p });
-        }
-        // Insertion-sort player so closer-y comes later
-        drawList.sort((a, b) => {
-            const ay = a._isPlayer ? a._p.y : a.y;
-            const by = b._isPlayer ? b._p.y : b.y;
-            return ay - by;
-        });
-        for (const e of drawList) {
-            if (e._isPlayer) this._drawPlayer(e._p);
-            else this._drawEnemy(e);
+        // Depth-sort by where they stand, so far ones draw first; the beaten lie
+        // under everyone's feet.
+        const drawList = this.enemies.filter(e => e.alive || e.deathT < DOWN_T).map(e => ({ e, y: this._footY(e) - (e.alive ? 0 : 6) }));
+        // At the same depth a hero is in front: everyone who fights him stands there.
+        // R707: a downed duo player lies on the street under his soul marker.
+        for (const p of this.players) drawList.push({ p, y: p.y + p.h + (p._duoDownT == null ? 12 : -6) });
+        if (this._body) drawList.push({ body: this._body, y: this._body.y - 6 });
+        drawList.sort((a, b) => a.y - b.y);
+        for (const d of drawList) {
+            if (d.p) this._drawPlayer(d.p);
+            else if (d.e) this._drawEnemy(d.e);
+            else this._drawBody(d.body);
         }
         if (this.duo) this._drawDuoSouls(ctx);
-        // R390: bullets used to be 4x2 yellow rects on the busy
-        // painted bgs and got lost. Add a glow underlay + bright core
-        // so they read at a glance.
+        // The wreck at the front of the burning street is nearer than anyone can walk
+        const front = wide && this.data.bgKey === 'bg_apocalypse_street' && sprites.images.get('r729_street_front');
+        if (front) {
+            lay(front, GAME.H - front.height);
+            const frontDark = dark && sprites.images.get('r729_street_front_dark');
+            if (frontDark) { ctx.globalAlpha = dark; lay(frontDark, GAME.H - front.height); ctx.globalAlpha = 1; }
+            // but whoever plays can still make out his hero behind it.
+            ctx.globalAlpha = 0.4;
+            for (const p of this.players) if (p._shown) this._stamp(...p._shown);
+            ctx.globalAlpha = 1;
+        }
+        // Shots and thrown things
+        const round = sprites.images.get('proj_bullet_2');
         for (const b of this.bullets) {
             const dx = b.x - this.scroll;
             // R519: debris (thrown chair/rock) — bigger tumbling sprite
             if (b._debris) {
-                ctx.save();
-                ctx.translate(Math.round(dx), Math.round(b.y));
-                ctx.rotate(b._rotation || 0);
-                if (b._isChair) {
-                    // Chair: brown rectangle + tall backrest + 4 legs
-                    ctx.fillStyle = '#5a3a20';
-                    ctx.fillRect(-5, -3, 10, 5);  // seat
-                    ctx.fillStyle = '#3a2010';
-                    ctx.fillRect(-5, -9, 2, 6);   // backrest
-                    ctx.fillStyle = '#a07050';
-                    ctx.fillRect(-4, -2, 8, 1);   // seat highlight
-                    ctx.fillStyle = '#3a2010';
-                    ctx.fillRect(-4, 2, 1, 3);    // legs
-                    ctx.fillRect(3, 2, 1, 3);
-                } else {
-                    // Rubble: angular grey chunk with crack lines
-                    ctx.fillStyle = '#605040';
-                    ctx.fillRect(-5, -4, 10, 8);
-                    ctx.fillStyle = '#8a7a60';
-                    ctx.fillRect(-4, -3, 8, 1);
-                    ctx.fillStyle = '#3a2818';
-                    ctx.fillRect(-3, -2, 1, 4);
-                    ctx.fillRect(2, -1, 1, 3);
-                }
-                ctx.restore();
+                const turn = Math.floor((b._rotation || 0) / (Math.PI / 4)) & 7;
+                if (!b._isChair) { this._bit(turn, 1, dx, b.y); continue; }
+                const img = sprites.images.get(`chair_${(turn & 3) + 1}`);
+                if (img) ctx.drawImage(img, Math.round(dx - img.width / 2), Math.round(b.y - img.height / 2));
                 continue;
             }
+            // Not before it has left the barrel in his hands
+            if (!round || (b.x - b._x0) * Math.sign(b.vx || 1) < (b._clear || 0)) continue;
             ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.5;
-            ctx.fillStyle = '#ffa030';
-            ctx.fillRect(dx - 2, b.y - 1, 8, 4);
+            ctx.translate(Math.round(dx), Math.round(b.y + (b._dy || 0)));
+            ctx.rotate(Math.atan2(b.vy, b.vx));
+            ctx.drawImage(round, -4, -2);
             ctx.restore();
-            ctx.fillStyle = '#ffe070';
-            ctx.fillRect(dx, b.y, 5, 2);
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(dx + 1, b.y, 3, 1);
         }
-        // Enemy bullets — red core + halo for menace
+        // Enemy shots: a red-rimmed ball, or the disc the pilot threw
         for (const b of this.enemyBullets) {
-            const dx = b.x - this.scroll;
-            // R413: BIG bullets (chairs) draw as 8x8 tumbling block with
-            // wood-grain texture instead of the default 4x3 red bolt.
-            if (b.big) {
-                ctx.save();
-                ctx.globalAlpha = 0.4;
-                ctx.fillStyle = '#000';
-                ctx.fillRect(dx - 5, b.y - 4, 12, 9);
-                ctx.restore();
-                ctx.fillStyle = b.color || '#604030';
-                ctx.fillRect(dx - 4, b.y - 4, 8, 8);
-                // Wood-plank stripes — tumble look via b.life parity
-                ctx.fillStyle = '#3a1f10';
-                if ((b.life & 8) < 4) {
-                    ctx.fillRect(dx - 4, b.y - 2, 8, 1);
-                    ctx.fillRect(dx - 4, b.y + 1, 8, 1);
-                } else {
-                    ctx.fillRect(dx - 2, b.y - 4, 1, 8);
-                    ctx.fillRect(dx + 1, b.y - 4, 1, 8);
-                }
-                ctx.fillStyle = '#806040';
-                ctx.fillRect(dx - 4, b.y - 4, 8, 1);   // highlight
-                continue;
-            }
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.55;
-            ctx.fillStyle = '#ff4020';
-            ctx.fillRect(dx - 3, b.y - 2, 8, 5);
-            ctx.restore();
-            ctx.fillStyle = '#ff8040';
-            ctx.fillRect(dx - 1, b.y - 1, 4, 3);
-            ctx.fillStyle = '#ffe0a0';
-            ctx.fillRect(dx, b.y, 2, 1);
+            // drawn from his hands, joining its true path within half a second
+            const y = b.y - (b._lift || 0) * Math.max(0, 1 - (b._t = (b._t || 0) + 1) / 30);
+            if (b.big) this._bit(4 + (b.life >> 2 & 3), 0, b.x - this.scroll, y);
+            else this._bit(3, 0, b.x - this.scroll, y);
         }
         // R516: melee impact bursts + intro bark + pickup pulse
         this._drawMeleeFx();
-        // R314+R331: typed particles. p.x is world-coords; subtract
-        // scroll for the draw call.
-        const sc = this.scroll;
-        for (const p of this.particles) {
-            if (p._ring) {
-                const a = p.life / (p.maxLife || 18);
-                ctx.save();
-                ctx.globalAlpha = a;
-                ctx.strokeStyle = p.color;
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.arc(p.x - sc, p.y, p.ringR, 0, Math.PI * 2);
-                ctx.stroke();
-                ctx.restore();
-            } else if (p._smoke) {
-                const a = Math.min(0.6, p.life / 50);
-                ctx.globalAlpha = a;
-                ctx.fillStyle = p.color;
-                const px = (p.x | 0) - sc;
-                ctx.fillRect(px - 1, (p.y | 0) - 1, 3, 3);
-                ctx.fillRect(px + 1, (p.y | 0), 2, 2);
-                ctx.fillRect(px - 2, (p.y | 0) + 1, 2, 2);
-            } else if (p._debris) {
-                const a = Math.min(1, p.life / 50);
-                ctx.globalAlpha = a;
-                ctx.fillStyle = p.color;
-                ctx.fillRect((p.x | 0) - sc, p.y | 0, 2, 2);
-            } else {
-                const a = Math.min(1, p.life / 32);
-                ctx.globalAlpha = a;
-                ctx.fillStyle = p.color;
-                ctx.fillRect(p.x - sc, p.y, 2, 2);
-            }
-        }
-        ctx.globalAlpha = 1;
-        // R376: neon-sign flicker accents over the painted storefronts,
-        // BEHIND foreground props + debris but ABOVE entities so the
-        // flicker reads cleanly. World-anchored to match the bg signage.
-        this._drawNeonSigns(ctx);
-        // R362: removed _drawFireEmbers — see _drawScene comment above.
-        // R365: foreground parallax props — burning cars, powerline poles
-        // in the FRONT layer, scrolling 1.5x player speed for depth.
-        this._drawForegroundProps(ctx);
-        // R376: foreground debris drifting left across the entire viewport.
-        // In FRONT of everything so it sells "wind across the camera".
-        this._drawDebris(ctx);
         // R307: lightning flash overlay (above scene, below HUD)
         this._drawLightning(ctx);
         // R386: data-driven ambient props (embers, drips, lightning, fog).
@@ -2106,43 +1511,14 @@ export class BeatEmUp {
         // R456: directional damage indicator
         if (this._damageIndicatorT > 0) {
             this._damageIndicatorT--;
-            const t = this._damageIndicatorT / 30;
-            const ang = this._lastHitAngle || 0;
-            const cx = GAME.W / 2, cy = GAME.H / 2;
-            const radius = Math.min(GAME.W, GAME.H) * 0.42;
-            const ax = cx + Math.cos(ang) * radius;
-            const ay = cy + Math.sin(ang) * radius;
-            ctx.save();
-            ctx.globalAlpha = t * 0.85;
-            const grad = ctx.createRadialGradient(ax, ay, 0, ax, ay, 50);
-            grad.addColorStop(0, '#ff3030');
-            grad.addColorStop(0.5, '#c01010');
-            grad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(ax, ay, 50, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
+            drawHurtEdge(ctx, this._lastHitAngle || 0, this._damageIndicatorT / 30);
         }
-        // R469: HUD Clippy face — only during DANGER / RAGE (mirrors Doom)
+        // R469: HUD Clippy face — only during DANGER / RAGE, below the combo
         {
             const p = this.player;
-            let faceKey = null;
-            if ((p.rageFrames || 0) > 0) faceKey = 'doom_face_rage';
-            else if (p.hp <= 1) faceKey = 'doom_face_hurt3';
-            else if (p.hp <= 2) faceKey = 'doom_face_hurt2';
-            if (faceKey) {
-                const faceImg = sprites.images?.get(faceKey);
-                if (faceImg?.complete && faceImg.naturalWidth > 0) {
-                    ctx.save();
-                    ctx.imageSmoothingEnabled = false;
-                    const fx = GAME.W - 28 - 4, fy = 38;
-                    // R667: face-panel hurt jitter respects reduced-motion.
-                    const shake = (p.iframes > 30 && !options.get('reducedMotion')) ? ((Math.random() - 0.5) * 2) | 0 : 0;
-                    ctx.drawImage(faceImg, fx + shake, fy + shake, 24, 24);
-                    ctx.restore();
-                }
-            }
+            // R667: face-panel hurt jitter respects reduced-motion.
+            const shake = (p.iframes > 30 && !options.get('reducedMotion')) ? ((Math.random() - 0.5) * 3) | 0 : 0;
+            drawDangerFace(ctx, p, GAME.W - 32, 48, { shake });
         }
         // R456: combo HUD (mirrors Doom — top-right of view)
         if (this._lastKillT != null) {
@@ -2174,7 +1550,8 @@ export class BeatEmUp {
             }
             ctx.save();
             ctx.globalAlpha = npAlpha;
-            const bx = GAME.W / 2 - 60, by = 38 + npSlideY, bw = 120, bh = 24;
+            const bw = Math.max(120, textWidth(this._bossNameplateLabel || 'BOSS') + 14), bh = 24;
+            const bx = Math.round((GAME.W - bw) / 2), by = 38 + npSlideY;
             ctx.fillStyle = '#0a0612';
             ctx.fillRect(bx, by, bw, bh);
             ctx.fillStyle = '#a02020';
@@ -2189,11 +1566,17 @@ export class BeatEmUp {
         // Stage-clear overlay
         if (this.phase === 'clear') {
             const t = this.clearT;
-            ctx.fillStyle = `rgba(0,0,0,${Math.min(0.7, t * 0.02)})`;
-            ctx.fillRect(0, 0, GAME.W, GAME.H);
+            // Not before the last of them has been seen to go down
+            if (t > 45) {
+                ctx.fillStyle = `rgba(0,0,0,${Math.min(0.7, (t - 45) * 0.035)})`;
+                ctx.fillRect(0, 0, GAME.W, GAME.H);
+            }
             if (t > 60) {
                 const text = this.data.clearText || 'STAGE CLEAR';
-                drawText(ctx, text, GAME.W / 2, GAME.H / 2 - 8, '#ffe070', 2, 'center');
+                // Too long for one line: broken in the middle
+                const words = text.split(' '), half = Math.ceil(words.length / 2);
+                const lines = textWidth(text) * 2 > GAME.W - 8 ? [words.slice(0, half).join(' '), words.slice(half).join(' ')] : [text];
+                lines.forEach((l, i) => drawText(ctx, l, GAME.W / 2, GAME.H / 2 - 8 - (lines.length - 1 - i) * 18, '#ffe070', 2, 'center'));
                 const hint = this.data.nextStage ? '...'
                     : `PRESS ${actionPrompt('shoot', { compact: true })}`;
                 const a = 0.6 + 0.4 * Math.sin(t * 0.15);
@@ -2230,34 +1613,33 @@ export class BeatEmUp {
                 ctx.restore();
             }
         }
-        // Impact bursts — radial yellow-white starbursts that fade in 12f
+        // Impact bursts — the painted star, shrinking over 12f; heavy hits start bigger
         if (this._meleeImpacts && this._meleeImpacts.length) {
             for (let i = this._meleeImpacts.length - 1; i >= 0; i--) {
                 const m = this._meleeImpacts[i];
                 m.age++;
                 if (m.age > 12) { this._meleeImpacts.splice(i, 1); continue; }
-                const t = m.age / 12;
-                const r = 4 + t * 14;
-                ctx.save();
-                ctx.globalAlpha = 1 - t;
-                // 8-point starburst
-                ctx.strokeStyle = m.color;
-                ctx.lineWidth = 1;
-                for (let k = 0; k < 8; k++) {
-                    const a = (k / 8) * Math.PI * 2;
-                    ctx.beginPath();
-                    ctx.moveTo(m.x + Math.cos(a) * 2, m.y + Math.sin(a) * 2);
-                    ctx.lineTo(m.x + Math.cos(a) * r, m.y + Math.sin(a) * r);
-                    ctx.stroke();
-                }
+                const heavy = m.color === '#ff6060' || m.color === '#ff8060';
+                this._bit(Math.min(2, Math.floor(m.age / 4) + (heavy ? 0 : 1)), 0, m.x, m.y);
                 // Comic-style POW! text on heavy hits
-                if (m.color === '#ff6060' || m.color === '#ff8060') {
-                    if (m.age < 8) {
-                        drawTextOutlined(ctx, 'POW!', m.x, m.y - 12 - m.age, '#ffe070', '#a02020', 1, 'center');
-                    }
+                if (heavy && m.age < 8) {
+                    drawTextOutlined(ctx, 'POW!', m.x, m.y - 12 - m.age, '#ffe070', '#a02020', 1, 'center');
                 }
-                ctx.restore();
             }
+        }
+        // The new gun: it drops in, lies there with the halo of the medkits, and is his
+        if (this._meleeGunPickup) {
+            const g = this._meleeGunPickup, img = sprites.images.get('r729_brawl_bits');
+            const gx = Math.round(g.x - this.scroll);
+            const fall = Math.max(0, 14 - this.clearT) ** 2 * 0.6;
+            const gy = Math.round(g.y - 9 - fall);
+            const halo = ctx.createRadialGradient(gx, gy, 1, gx, gy, 20);
+            halo.addColorStop(0, 'rgba(255,224,112,0.6)');
+            halo.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = halo;
+            ctx.fillRect(gx - 20, gy - 20, 40, 40);
+            if (img) ctx.drawImage(img, 0, 48, 48, 24, gx - 24, gy - 12, 48, 24);
+            drawTextOutlined(ctx, 'NEW MG', gx, gy - 21, '#ffe070', '#1a0a14', 1, 'center');
         }
         // Intro bark — delay 60f after stage start, show for 180f
         if (this._meleeIntroBark > 0) {
@@ -2277,9 +1659,8 @@ export class BeatEmUp {
             const fade = this._meleeBarkT > 30 ? 1 : this._meleeBarkT / 30;
             ctx.save();
             ctx.globalAlpha = fade;
-            // Speech bubble background — use override lines (gun-pickup
-            // bark) if set, otherwise the intro "gun's jammed" line.
-            const lines = this._meleeBarkLines || ["GUN'S JAMMED.", "CLOBBERIN' TIME!"];
+            // Speech bubble background: the intro "gun's jammed" line.
+            const lines = ["GUN'S JAMMED.", "CLOBBERIN' TIME!"];
             const lineW = Math.max(...lines.map(l => textWidth(l))) + 8;
             // Kept on screen: most players walk right while it is up.
             const bx = Math.min(Math.round(drawX + p.w + 4), GAME.W - lineW - 4);
@@ -2299,205 +1680,118 @@ export class BeatEmUp {
             drawText(ctx, lines[1], bx + lineW / 2, by + 12, '#1a0a14', 1, 'center');
             ctx.restore();
         }
-        // End-of-stage gun pickup glow
-        if (this._meleeGunPickup) {
-            const g = this._meleeGunPickup;
-            const gx = Math.round(g.x - this.scroll);
-            const gy = Math.round(g.y);
-            const pulse = 0.6 + 0.4 * Math.sin(this.t * 0.2);
+    }
+
+    // One picture from the brawl's sheet of small things, its middle at (x, y).
+    _bit(col, row, x, y) {
+        const img = sprites.images.get('r729_brawl_bits');
+        if (img) this.ctx.drawImage(img, col * 24, row * 24, 24, 24, Math.round(x) - 12, Math.round(y) - 12, 24, 24);
+    }
+
+    // The name of the picture for what a hero is doing right now.
+    _heroPose(p) {
+        const set = POSES[this.duo && p.pIdx === 1 ? 'bonzi' : 'clippy'];
+        const at = (list, t) => list[Math.min(list.length - 1, Math.floor(t * list.length))];
+        if (p._duoDownT != null) return set.down[2];
+        if (p._hurtT > 0) return at(set.hurt, 1 - p._hurtT / HURT_T);
+        if (p._meleeState) return at(set[p._meleeState.kind], p._meleeState.t / p._meleeState.dur);
+        if ((p.airY || 0) > 0) return (p.airVy < 0 ? set.rise : set.fall)[0];
+        const gun = !this.meleeMode || p._armed;
+        const moving = (Math.abs(p.vx) + Math.abs(p.vy)) > 0.1;
+        const fresh = moving ? set.newRun : set.newIdle;
+        const list = fresh.every(n => sprites.has(n)) && (!gun || playerFrameData.get(fresh[0])?.grip) ? fresh
+            : moving ? (gun ? set.runGun : set.run) : (gun ? set.idleGun : set.idle);
+        return list[Math.floor(p.runFrame * list.length / 4) % list.length];
+    }
+
+    // That picture ready to draw: both heroes at one height, the machine gun in
+    // hand where there is one. ax is the middle of the body, foot the row he stands on.
+    _heroPicture(name, gun = false, band = 'forward') {
+        const data = playerFrameData.get(name);
+        if (gun && data?.grip) {
+            const key = compose(sprites, name, 'MG', band), d = key && playerFrameData.get(key);
+            if (d) return { key, img: sprites.images.get(key), ax: d.anchorX, foot: sprites.height(key) - (d.footOffset || 0), muzzle: d.muzzle };
+        }
+        let key = name, k = 1;
+        if (name.startsWith('r725_')) {
+            const tall = sprites.boundsOf(name.replace(/^(r725_[a-z]+_).*/, '$1hurt_recover'))?.h;
+            if (tall > HERO_TALL + 3) { k = HERO_TALL / tall; key = hardEdged(sprites.shrunk(name, k)); }
+        }
+        const img = sprites.images.get(key);
+        return img ? { key, img, ax: data ? data.anchorX * k : img.width / 2 + sprites.anchorOf(name), foot: img.height } : null;
+    }
+
+    // Draw it standing at (x, y), mirrored when he faces left; `color` stamps its shape.
+    _stamp(pic, x, y, facing, color = null) {
+        const ctx = this.ctx, img = color ? sprites.silhouette(pic.key, color) : pic.img;
+        if (!img) return;
+        ctx.save();
+        ctx.translate(Math.round(x), Math.round(y));
+        if (facing < 0) ctx.scale(-1, 1);
+        ctx.drawImage(img, -Math.round(pic.ax), -pic.foot);
+        ctx.restore();
+    }
+
+    _drawPlayer(p = this.player) {
+        p._shown = null;
+        // R516: the attack runs on the picture's clock
+        const ms = p._meleeState;
+        if (ms && ++ms.t >= ms.dur) p._meleeState = null;
+        // Blinking starts once the picture of the hit has been seen
+        if (p.iframes > 0 && !(p._hurtT > 0) && (p.iframes % 4 < 2)) return;
+        const pic = this._heroPicture(this._heroPose(p), !this.meleeMode || p._armed, p._aimT > 0 ? p._aim : 'forward');
+        if (!pic) return;
+        const ctx = this.ctx;
+        // R331: player position is WORLD coords now; subtract scroll
+        // when drawing.
+        const x = p.x + p.w / 2 - this.scroll;
+        // R409: lift visual Y by airY when jumping. Ground p.y unchanged
+        // (depth-plane logic still works) — only the render moves.
+        const airY = p.airY || 0;
+        const y = p.y + p.h - airY;
+        // R409: ground shadow ellipse while airborne so the depth
+        // reads — the higher you jump, the more dim/spread the shadow.
+        if (airY > 0) {
             ctx.save();
-            ctx.globalAlpha = pulse;
-            ctx.fillStyle = '#ffe070';
-            ctx.fillRect(gx - 6, gy - 3, 12, 6);
-            ctx.fillStyle = '#604020';
-            ctx.fillRect(gx + 2, gy - 1, 6, 2);
-            drawTextOutlined(ctx, 'NEW MG', gx, gy - 12, '#ffe070', '#1a0a14', 1, 'center');
+            ctx.globalAlpha = Math.max(0.15, 0.45 - airY / 60);
+            ctx.fillStyle = '#000';
+            ctx.beginPath();
+            ctx.ellipse(Math.round(x), Math.round(p.y + p.h - 2), Math.max(4, 14 - airY / 8), 2 + airY / 30, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        }
+        // A roundhouse goes all the way round
+        const facing = ms?.kind === 'roundhouse' && ms.t > ms.dur * 0.4 && ms.t < ms.dur * 0.75 ? -p.facing : p.facing;
+        const rage = Math.min(1, (p.rageFrames || 0) / 45);
+        if (rage) {
+            // R418: rage — a red glow behind him, and his own shape flashing
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.globalAlpha = (0.55 + 0.15 * Math.sin(this.t * 0.3)) * rage;
+            const glow = ctx.createRadialGradient(x, y - 20, 4, x, y - 20, 38);
+            glow.addColorStop(0, '#ff4020');
+            glow.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = glow;
+            ctx.fillRect(x - 38, y - 58, 76, 76);
+            ctx.restore();
+        }
+        this._stamp(pic, x, y, facing);
+        p._shown = [pic, x, y, facing];
+        if (rage) {
+            const calm = options.get('reducedMotion');
+            ctx.save();
+            ctx.globalAlpha = (calm ? 0.3 : 0.45) * rage;
+            this._stamp(pic, x, y, facing, calm || (this.t >> 2) & 1 ? '#ff2020' : '#ffffff');
             ctx.restore();
         }
     }
 
-    _drawPlayer(p = this.player) {
-        const ctx = this.ctx;
-        if (p.iframes > 0 && (p.iframes % 4 < 2)) return;
-        // R331: player position is WORLD coords now; subtract scroll
-        // when drawing.
-        const drawX = p.x - this.scroll;
-        // R409: lift visual Y by airY when jumping. Ground p.y unchanged
-        // (depth-plane logic still works) — only the render moves.
-        const airY = p.airY || 0;
-        const drawY = p.y - airY;
-        const isMoving = (Math.abs(p.vx) + Math.abs(p.vy)) > 0.1;
-        const runFrames = ['run_1', 'run_2', 'run_3', 'run_4'];
-        // R409: jump frame override — use jump_neutral while airborne so
-        // Clippy reads as JUMPING, not running in place.
-        let key;
-        if (airY > 0) {
-            key = sprites.has('jump_neutral') ? 'jump_neutral' : 'jump';
-        } else {
-            key = isMoving
-                ? runFrames[Math.floor(p.runFrame) % runFrames.length]
-                : 'idle';
-        }
-        if (this.duo && p.pIdx === 1) {
-            const bMap = {
-                idle: 'bonzi_idle',
-                run_1: 'bonzi_run_1', run_2: 'bonzi_run_2',
-                run_3: 'bonzi_run_3', run_4: 'bonzi_run_4',
-                jump: 'bonzi_jump', jump_neutral: 'bonzi_jump',
-            };
-            const bk = bMap[key];
-            if (bk && sprites.images.get(bk)) key = bk;
-        }
-        const img = sprites.images.get(key) || sprites.images.get('run_1');
-        if (img) {
-            const scale = depthScale(p.y);
-            const dw = p.w * scale;
-            const dh = p.h * scale;
-            ctx.imageSmoothingEnabled = false;
-            if (p.facing < 0) {
-                ctx.save();
-                ctx.translate(Math.round(drawX + dw), Math.round(drawY));
-                ctx.scale(-1, 1);
-                ctx.drawImage(img, 0, 0, img.width, img.height, 0, 0, dw, dh);
-                ctx.restore();
-            } else {
-                ctx.drawImage(img, 0, 0, img.width, img.height,
-                              Math.round(drawX), Math.round(drawY), dw, dh);
-            }
-            // R516: procedural melee extension — draw fist/foot extending
-            // forward during the attack frames since we don't have hand-
-            // drawn punch sprites. Color/shape varies by attack kind so
-            // each combo step reads distinctly.
-            if (p._meleeState) {
-                const ms = p._meleeState;
-                ms.t++;
-                if (ms.t >= ms.dur) {
-                    p._meleeState = null;
-                } else {
-                    const ext = ms.t / ms.dur;
-                    const peak = Math.sin(ext * Math.PI); // 0→1→0 over duration
-                    const cx = drawX + dw / 2;
-                    const cy = drawY + dh / 2;
-                    const dir = p.facing;
-                    ctx.save();
-                    ctx.imageSmoothingEnabled = false;
-                    if (ms.kind === 'jab' || ms.kind === 'cross') {
-                        // Straight punch — fist 14px out at peak
-                        const fx = cx + dir * (4 + peak * 14);
-                        const fy = cy - 2;
-                        // Arm streak
-                        ctx.strokeStyle = ms.kind === 'cross' ? '#ffe070' : '#f0f0f0';
-                        ctx.lineWidth = 2;
-                        ctx.beginPath();
-                        ctx.moveTo(cx, cy);
-                        ctx.lineTo(fx, fy);
-                        ctx.stroke();
-                        // Fist
-                        ctx.fillStyle = '#e0c0a0';
-                        ctx.fillRect(fx - 2, fy - 2, 4, 4);
-                        ctx.fillStyle = '#403020';
-                        ctx.fillRect(fx - 2, fy - 2, 4, 1);
-                    } else if (ms.kind === 'hook') {
-                        // Hook — arcing punch, comes from above-shoulder
-                        const ang = -0.4 + peak * 0.8;
-                        const reach = 14;
-                        const fx = cx + dir * Math.cos(ang) * reach;
-                        const fy = cy - Math.abs(Math.sin(ang)) * 8;
-                        ctx.strokeStyle = '#ff8080';
-                        ctx.lineWidth = 3;
-                        ctx.beginPath();
-                        ctx.moveTo(cx, cy - 2);
-                        ctx.lineTo(fx, fy);
-                        ctx.stroke();
-                        ctx.fillStyle = '#e0c0a0';
-                        ctx.fillRect(fx - 3, fy - 3, 6, 6);
-                        // Speed lines behind
-                        ctx.strokeStyle = '#ffe070';
-                        ctx.lineWidth = 1;
-                        for (let k = 0; k < 3; k++) {
-                            ctx.beginPath();
-                            ctx.moveTo(cx - dir * 2, cy - 4 + k);
-                            ctx.lineTo(cx - dir * 8, cy - 4 + k);
-                            ctx.stroke();
-                        }
-                    } else if (ms.kind === 'jumpkick') {
-                        // Foot extends forward + down from airborne body
-                        const fx = cx + dir * (6 + peak * 10);
-                        const fy = cy + 4 + peak * 8;
-                        ctx.strokeStyle = '#ffe070';
-                        ctx.lineWidth = 2;
-                        ctx.beginPath();
-                        ctx.moveTo(cx, cy);
-                        ctx.lineTo(fx, fy);
-                        ctx.stroke();
-                        // Boot
-                        ctx.fillStyle = '#604030';
-                        ctx.fillRect(fx - 3, fy - 2, 6, 4);
-                        ctx.fillStyle = '#a08060';
-                        ctx.fillRect(fx + dir * 2, fy - 1, 2, 2);
-                    } else if (ms.kind === 'roundhouse') {
-                        // Spinning sweep — draw an arc of motion blur
-                        ctx.strokeStyle = '#ff8060';
-                        ctx.lineWidth = 2;
-                        ctx.globalAlpha = 0.8;
-                        const sweepAng = peak * Math.PI * 2;
-                        for (let k = 0; k < 5; k++) {
-                            const a = sweepAng - k * 0.2;
-                            ctx.beginPath();
-                            ctx.arc(cx, cy, 16, a - 0.05, a + 0.05);
-                            ctx.stroke();
-                        }
-                        // Foot at current arc position
-                        const fx = cx + Math.cos(sweepAng) * 16;
-                        const fy = cy + Math.sin(sweepAng) * 16;
-                        ctx.globalAlpha = 1;
-                        ctx.fillStyle = '#604030';
-                        ctx.fillRect(fx - 3, fy - 2, 6, 4);
-                    }
-                    ctx.restore();
-                }
-            }
-            // R409: ground shadow ellipse while airborne so the depth
-            // reads — the higher you jump, the more dim/spread the shadow.
-            if (airY > 0) {
-                const shadowAlpha = Math.max(0.15, 0.45 - airY / 60);
-                ctx.save();
-                ctx.globalAlpha = shadowAlpha;
-                ctx.fillStyle = '#000';
-                ctx.beginPath();
-                ctx.ellipse(
-                    Math.round(drawX + dw / 2),
-                    Math.round(p.y + dh - 2),
-                    Math.max(4, dw / 2 - airY / 8),
-                    2 + airY / 30,
-                    0, 0, Math.PI * 2,
-                );
-                ctx.fill();
-                ctx.restore();
-            }
-            // R418: rage overlay — flashing red halo + additive glow
-            if (p.rageFrames > 0) {
-                const tail = Math.min(1, p.rageFrames / 45);
-                const phase = (performance.now() * 0.025) | 0;
-                const flashCol = (phase % 2 === 0) ? '#ff2020' : '#ffffff';
-                ctx.save();
-                ctx.globalAlpha = 0.45 * tail;
-                ctx.fillStyle = flashCol;
-                ctx.fillRect(drawX, drawY, dw, dh);
-                ctx.restore();
-                ctx.save();
-                ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = (0.3 + 0.2 * Math.sin(performance.now() * 0.02)) * tail;
-                ctx.fillStyle = '#ff4020';
-                ctx.beginPath();
-                ctx.arc(drawX + dw / 2, drawY + dh / 2, dh * 0.95, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.restore();
-            }
-        } else {
-            ctx.fillStyle = '#80889a';
-            ctx.fillRect(drawX, drawY, p.w, p.h);
-        }
+    // Where he lost a life: he buckles, collapses, lies there and is gone.
+    _drawBody(b) {
+        b.t++;
+        const pic = this._heroPicture(b.poses[b.t < 12 ? 0 : b.t < 30 ? 1 : 2]);
+        if (b.t > 84) this._body = null;
+        else if (pic && (b.t < 60 || b.t & 4)) this._stamp(pic, b.x - this.scroll, b.y, b.facing);
     }
 
     // R707: downed duo players leave a pulsing soul marker (mirrors the
@@ -2522,300 +1816,168 @@ export class BeatEmUp {
         }
     }
 
+    // The row a fighter stands on. Bodies meet centre to centre in this engine, so a
+    // tall one stands where Clippy's feet are when he faces him, not below them.
+    _footY(e) { return e.y + (e.h + PLAYER_H) / 2; }
+
+    // The picture for what an enemy is doing. `key` is his set, `n` how many
+    // numbered pictures it has.
+    _enemyFrame(e, key, moving) {
+        const t = e._animT;
+        if (e.type === 'helicopter') return `${key}_${(t >> 1 & 1) + 1}`;
+        if (e.type === 'drone') return `${key}_${(t >> 1 & 1) + 1}`;
+        if (key.startsWith('r729_')) {          // Ballmer and the pilot
+            if (e._sore > 0) return `${key}_hurt`;
+            const about = e.isMechaPhase2 ? e._patternCD <= WINDUP || e._patternCD > 118 : false;
+            if (about || e._inRange && (e.attackCD < WINDUP || e.attackCD > e.attackEvery - 14)) return `${key}_fire`;
+            return moving && t >> 3 & 1 ? `${key}_step` : key;
+        }
+        // About to strike: the raised arms
+        const windup = e.isMechaPhase1 && e._patternCD <= WINDUP || e.attackCD > 0 && e.attackCD < 14;
+        if (e.type === 'brawler') return `${key}_${windup ? 3 : moving ? (Math.floor(t / 12) & 1) + 1 : 2}`;
+        return `${key}_${moving ? [1, 2, 3, 2][Math.floor(t / 7) & 3] : 2}`;
+    }
+
     _drawEnemy(e) {
         const ctx = this.ctx;
-        // R522: dying-enemy death animation — runs for 40 frames after
-        // the kill. Tilts the sprite over to its facing direction, drops
-        // it ~16px on a quadratic fall, fades alpha to 0.
-        // Wraps the whole _drawEnemy body via ctx.save/restore.
-        const dying = (!e.alive && e.deathT != null);
-        if (dying) {
-            const dT = Math.min(40, e.deathT) / 40;
-            const tp = this._nearestPlayer(e.x + e.w / 2, e.y + e.h / 2);
-            const facing = (tp.x + tp.w / 2) > (e.x + e.w / 2) ? 1 : -1;
-            const fallY = dT * dT * 16;       // quadratic ease-in fall
-            const tilt = facing * dT * 1.2;   // ~70° tilt over animation
-            const alpha = 1 - dT * 0.85;       // 1.0 → 0.15
-            ctx.save();
-            ctx.globalAlpha = alpha;
-            // Rotate around hitbox bottom-center so they pivot like falling
-            const pivotX = e.x - this.scroll + (e.w * 0.5);
-            const pivotY = e.y + (e.h * 0.95);
-            ctx.translate(pivotX, pivotY + fallY);
-            ctx.rotate(tilt);
-            ctx.translate(-pivotX, -pivotY);
-        }
-        let baseKey = {
-            scavenger:   this.spriteKeys.scavenger   || 'scavenger',
-            drone:       this.spriteKeys.drone       || 'drone',
-            helicopter:  this.spriteKeys.helicopter  || 'helicopter',
-            brawler:     this.spriteKeys.brawler     || 'brawler',
-        }[e.type];
-        // R386: phase-specific sprite override for the MECHA-GATES boss.
-        // Phase 1 = boss_mecha_gates (sci-fi mech), phase 2 = boss_GATES
-        // (Bill Gates with chair) so the "mech ejects and the pilot
-        // fights on foot" beat actually READS visually — was just a
-        // smaller scaled brawler before, which didn't sell the story.
-        if (e.isMechaPhase1 && sprites.has('boss_mecha_gates')) {
-            baseKey = 'boss_mecha_gates';
-        } else if (e.isMechaPhase2 && sprites.has('boss_GATES')) {
-            baseKey = 'boss_GATES';
-        }
-        // R366: walk-cycle frame selection. Each painted sprite has
-        // multi-frame variants <key>_1, <key>_2, (<key>_3). We cycle
-        // based on _animT for walk and override to the attack-pose
-        // frame when the enemy is winding up to swing.
-        // Scavenger: 3 walk frames at 8f each → 24f loop
-        // Drone: 2 hover frames at 10f each → 20f loop
-        // Brawler: walk = frames 1+2 (12f each), attack = frame 3
-        // Boss mech (uses boss_mecha_gates_*): same as brawler scheme.
-        // R382: was incrementing _animT twice per frame (here + line below)
-        // which double-paced everything. Single increment now.
-        e._animT = (e._animT || 0) + 1;
-        let frameKey = baseKey;
-        // R390: attack-tell frame now applies to ALL enemies that have
-        // a _3 sprite, not just bosses. User has flagged repeatedly
-        // that enemies "just bounce" — they DO swap frames mid-attack
-        // but only if isBoss=true. Regular brawlers/scavengers/drones
-        // never showed their attack pose. Now they do during the
-        // attack-windup window (last 14f before the swing/shot fires).
-        const attackTell = e.attackCD > 0 && e.attackCD < 14;
-        if (e.type === 'scavenger') {
-            if (attackTell && sprites.has(`${baseKey}_3`)) {
-                frameKey = `${baseKey}_3`;
-            } else {
-                const f = Math.floor(e._animT / 8) % 3 + 1;
-                if (sprites.has(`${baseKey}_${f}`)) frameKey = `${baseKey}_${f}`;
-            }
-        } else if (e.type === 'drone') {
-            const f = Math.floor(e._animT / 10) % 2 + 1;
-            if (sprites.has(`${baseKey}_${f}`)) frameKey = `${baseKey}_${f}`;
-        } else if (e.type === 'brawler') {
-            if (attackTell && sprites.has(`${baseKey}_3`)) {
-                frameKey = `${baseKey}_3`;
-            } else {
-                const f = Math.floor(e._animT / 12) % 2 + 1;
-                if (sprites.has(`${baseKey}_${f}`)) frameKey = `${baseKey}_${f}`;
-            }
-        }
-        const img = sprites.images.get(frameKey);
-        const scale = depthScale(e.y);
-        // Per-type animation:
-        //   scavenger / brawler — walk-bob (squash y on stride beats)
-        //   drone — fast hover wobble
-        //   helicopter — hover-bob (already has rotor blur from boss path)
-        let bobY = 0;
-        let squashX = 1;
-        let squashY = 1;
-        if (e.type === 'scavenger' || e.type === 'brawler') {
-            // R365: stronger walk-cycle. User said enemies "lack
-            // animation, jump like one sprite". Bigger bob + clearer
-            // stride beats + actual side-to-side body sway.
-            const stride = (e._animT * 0.22);
-            bobY = Math.sin(stride * 2) * (3 * scale);
-            // Body sway — sine offset on x for hip motion
-            e._strideOffX = Math.sin(stride) * (1.5 * scale);
-            // Hard plant: deeper squash on each foot-fall
-            const plantPhase = Math.sin(stride * 2);
-            const plant = plantPhase > 0.7 ? (plantPhase - 0.7) / 0.3 * 0.12 : 0;
-            squashX = 1 + plant;
-            squashY = 1 - plant;
-            // Tilt forward slightly while moving — sells momentum
-            e._tilt = e.vx ? Math.sign(e.vx) * 0.08 : 0;
-        } else if (e.type === 'drone') {
-            bobY = Math.sin(e._animT * 0.32) * (3.5 * scale);
-            e._strideOffX = Math.sin(e._animT * 0.18) * (1.5 * scale);
-        } else if (e.type === 'helicopter') {
-            bobY = Math.sin(e._animT * 0.10) * (3 * scale);
-        }
-        // R390: attack-windup tell — squash + shift before they swing.
-        // Was boss-only; non-boss enemies now also rear back so the
-        // player can read the incoming attack and react.
-        if (e.attackCD <= 8 && e.attackCD > 0) {
-            const tele = (8 - e.attackCD) / 8;
-            const intensity = e.isBoss ? 0.10 : 0.06;
-            squashY = 1 - tele * intensity;
-            squashX = 1 + tele * intensity;
-            bobY -= tele * (e.isBoss ? 2 : 1);
-        }
-        // R366: paint sprite at its NATIVE aspect ratio scaled to the
-        // hitbox height. Drone is painted ~91x36 (wide), brawler ~30x56
-        // (tall) — if we stretched both into their hitbox rects the art
-        // would distort. Anchor at hitbox bottom-center so the painted
-        // feet/skids land on the ground line. Hitbox dims (e.w / e.h)
-        // continue to drive collision; only the *visual* uses native AR.
+        // R386: phase-specific pictures for the MECHA-GATES boss: the mech, then
+        // the man who climbs out of it.
+        const key = e.isMechaPhase1 ? 'boss_mecha_gates' : e.isMechaPhase2 ? 'r729_pilot'
+            : e.type === 'helicopter' ? 'r729_chopper' : this.spriteKeys[e.type] || e.type;
+        const x = e.x + e.w / 2 - this.scroll;
+        const y = this._footY(e);
         const tp = this._nearestPlayer(e.x + e.w / 2, e.y + e.h / 2);
-        const facing = (tp.x + tp.w / 2) > (e.x + e.w / 2) ? 1 : -1;
-        const hitboxH = e.h * scale;
-        // dw/dh default to hitbox dims (used by HP bar + procedural
-        // fallback). Painted-image branch overrides them to native AR.
-        let dw = e.w * scale * squashX;
-        let dh = hitboxH * squashY;
-        let dx, dy;
+        if (!e.alive) { this._drawBeaten(e, key, x, y); return; }
+        // R382: one tick per frame drawn.
+        e._animT = (e._animT || 0) + 1;
+        const moving = Math.abs(e.x - (e._wasX ?? e.x)) + Math.abs(e.y - (e._wasY ?? e.y)) > 0.05;
+        e._wasX = e.x; e._wasY = e.y;
+        const facing = e._face = (tp.x + tp.w / 2) > (e.x + e.w / 2) ? 1 : -1;
+        let name = this._enemyFrame(e, key, moving);
+        // One that has not arrived: any other of his set, tinted under its own name
+        if (!sprites.has(name)) name = [key, `${key}_1`, `${key}_2`].find((n) => sprites.has(n)) || name;
+        const img = sprites.images.get(name);
+        let dw = e.w, dh = e.h, top = e.y;
         if (img) {
-            ctx.imageSmoothingEnabled = false;
-            // R382: helicopter is painted as a 240×128 Contra-3-style
-            // Hind. If we scaled it by the tiny 30px hitbox we'd shrink
-            // it back to NES-scale. Override: helicopters draw at ~3.5×
-            // the hitbox height (≈105px tall on the 224-internal canvas)
-            // so they read as proper menacing attack choppers.
-            const heightMult = (e.type === 'helicopter') ? 3.5 : 1.0;
-            const drawScale = (hitboxH / img.height) * squashY * heightMult;
-            dh = img.height * drawScale;
-            dw = img.width * drawScale * (squashX / squashY);
-            // Anchor: bottom-center of hitbox = bottom-center of sprite.
-            // R382: apply the computed _strideOffX so the hip actually
-            // sways with the walk cycle (previously written-and-ignored).
-            const strideOffX = e._strideOffX || 0;
-            const cx = e.x - this.scroll + (e.w * scale) / 2 + strideOffX;
-            dx = Math.round(cx - dw / 2);
-            dy = Math.round(e.y + hitboxH - dh + bobY);
-            // R382: apply _tilt as a rotation around the sprite's feet so
-            // walking brawlers lean into their stride direction.
-            const tilt = e._tilt || 0;
-            const needsTransform = facing < 0 || tilt !== 0;
-            if (needsTransform) {
-                ctx.save();
-                if (tilt !== 0) {
-                    const pivotX = dx + dw / 2;
-                    const pivotY = dy + dh;
-                    ctx.translate(pivotX, pivotY);
-                    ctx.rotate(tilt);
-                    ctx.translate(-pivotX, -pivotY);
+            dw = img.width; dh = img.height;
+            // Whole-pixel life: a step's bob, the hover of machines, leaning back
+            // before a blow and into it.
+            let dx = 0, dy = 0;
+            if (e.type === 'drone') { dy = -Math.round(6 + Math.sin(e._animT * 0.12) * 3); dx = Math.round(Math.sin(e._animT * 0.07) * 2); }
+            else if (e.type === 'helicopter') dy = Math.round(Math.sin(e._animT * 0.10) * 3);
+            else {
+                if (moving) dy = -(Math.floor(e._animT / 6) & 1);
+                if (e._inRange && e.fireRange <= 30) {
+                    if (e.attackCD > 0 && e.attackCD < 14) dx = -facing * 2;
+                    else if (e.attackCD > e.attackEvery - 9) dx = facing * 5;
                 }
-                if (facing < 0) {
-                    ctx.translate(dx + dw, dy);
-                    ctx.scale(-1, 1);
-                    ctx.drawImage(img, 0, 0, img.width, img.height, 0, 0, dw, dh);
-                } else {
-                    ctx.drawImage(img, 0, 0, img.width, img.height, dx, dy, dw, dh);
-                }
-                ctx.restore();
-            } else {
-                ctx.drawImage(img, 0, 0, img.width, img.height, dx, dy, dw, dh);
             }
-            // R516: procedural rotor blur for the beat-em-up helicopter.
-            // The Contra-3 Hind painting has a static rotor; without this
-            // the chopper reads as floating decoration, not a live threat.
-            // Two crossing blade smears + a faint disc.
-            if (e.type === 'helicopter') {
-                const rotorY = dy + 6;
-                const rotorCX = dx + dw / 2;
-                const bladeW = dw * 0.78;
-                ctx.save();
-                ctx.globalAlpha = 0.30;
-                ctx.fillStyle = '#0a0a0a';
-                ctx.beginPath();
-                ctx.ellipse(rotorCX, rotorY, bladeW / 2, 3.5, 0, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.globalAlpha = 0.65;
-                ctx.fillStyle = '#1a1a1a';
-                const t1 = Math.sin(this.t * 0.6);
-                const t2 = Math.sin(this.t * 0.6 + Math.PI);
-                ctx.fillRect(rotorCX + t1 * bladeW * 0.35 - bladeW / 2, rotorY - 1, bladeW, 2);
-                ctx.fillRect(rotorCX + t2 * bladeW * 0.35 - bladeW / 2, rotorY - 1, bladeW, 2);
-                ctx.restore();
-            }
-            // R361: boss aggro pulse — boss flickers a red multiply tint
-            // every ~30 frames while alive. Sells the menace.
+            const pic = { key: name, img, ax: Math.round(dw / 2), foot: dh };
+            // R382: the helicopter hangs above its row, skids out of reach
+            const row = e.type === 'helicopter' ? e.y + e.h + 8 : y;
+            top = row + dy - dh;
+            // R366: anchored by the feet. Hitbox dims (e.w / e.h) drive collision only.
+            this._stamp(pic, x + dx, row + dy, facing);
+            // R361: boss aggro pulse — his own shape turns red every ~30 frames
+            // while alive. Sells the menace.
             if (e.isBoss && (e._animT & 31) < 6) {
-                ctx.save();
-                ctx.globalCompositeOperation = 'multiply';
-                ctx.globalAlpha = 0.25;
-                ctx.fillStyle = '#ff3040';
-                ctx.fillRect(dx, dy, dw, dh);
-                ctx.restore();
+                ctx.globalAlpha = 0.2;
+                this._stamp(pic, x + dx, row + dy, facing, '#ff3040');
+                ctx.globalAlpha = 1;
             }
-            if (e.hitFlash > 0 && e.hitFlash % 2 === 0) {
+            // A hit, or the glow before a boss strikes: the picture itself lights up
+            const lit = e.hitFlash > 1 ? 1 : hitLight(this.t, e._hitAt, e._flashAt);
+            if (lit > 0) {
                 ctx.save();
                 ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = 0.65;
-                if (facing < 0) {
-                    ctx.translate(dx + dw, dy);
-                    ctx.scale(-1, 1);
-                    ctx.drawImage(img, 0, 0, img.width, img.height, 0, 0, dw, dh);
-                } else {
-                    ctx.drawImage(img, 0, 0, img.width, img.height, dx, dy, dw, dh);
-                }
+                ctx.globalAlpha = 0.65 * lit;
+                this._stamp(pic, x + dx, row + dy, facing);
                 ctx.restore();
             }
-        } else {
-            ctx.fillStyle = e.type === 'helicopter' ? '#5a6a4a' : '#604030';
-            ctx.fillRect(e.x - this.scroll, e.y, dw, dh);
         }
-        // Mini HP bar above enemy if damaged (skip for dying enemies)
-        if (!dying && e.hp < e.maxHp) {
-            const bw = Math.round(dw);
+        // Mini HP bar above enemy if damaged
+        if (e.hp < e.maxHp) {
+            const bw = Math.min(48, Math.round(dw));
             const fillW = Math.round((e.hp / e.maxHp) * bw);
-            const hbX = e.x - this.scroll;
+            const hbX = Math.round(x - bw / 2), hbY = Math.round(top) - 4;
             ctx.fillStyle = '#2a0a14';
-            ctx.fillRect(hbX, e.y - 4, bw, 2);
+            ctx.fillRect(hbX, hbY, bw, 2);
             ctx.fillStyle = '#ff5040';
-            ctx.fillRect(hbX, e.y - 4, fillW, 2);
+            ctx.fillRect(hbX, hbY, fillW, 2);
         }
-        // R522: close the death-animation transform context
-        if (dying) ctx.restore();
+    }
+
+    // R729: how each of them ends, `deathT` ticks after the last blow. People are
+    // thrown back and lie there, drones crash, the helicopter and the mech leave
+    // burning scrap, and Ballmer, who is needed again, stumbles off.
+    _drawBeaten(e, key, x, y) {
+        const t = e.deathT, dir = e.fallDir || 1;
+        if (t > DOWN_T - 24 && t & 4 && key !== 'r729_ballmer') return;
+        const put = (name, dx, dy, facing) => {
+            const img = sprites.images.get(name);
+            if (img) this._stamp({ key: name, img, ax: Math.round(img.width / 2), foot: img.height }, x + dx, y + dy, facing);
+        };
+        if (key === 'r729_ballmer') {
+            const go = Math.max(0, t - 14);
+            put('r729_ballmer_hurt', dir * (Math.min(t, 8) + go * 1.4), -(go >> 3 & 1) * 2, dir);
+        } else if (e.type === 'drone') {
+            if (t < 12) put(`${key}_1`, 0, -8 + t, dir);
+            else put('r729_drone_down', 0, 4, dir);
+        } else if (e.type === 'helicopter' || e.isMechaPhase1) {
+            if (t < 22) put(e.type === 'helicopter' ? 'r729_chopper_1' : `${key}_1`, t & 2 ? 1 : -1, e.type === 'helicopter' ? t * 1.5 - 30 : 0, e._face || 1);
+            else for (const dx of e.isMechaPhase1 ? [-20, 22, 0] : [0]) put('r729_scrap', dx, (dx ? 2 : 6) + Math.max(0, 166 - y), 1);
+        } else {
+            // Heads point the way they are thrown: the pictures lie with it to the left
+            const who = e.isMechaPhase2 ? 'r729_pilot' : `r729_${key}`;
+            const fly = Math.min(1, t / 16), dx = dir * (4 + fly * 20);
+            if (t < 16) put(e.isMechaPhase2 ? `${who}_hurt` : `${who}_fall`, dx, -Math.sin(fly * Math.PI) * 12, -dir);
+            else put(e.isMechaPhase2 ? `${who}_death` : `${who}_down`, dx, t < 19 ? -2 : 2, -dir);
+        }
     }
 
     _drawHUD() {
         const ctx = this.ctx;
-        // R313: bezeled HP cells with low-HP pulse, matching the FPS arena.
-        const lowHp = this.player.hp <= 2;
-        const pulse = lowHp && ((this.t >> 3) & 1) === 0;
-        // R690: cell count follows maxHp (difficulty scales it 4/6/12)
+        // R313: bezeled hearts with low-HP pulse, matching the FPS arena.
+        // R690: heart count follows maxHp (difficulty scales it 4/6/12)
         const cells = this.player.maxHp;
-        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
         ctx.fillRect(4, 4, 8 + cells * 8, 10);
         ctx.fillStyle = 'rgba(255, 200, 100, 0.55)';
         ctx.fillRect(4, 4, 8 + cells * 8, 1);
         ctx.fillStyle = 'rgba(0,0,0,0.85)';
         ctx.fillRect(4, 13, 8 + cells * 8, 1);
-        for (let i = 0; i < cells; i++) {
-            const hot = i < this.player.hp;
-            if (hot) {
-                ctx.fillStyle = lowHp ? (pulse ? '#ffe070' : '#ff4040') : '#ff4040';
-            } else {
-                ctx.fillStyle = '#3a1018';
-            }
-            ctx.fillRect(6 + i * 8, 6, 6, 6);
-            if (hot) {
-                ctx.fillStyle = 'rgba(255,255,255,0.45)';
-                ctx.fillRect(6 + i * 8, 6, 6, 1);
-            }
-        }
+        drawHearts(ctx, 8, 6, this.player.hp, cells);
         // Lives bezel — duo draws the shared pool (game.sharedLives),
         // solo keeps the engine-local per-player count.
         const livesN = this.duo
             ? Math.max(0, this.game?.sharedLives ?? 0)
             : Math.max(0, this.player.lives);
-        ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        ctx.fillRect(4, 18, 18, 8);
-        drawText(ctx, 'x' + livesN, 6, 20, '#ffcc80', 1, 'left');
+        // The gun he carries, unless he has to do without.
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillRect(4, 16, this.meleeMode ? 26 : 45, 12);
+        drawLives(ctx, 6, 17, livesN, '#ffcc80');
+        if (!this.meleeMode) drawHudIcon(ctx, weaponIcon('MG'), 32, 18);
         // R519: melee-mode debris counter — small icon + count, right of
         // the lives bezel. Tells the player a throw is available and
         // how many they have left. Hidden when meleeMode is off.
         if (this.meleeMode) {
-            const dx = 26, dy = 18;
+            const dx = 32, dy = 16;
             // The name of the button that throws, however it is bound or played
             const key = actionPrompt('grenade', { compact: true }), keyW = textWidth(key);
-            ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            ctx.fillRect(dx, dy, 21 + keyW, 8);
-            // Tiny chair/rubble icon
+            ctx.fillStyle = 'rgba(0,0,0,0.6)';
+            ctx.fillRect(dx, dy, 30 + keyW, 12);
+            // What he throws here
             const isChair = !!(this.data.bgKey?.includes('boardroom') || this.data.bgKey?.includes('hq'));
-            ctx.fillStyle = isChair ? '#5a3a20' : '#605040';
-            ctx.fillRect(dx + 2, dy + 3, 5, 3);
-            if (isChair) {
-                ctx.fillRect(dx + 2, dy + 1, 1, 3); // backrest
-            }
-            drawText(ctx, key, dx + 10, dy + 2, '#a890b0', 1, 'left');
-            drawText(ctx, 'x' + this.player.debrisAmmo, dx + 11 + keyW, dy + 2, '#ffcc80', 1, 'left');
+            drawHudIcon(ctx, isChair ? 'hud_chair' : 'hud_rubble', dx + (isChair ? 3 : 2), dy + 1, !this.player.debrisAmmo);
+            drawText(ctx, key, dx + 15, dy + 3, '#c0a8c8', 1, 'left');
+            drawText(ctx, 'x' + this.player.debrisAmmo, dx + 17 + keyW, dy + 3, '#ffcc80', 1, 'left');
             // R707: P2's debris count extends the same row in duo.
             if (this.duo && this.players[1]) {
-                const x2 = dx + 23 + keyW;
-                ctx.fillStyle = 'rgba(0,0,0,0.55)';
-                ctx.fillRect(x2, dy, 30, 8);
-                drawText(ctx, 'P2', x2 + 2, dy + 2, '#80c0ff', 1, 'left');
-                drawText(ctx, 'x' + this.players[1].debrisAmmo, x2 + 16, dy + 2, '#ffcc80', 1, 'left');
+                const x2 = dx + 32 + keyW;
+                ctx.fillStyle = 'rgba(0,0,0,0.6)';
+                ctx.fillRect(x2, dy, 30, 12);
+                drawText(ctx, 'P2', x2 + 2, dy + 3, '#80c0ff', 1, 'left');
+                drawText(ctx, 'x' + this.players[1].debrisAmmo, x2 + 16, dy + 3, '#ffcc80', 1, 'left');
             }
         }
         // R707: duo status lines — P2 under the wave bezel (right), P1's
@@ -2824,48 +1986,30 @@ export class BeatEmUp {
         if (this.duo && this.players[1]) {
             const p1 = this.players[0], p2 = this.players[1];
             if (p2._duoDownT == null) {
-                drawText(ctx, `P2 HP ${p2.hp}`, GAME.W - 6, 18, '#80c0ff', 1, 'right');
+                drawTextOutlined(ctx, `P2 HP ${p2.hp}`, GAME.W - 6, 18, '#80c0ff', '#0a0612', 1, 'right');
             } else {
                 const txt = p2._duoDownT > 0 ? `P2 IN ${Math.ceil(p2._duoDownT / 60)}s` : 'P2 DOWN';
-                drawText(ctx, txt, GAME.W - 6, 18,
-                         p2._duoReviveBoost ? '#7cf49a' : '#ff6080', 1, 'right');
+                drawTextOutlined(ctx, txt, GAME.W - 6, 18,
+                         p2._duoReviveBoost ? '#7cf49a' : '#ff6080', '#0a0612', 1, 'right');
             }
             if (p1._duoDownT != null) {
                 const txt = p1._duoDownT > 0 ? `P1 IN ${Math.ceil(p1._duoDownT / 60)}s` : 'P1 DOWN';
-                drawText(ctx, txt, 6, 28,
-                         p1._duoReviveBoost ? '#7cf49a' : '#ff6080', 1, 'left');
+                drawTextOutlined(ctx, txt, 6, 31,
+                         p1._duoReviveBoost ? '#7cf49a' : '#ff6080', '#0a0612', 1, 'left');
             }
         }
         // Wave counter bezel
         const total = this.data.waves?.length || 1;
         const waveTxt = 'WAVE ' + Math.min(this.waveIdx + 1, total) + ' / ' + total;
-        const waveBezelW = 52;
+        const waveBezelW = textWidth(waveTxt) + 8;
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
         ctx.fillRect(GAME.W - waveBezelW - 2, 4, waveBezelW, 10);
         ctx.fillStyle = 'rgba(255, 200, 100, 0.45)';
         ctx.fillRect(GAME.W - waveBezelW - 2, 4, waveBezelW, 1);
         drawText(ctx, waveTxt, GAME.W - 6, 6, '#ffcc80', 1, 'right');
 
-        // R337: boss HP bar at the bottom of the screen + name banner.
-        // Mirrors the platformer boss HUD pattern (src/hud.js ~line 482).
-        const boss = this._boss && this._boss.alive ? this._boss : null;
-        if (boss) {
-            const bx = 30, by = GAME.H - 18, bw = GAME.W - 60, bh = 6;
-            ctx.fillStyle = 'rgba(0,0,0,0.8)';
-            ctx.fillRect(bx - 2, by - 8, bw + 4, bh + 12);
-            drawText(ctx, boss.name || 'BOSS', GAME.W / 2, by - 7, '#ff5050', 1, 'center');
-            const bp = boss.hp / boss.maxHp;
-            ctx.fillStyle = '#1a0810';
-            ctx.fillRect(bx, by, bw, bh);
-            let barColor;
-            if (bp > 0.75) barColor = '#7a1018';
-            else if (bp > 0.25) barColor = '#c01a28';
-            else barColor = (Math.sin(this.t * 0.2) > 0) ? '#ff5050' : '#ff9030';
-            ctx.fillStyle = barColor;
-            ctx.fillRect(bx, by, Math.max(0, Math.floor(bw * bp)), bh);
-            ctx.fillStyle = '#fff';
-            ctx.fillRect(bx, by, bw, 1);
-        }
+        // R337: boss name + HP bar at the bottom of the screen, as everywhere.
+        if (this._boss?.alive) drawBossBar(ctx, this._boss);
     }
 }
 

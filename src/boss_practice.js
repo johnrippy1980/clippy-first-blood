@@ -14,6 +14,7 @@ import { achievements } from './achievements.js';
 import { options, difficultyMults } from './options.js';
 import { input } from './input.js';
 import { audio } from './audio.js';
+import { drawBossBar } from './hud.js';
 import { particles } from './particles.js';
 import { drawText, drawTextOutlined } from './pixelfont.js';
 import { incomingThreats, drawIncomingThreats } from './combat_cues.js';
@@ -306,6 +307,19 @@ export class BossPractice {
         this._row(PRACTICE_SCENES.MENU, 4, this.menuIndex === 4, 178,
             this.waiting ? `LOADING ${Math.floor(sprites.progress(this.art) * 100)}%` : this.isUnlocked() ? 'START PRACTICE' : 'BOSS LOCKED');
         this._row(PRACTICE_SCENES.MENU, 5, this.menuIndex === 5, 201, 'BACK');
+        // R729: who it is, standing between the labels and the settings.
+        const key = { JOBS: 'enemy_jobs', BONZI: 'boss_bonzi_idle' }[this.entry.kind] || 'boss_' + this.entry.kind;
+        const img = this.isUnlocked() && sprites.images.get(key);
+        if (img) {
+            const room = Math.min(56 / img.width, 96 / img.height), k = room >= 2 ? 2 : Math.min(1, room);
+            const w = Math.round(img.width * k), h = Math.round(img.height * k);
+            ctx.save();
+            // Jobs holds his hand out into the settings, so he faces the other way.
+            if (this.entry.kind === 'JOBS') { ctx.translate(284, 0); ctx.scale(-1, 1); }
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(k < 1 ? sprites.fitted(key, w, h) : img, 142 - (w >> 1), 198 - h, w, h);
+            ctx.restore();
+        }
     }
     drawPlay() {
         const g = this.game, ctx = g.ctx, p = g.player, boss = g.boss;
@@ -322,11 +336,7 @@ export class BossPractice {
         drawText(ctx, `${(g.stageTime / 60).toFixed(1)}s`, 249, 5, '#d0e9f5', 1, 'right');
         drawText(ctx, this.invulnerable ? 'HP: INVULNERABLE' : `HP ${Math.max(0, p.hp)}/${p.maxHp}`, 7, 18, '#81dca6', 1);
         drawText(ctx, `${p.weapon}  L1`, 249, 18, '#d0e9f5', 1, 'right');
-        ctx.fillStyle = '#07101ce8'; ctx.fillRect(0, 199, 256, 25);
-        drawText(ctx, boss.name, 128, 202, '#ffc080', 1, 'center');
-        ctx.fillStyle = '#332934'; ctx.fillRect(20, 214, 216, 5);
-        ctx.fillStyle = boss.phase === 2 ? '#ff704b' : '#eeb75d';
-        ctx.fillRect(20, 214, Math.round(216 * Math.max(0, boss.hp) / boss.maxHp), 5);
+        drawBossBar(ctx, boss);
     }
     drawResult() {
         this._panel(this.result?.won ? 'DRILL COMPLETE' : 'TRY AGAIN');

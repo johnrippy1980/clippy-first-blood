@@ -1,56 +1,45 @@
 // R523: TURRET ARENA — third-person over-the-shoulder.
 //
-// Clippy stands at the bottom-center facing AWAY from the camera, hands
-// on a big mounted MG turret. CRT-monitor monsters spawn at the
-// vanishing point (back of room) and run TOWARD the camera, scaling up
-// as they get closer. Their screens cycle through Win98 boot, BSOD,
-// Word docs, Excel sheets, TV static.
+// Clippy sits at the bottom-center facing AWAY from the camera, hands
+// on a big mounted MG turret behind sandbags. CRT-monitor monsters spawn
+// at the far end of the server hall and walk TOWARD the camera, bigger
+// as they get closer. Each wears one of four screens: blue screen,
+// warning, green terminal, virus.
 //
-// Camera: locked. Clippy is anchored lower-center, 1.5x sprite scale.
-// Vanishing point is upper-center. Floor + ceiling ribs recede.
+// Camera: locked. Vanishing point is upper-center. Everything is painted
+// at the size it is shown at (tools/process-r729-brawler.py).
 //
 // Player: LEFT/RIGHT aim the crosshair (and the turret barrel) horizontally
 //         across the back of the room. UP/DOWN raises/lowers the aim.
 //         X (held) = fire. Overheat after sustained fire.
 //         V = grenade — arcs toward where the crosshair is.
 //
-// Waves: 5 waves of CRT monsters. Final wave: a giant SERVER-TOWER with
-//        3 stacked screens.
+// Waves: 4 waves of CRT monsters, then CRTRON, who is built out of them.
 
 import { GAME } from './constants.js';
 import { achievements } from './achievements.js';
 import { input, input2 } from './input.js';
 import { audio } from './audio.js';
-import { DIFFICULTY_MULTS, difficultyMults } from './options.js';
+import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { sprites } from './sprites.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { actionPrompt } from './control_prompts.js';
+import { drawBossBar, drawHearts, drawHudIcon, drawStamp } from './hud.js';
+import { hitLight } from './enemies.js';
 
 // Layout — matches fps_arena's third-person framing
 const VANISH_X    = GAME.W / 2;
 const VANISH_Y    = 64;
 const RAIL_Y      = GAME.H - 28;     // ground rail at bottom
-// R567: turret rig restored as the foreground mounted weapon. Clippy is
-// the operator BEHIND the turret — shoulders + head visible only, not the
-// full-body sprite. Cleaner read of "mounted gunner" and frees the upper
-// 70% of the viewport for the perspective-receding floor + spawning
-// enemies (R566 had Clippy 96px tall, occupying y=108..204, which put
-// far-depth enemies that spawn near y=64 directly on top of his face).
-const PLAYER_W    = 32;     // ~1.7× native 19 — operator-scale, not hero
-const PLAYER_H    = 56;     // ~1.4× native 40 — only torso+head shows
-const PLAYER_X    = GAME.W / 2 - PLAYER_W / 2;
-const PLAYER_Y    = RAIL_Y - PLAYER_H + 18;      // most of body below rail
-// Turret mount sprite anchors here. Bottom-center of the screen.
-const TURRET_MOUNT_W = 64;
-const TURRET_MOUNT_H = 72;
-const TURRET_MOUNT_X = GAME.W / 2 - TURRET_MOUNT_W / 2;
-const TURRET_MOUNT_Y = RAIL_Y - TURRET_MOUNT_H + 14; // slightly past rail
-// Barrel pivot — where bullets emerge from. Center-x, near the top of the
-// mount sprite (where the receiver/barrel base sits).
+// R729: the hall, the sandbags, the gun with Clippy at its handles and the walking
+// monitors are all cut from the stage's own card, CRTRON from his. The bags stand
+// 32 px lower than on the card, so near monsters still look over them.
+const NEST_Y      = 158;             // top of the sandbag picture
+const GUN_PIVOT_Y = 204;             // the painted gun turns about this point
+const GUN_LEN     = 62;              // from there to the end of the barrel
+const GUN_STEP    = Math.PI / 45;    // one picture every 4 degrees, 20 to each side
 const TURRET_PIVOT_X = GAME.W / 2;
-const TURRET_PIVOT_Y = TURRET_MOUNT_Y + 18;
-const BARREL_LEN     = 22;   // pixels from pivot to muzzle tip
-const TURRET_BASE_Y  = TURRET_PIVOT_Y;            // legacy ref kept for muzzle anchor
+const TURRET_BASE_Y  = 156;          // the barrel: where things thrown at the gun come down
 const BACK_WALL_Y = 56;
 
 // Crosshair / aim
@@ -77,7 +66,9 @@ const MONSTER_BASE_SPEED = 0.0035;    // depth advance per frame (t goes 0→1)
 // raised to 0.32 so far-spawn enemies don't shrink to specks.
 const MONSTER_W = 22;
 const MONSTER_H = 32;
-const SCREEN_TYPES = ['boot', 'bsod', 'word', 'excel', 'static'];
+// Rows of the monster sheet: their heights in px, smallest first. Each row has 9
+// cells of 48 px: four screens times two steps, then the wreck.
+const CRT_SIZES = [16, 18, 20, 22, 24, 26, 28, 31, 34, 37, 40, 44, 48];
 
 const WAVES = [
     { count: 4, hpMul: 1.0, speedMul: 1.0, gap: 60 },
@@ -97,14 +88,14 @@ const BSOD_IMPACT = 30;     // ticks left on the wave when it hits
 // Ticks before that in which it can be stopped. At 30 nobody could: seeing it
 // takes about 15 and the five hits take 17 more, and a grenade flies for 36.
 const BSOD_CHARGE = 60;
-const VOLTRON_W = 64;
-const VOLTRON_H = 88;
-// Face expressions for the head CRT
-const FACE_NORMAL = 'normal';
-const FACE_ANGRY = 'angry';
-const FACE_SCREAM = 'scream';
-const FACE_HURT = 'hurt';
-const FACE_DEAD = 'dead';
+// Shoulders to feet of the painted figure at scale 1 (he is shown at 0.9), and
+// where he stands: behind the sandbags, clear of the gun.
+const VOLTRON_W = 100;
+const VOLTRON_H = 120;
+const VOLTRON_Y = 160;
+// Middle of the feet in his pictures, and from there to what he holds up.
+const VOLTRON_FEET = { idle: 63, step_1: 63, step_2: 63, throw: 57, open: 57, charge: 57, hurt: 54, down: 67 };
+const HAND = { mouse: [31, -110], floppy: [47, -92] };
 
 // Bark lines — flavor barks the boss shouts during the fight
 const VOLTRON_BARKS = [
@@ -202,6 +193,7 @@ export class TurretArena {
         this.voltron = null;
         this.bossProjectiles = [];       // {x, y, vx, vy, kind, rot, rotSpeed, life}
         this.bossBark = null;            // {text, age, maxAge}
+        this._heldT = 0;
         this._bossNameplateT = 0;        // R567h: BOSS APPROACHING / CRTRON name plate countdown
         // R528: floating damage numbers — {x, y, vy, age, maxAge, value, color}
         this.damageNumbers = [];
@@ -250,10 +242,20 @@ export class TurretArena {
         return (this.duo && p.pIdx === 1) ? input2 : input;
     }
 
-    // R708: barrel pivot X — duo splays the two barrels off the shared
-    // mount so the tracers/casings read as two guns.
+    // R708: in duo the two guns stand side by side behind the same sandbags.
     _pivotXFor(p) {
-        return TURRET_PIVOT_X + (this.duo ? (p.pIdx === 1 ? 7 : -7) : 0);
+        return TURRET_PIVOT_X + (this.duo ? (p.pIdx === 1 ? 34 : -34) : 0);
+    }
+
+    // How a gunner's gun stands: the painted turn nearest to the aim, how far the
+    // barrel is drawn in (a target close by is seen along it) and its muzzle.
+    _gunPose(p) {
+        const px = this._pivotXFor(p), dx = p.aimX - px, dy = p.aimY - GUN_PIVOT_Y;
+        const turn = Math.max(-20, Math.min(20, Math.round(Math.atan2(dx, -dy) / GUN_STEP)));
+        const ang = turn * GUN_STEP;
+        const back = Math.max(0, Math.min(22, GUN_LEN - Math.hypot(dx, dy) * 0.8));
+        return { px, turn, ang, back, x: px + Math.sin(ang) * (GUN_LEN - back),
+                 y: GUN_PIVOT_Y - Math.cos(ang) * (GUN_LEN - back) };
     }
 
     update() {
@@ -366,17 +368,9 @@ export class TurretArena {
     }
 
     _fire(p = this.player) {
-        // R567: bullet origin is the BARREL TIP, computed from the
-        // pivot + barrel angle. Previously bullets spawned from inside
-        // Clippy's sprite (TURRET_BASE_Y), making them invisible until
-        // they cleared his head ~70% through travel.
-        const pivotX = this._pivotXFor(p);
-        const aimDX = p.aimX - pivotX;
-        const aimDY = p.aimY - TURRET_PIVOT_Y;
-        const aimAng = Math.atan2(aimDY, aimDX);
-        p.barrelAngle = aimAng;
-        const startX = pivotX + Math.cos(aimAng) * BARREL_LEN;
-        const startY = TURRET_PIVOT_Y + Math.sin(aimAng) * BARREL_LEN;
+        // Shots leave the painted muzzle.
+        const g = this._gunPose(p);
+        const startX = g.x, startY = g.y;
         const jitter = (p.heat / OVERHEAT_MAX) * 8;
         // Bullet aim point (slightly jittered when overheating)
         const aimX = p.aimX + (Math.random() - 0.5) * jitter;
@@ -388,6 +382,7 @@ export class TurretArena {
             // Direction is encoded in screen-coords: dx/dy per frame
             ax: aimX, ay: aimY,
             startX, startY,
+            ...this._judgedFrom(p, g),
             life: 60,
             _pIdx: p.pIdx || 0,   // R708: kill/score attribution
         });
@@ -395,14 +390,11 @@ export class TurretArena {
         this.screenShake = Math.max(this.screenShake, 1);
         audio.sfx?.('mg');
         // R525+R567g: eject a brass shell casing perpendicular to the
-        // barrel. The eject port is on the right side of the receiver,
-        // so casings always fly out at (barrel + π/2). Spawn position
-        // shifted to the side along that perpendicular.
-        const ejectAng = aimAng + Math.PI / 2;
-        const ejectFX = Math.cos(ejectAng);
-        const ejectFY = Math.sin(ejectAng);
-        const turretCX = pivotX + ejectFX * 4;
-        const turretCY = TURRET_PIVOT_Y + ejectFY * 4;
+        // barrel, from the right side of the breech.
+        const ejectFX = Math.cos(g.ang);
+        const ejectFY = Math.sin(g.ang);
+        const turretCX = g.px + Math.sin(g.ang) * 24 + ejectFX * 13;
+        const turretCY = GUN_PIVOT_Y - Math.cos(g.ang) * 24 + ejectFY * 13;
         const ejectSpeed = 1.6 + Math.random() * 0.8;
         // Add a slight upward bias so the casing always arcs up before falling
         this.casings.push({
@@ -415,15 +407,11 @@ export class TurretArena {
             life: 45,
             gravity: 0.18,
         });
-        // R525+R567g: muzzle smoke puff — drifts up from the barrel tip.
-        // Now anchored at the actual rotated muzzle position (was using
-        // old GAME.W/2 anchor + 26px barrel — both stale from R567).
+        // R525: muzzle smoke puff — drifts up from the barrel tip.
         if (Math.random() < 0.55) {
-            const tipX = pivotX + Math.cos(aimAng) * BARREL_LEN;
-            const tipY = TURRET_PIVOT_Y + Math.sin(aimAng) * BARREL_LEN;
             this.smokePuffs.push({
-                x: tipX + (Math.random() - 0.5) * 2,
-                y: tipY + (Math.random() - 0.5) * 2,
+                x: startX + (Math.random() - 0.5) * 2,
+                y: startY + (Math.random() - 0.5) * 2,
                 vx: (Math.random() - 0.5) * 0.3,
                 vy: -0.2 - Math.random() * 0.3,
                 age: 0,
@@ -433,9 +421,20 @@ export class TurretArena {
         }
     }
 
+    // Where the line begins on which a shot is judged: at the muzzle. Two guns side by
+    // side cover the hall better than the pair that used to stand in the middle, and a
+    // co-op wave was over a third sooner, so with two the old place still counts.
+    _judgedFrom(p, g) {
+        if (!this.duo) return { fromX: g.x, fromY: g.y };
+        const x = TURRET_PIVOT_X + (p.pIdx === 1 ? 7 : -7);
+        const ang = Math.atan2(p.aimY - TURRET_BASE_Y, p.aimX - x);
+        return { fromX: x + Math.cos(ang) * 22, fromY: TURRET_BASE_Y + Math.sin(ang) * 22 };
+    }
+
     _throwGrenade(p = this.player) {
-        const startX = this._pivotXFor(p);
-        const startY = TURRET_BASE_Y;
+        // By hand, from beside the gun
+        const startX = this._pivotXFor(p) + 22;
+        const startY = GUN_PIVOT_Y + 6;
         // Lob it so it comes down on the crosshair after a fixed flight. Going
         // off at the crosshair's height set it off on the first tick, because
         // it is thrown from below that height.
@@ -458,7 +457,7 @@ export class TurretArena {
     _tickBullets() {
         for (let i = this.bullets.length - 1; i >= 0; i--) {
             const b = this.bullets[i];
-            const oldX = b.x, oldY = b.y;
+            const oldX = b.fromX + (b.ax - b.fromX) * (1 - b.t), oldY = b.fromY + (b.ay - b.fromY) * (1 - b.t);
             b.t = Math.max(0, b.t - BULLET_SPEED);
             b.life--;
             if (b.life <= 0) {
@@ -467,12 +466,25 @@ export class TurretArena {
             }
             b.x = b.startX + (b.ax - b.startX) * (1 - b.t);
             b.y = b.startY + (b.ay - b.startY) * (1 - b.t);
+            const nowX = b.fromX + (b.ax - b.fromX) * (1 - b.t), nowY = b.fromY + (b.ay - b.fromY) * (1 - b.t);
+            // It has already counted against CRTRON: only the picture still flies.
+            if (b.lands != null) {
+                b.t = Math.max(0, b.t - BULLET_SPEED);
+                if (1 - b.t < b.lands) continue;
+                const [x, y] = b.spark || [b.startX + (b.ax - b.startX) * b.lands, b.startY + (b.ay - b.startY) * b.lands];
+                this.bullets.splice(i, 1);
+                this.explosions.push({ x, y, age: 0, maxAge: 10, small: true });
+                // Side by side, or a held trigger piles them into one black column
+                this.damageNumbers.push({ x: x + (this.t * 7) % 41 - 20, y, vy: -1, age: 0, maxAge: 36, value: '1',
+                    color: b.phase2 ? '#ff8060' : '#ffe070', big: true });
+                continue;
+            }
             // Match the visible tracer to the visible target. Test the final
             // endpoint before retiring the shot and choose the first contact
             // along this frame's path, regardless of enemy insertion order.
             let hit = null;
             const consider = (target, isBoss, x, y, w, h) => {
-                const entry = tracerEntry(oldX, oldY, b.x, b.y, x, y, w, h);
+                const entry = tracerEntry(oldX, oldY, nowX, nowY, x, y, w, h);
                 if (entry != null && (!hit || entry < hit.entry)) hit = { target, isBoss, entry };
             };
             for (const m of this.monsters) {
@@ -487,36 +499,48 @@ export class TurretArena {
             // lined up on a thrown object flies past him.
             let past = false;
             for (const o of this.bossProjectiles) {
-                consider(o, false, o.x - 8, o.y - 8, 16, 16);
-                if (tracerEntry(b.x, b.y, b.ax, b.ay, o.x - 8, o.y - 8, 16, 16) != null) past = true;
+                consider(o, false, o.x - 12, o.y - 12, 24, 24);
+                if (tracerEntry(nowX, nowY, b.ax, b.ay, o.x - 12, o.y - 12, 24, 24) != null) past = true;
             }
             const v = this.voltron;
             if (v && v.hp > 0 && !past) {
-                const width = VOLTRON_W * v.scale, height = VOLTRON_H * v.scale;
-                consider(v, true, v.x - width / 2, v.y - height, width, height);
+                // R729: he used to stand right on the gun, where no shot could miss. So that
+                // low fire to the sides does not take twice as long now, a shot past his legs
+                // counts too, and its spark shows on him.
+                const width = VOLTRON_W * v.scale, height = VOLTRON_H * v.scale, wide = width * 1.3;
+                consider(v, true, v.x - wide / 2, v.y - height, wide, height + 20);
+                if (hit?.isBoss) {
+                    // Where the line of fire leaves him, or the aim if that is on him
+                    const out = tracerEntry(b.ax, b.ay, b.startX, b.startY,
+                        v.x - width / 2, v.y - height, width, height);
+                    hit.lands = 1 - (out ?? 0);
+                    if (out == null) hit.spark = [Math.max(v.x - 28, Math.min(v.x + 28, b.ax)),
+                                                  Math.max(v.y - 90, Math.min(v.y - 14, b.ay))];
+                }
             }
             if (hit && this.bossProjectiles.includes(hit.target)) {
                 this.bossProjectiles.splice(this.bossProjectiles.indexOf(hit.target), 1);
                 this.bullets.splice(i, 1);
                 this.explosions.push({ x: hit.target.x, y: hit.target.y,
-                    age: 0, maxAge: 12, color: '#ffe070' });
+                    age: 0, maxAge: 12, size: 30, front: true });
                 audio.sfx?.('hit');
             } else if (hit) {
                 const target = hit.target;
-                const x = oldX + (b.x - oldX) * hit.entry;
-                const y = oldY + (b.y - oldY) * hit.entry;
+                const x = oldX + (nowX - oldX) * hit.entry;
+                const y = oldY + (nowY - oldY) * hit.entry;
                 target.hp--;
                 target.hitFlash = hit.isBoss ? 6 : 5;
-                this.bullets.splice(i, 1);
-                this.explosions.push({ x, y, t: hit.isBoss ? undefined : target.t,
-                    age: 0, maxAge: hit.isBoss ? 10 : 8, color: '#a0d0ff', small: true });
-                this.damageNumbers.push({ x, y, vy: hit.isBoss ? -1 : -0.8,
-                    age: 0, maxAge: hit.isBoss ? 36 : 30, value: '1',
-                    color: hit.isBoss && target.phase === 2 ? '#ff8060' : '#ffe070', big: hit.isBoss });
+                if (hit.isBoss) {
+                    b.lands = Math.max(1 - b.t, hit.lands);
+                    b.spark = hit.spark;
+                    b.phase2 = target.phase === 2;
+                } else {
+                    this.bullets.splice(i, 1);
+                    this.explosions.push({ x, y, t: target.t, age: 0, maxAge: 8, small: true });
+                    this.damageNumbers.push({ x, y, vy: -0.8, age: 0, maxAge: 30, value: '1', color: '#ffe070' });
+                }
                 if (hit.isBoss) {
                     this._breakBsodCharge();
-                    target.face = FACE_HURT;
-                    target.faceLockT = 10;
                     if (target.hp <= 0) this._triggerVoltronDeath(b._pIdx || 0);
                     else audio.sfx?.('bossHit');
                 } else if (target.hp <= 0) {
@@ -566,12 +590,15 @@ export class TurretArena {
         this.bossProjectiles = this.bossProjectiles.filter(b =>
             Math.hypot(b.x - g.x, b.y - g.detonateY) >= radius);
         const v = this.voltron;
+        let depth = t;
         if (v && v.hp > 0) {
             const dx = Math.max(0, Math.abs(v.x - g.x) - VOLTRON_W * v.scale / 2);
             const dy = Math.max(0, v.y - VOLTRON_H * v.scale - g.detonateY);
             if (Math.hypot(dx, dy) < radius) {
                 v.hp = Math.max(0, v.hp - GRENADE_BOSS_DAMAGE);
                 v.hitFlash = 12;
+                v.hurtT = 18;
+                depth = undefined;          // the blast is on him, not behind him
                 this._bsodHitsLeft = 0;     // one of these is enough to stop it
                 this._breakBsodCharge();
                 this.damageNumbers.push({ x: g.x, y: g.detonateY, vy: -1, age: 0, maxAge: 36,
@@ -579,9 +606,10 @@ export class TurretArena {
                 if (v.hp <= 0) this._triggerVoltronDeath(g._pIdx || 0);
             }
         }
-        this.explosions.push({
-            x: g.x, y: g.detonateY, t, age: 0, maxAge: 24, color: '#ffa030',
-        });
+        this.explosions.push({ x: g.x, y: g.detonateY, t: depth, age: 0, maxAge: 24, size: 48 });
+        for (const [dx, dy, late] of [[-17, 5, 3], [16, 7, 5], [2, -15, 7]]) {
+            this.explosions.push({ x: g.x + dx, y: g.detonateY + dy, t: depth, age: -late, maxAge: 20, size: 40 });
+        }
         this.screenShake = Math.max(this.screenShake, 8);
         audio.sfx?.('explosion');
     }
@@ -603,8 +631,9 @@ export class TurretArena {
             c.rot += c.rotSpeed;
             c.life--;
             // Bounce off floor
-            if (c.y >= RAIL_Y - 2 && c.vy > 0) {
-                c.y = RAIL_Y - 2;
+            const floor = c.floor ?? GAME.H - 5;
+            if (c.y >= floor && c.vy > 0) {
+                c.y = floor;
                 c.vy *= -0.35;
                 c.vx *= 0.7;
                 c.rotSpeed *= 0.6;
@@ -648,8 +677,6 @@ export class TurretArena {
         this._bsodWaveT = 0;
         this._bsodThunderPending = 0;
         v._bsodCharge = 0;
-        v.face = FACE_DEAD;
-        v.faceLockT = 300;
         // R708: credit the killing shot's owner + stamp the boss-kill
         // character for RIDE OR DIE (matches beatem_up R707).
         const owner = this.players[pIdx] || this.player;
@@ -670,7 +697,7 @@ export class TurretArena {
                 y: vy + Math.random() * vh,
                 age: -s * 4,
                 maxAge: 30,
-                color: s & 1 ? '#ffe070' : '#ff5040',
+                size: s & 1 ? 48 : 36,
             });
         }
         // R566l: dedicated CRTRON apocalyptic death — 1.6s sequence with
@@ -685,14 +712,21 @@ export class TurretArena {
     _tickVoltron() {
         const v = this.voltron;
         if (!v) return;
-        // Intro: grows to full scale, locks facial expression to ANGRY
+        // Intro: he comes up the hall, growing to full scale
         if (v.introT > 0) {
             v.introT--;
-            v.scale += (v.targetScale - v.scale) * 0.05;
+            v.scale = v.introT ? v.scale + (v.targetScale - v.scale) * 0.05 : v.targetScale;
+            v.y = VOLTRON_Y - (1 - v.scale / v.targetScale) * 117;
+            v.stride += 0.2;
             return;
         }
-        // Hit flash
+        // Hit flash. The first of a row of hits is remembered: only that one is bright (hitLight)
+        if (v.hitFlash >= 6) {
+            if (!(this.t - v._hitAt < 24)) v._flashAt = this.t;
+            v._hitAt = this.t;
+        }
         if (v.hitFlash > 0) v.hitFlash--;
+        if (v.hurtT > 0) v.hurtT--;
         // R527: tick down throwing-arm telegraph
         if (v._throwingArmT > 0) v._throwingArmT--;
         // R529: tick down BSOD charge pulse
@@ -705,23 +739,10 @@ export class TurretArena {
         // Phase transition at 50% HP
         if (v.hp <= v.maxHp / 2 && v.phase === 1) {
             v.phase = 2;
-            v.face = FACE_SCREAM;
-            v.faceLockT = 60;
+            v.hurtT = 45;
             this.bossBark = { text: 'YOU CAN\'T DELETE ME', age: 0, maxAge: 180 };
             this.screenShake = Math.max(this.screenShake, 8);
             audio.sfx?.('bossChargeTell');
-        }
-        // Face cycle
-        if (v.faceLockT > 0) {
-            v.faceLockT--;
-        } else {
-            v.faceT++;
-            if (v.faceT > 90) {
-                v.faceT = 0;
-                // 60% angry, 30% normal, 10% scream
-                const r = Math.random();
-                v.face = r < 0.6 ? FACE_ANGRY : r < 0.9 ? FACE_NORMAL : FACE_SCREAM;
-            }
         }
         // Bark cadence
         v.barkCD--;
@@ -748,21 +769,25 @@ export class TurretArena {
                     this._voltronThrowFloppy();
                 }
             }
-            // Face reaction to attacking
-            v.face = FACE_ANGRY;
-            v.faceLockT = 18;
         }
+    }
+
+    // Where a throw comes down: around the gun, drawn half way to where its barrel points.
+    // Whoever sweeps the hall is hit no more often than when he threw from beside the gun.
+    _throwAt() {
+        const lean = this.players.reduce((sum, p) => sum + Math.sin(this._gunPose(p).ang), 0) / this.players.length;
+        return GAME.W / 2 + lean * GUN_LEN / 2 + (Math.random() - 0.5) * 40;
     }
 
     _voltronThrowMouse() {
         const v = this.voltron;
-        // R728: a high lob, over a second in the air. He stands right behind the
-        // rig, so the old throw arrived within ten frames and never missed.
-        const armX = v.x + ((v.attackIdx % 2 === 0) ? -28 : 28) * v.scale;
-        const armY = v.y - 38 * v.scale;
-        const targetX = GAME.W / 2 + (Math.random() - 0.5) * 40;
+        // R728: over a second in the air, or nobody could shoot it down in time.
+        const side = (v.attackIdx % 2 === 0) ? -1 : 1, size = v.scale / v.targetScale;
+        const armX = v.x + side * HAND.mouse[0] * size;
+        const armY = v.y + HAND.mouse[1] * size;
+        const targetX = this._throwAt();
         const targetY = TURRET_BASE_Y;
-        const flight = 76, gravity = 0.08;
+        const flight = 76, gravity = 0.05;
         this.bossProjectiles.push({
             x: armX,
             y: armY,
@@ -775,19 +800,20 @@ export class TurretArena {
             gravity,
             damage: 1,
         });
-        // R527: arm "throw" telegraph — flash the throwing arm yellow briefly
-        v._throwingArm = (v.attackIdx % 2 === 0) ? -1 : 1;
+        // R527: the arm that threw stays up for a moment
+        v._throwingArm = side;
         v._throwingArmT = 14;
         audio.sfx?.('grenadeThrow');
     }
 
     _voltronThrowFloppy() {
         const v = this.voltron;
-        const armX = v.x + ((v.attackIdx % 2 === 0) ? 28 : -28) * v.scale;
-        const armY = v.y - 38 * v.scale;
-        const targetX = GAME.W / 2 + (Math.random() - 0.5) * 40;
+        const side = (v.attackIdx % 2 === 0) ? 1 : -1, size = v.scale / v.targetScale;
+        const armX = v.x + side * HAND.floppy[0] * size;
+        const armY = v.y + HAND.floppy[1] * size;
+        const targetX = this._throwAt();
         const targetY = TURRET_BASE_Y - 4;
-        const flight = 60, gravity = 0.1;   // quicker than the mouse
+        const flight = 60, gravity = 0.05;  // quicker than the mouse
         this.bossProjectiles.push({
             x: armX,
             y: armY,
@@ -800,7 +826,7 @@ export class TurretArena {
             gravity,
             damage: 1,
         });
-        v._throwingArm = (v.attackIdx % 2 === 0) ? 1 : -1;
+        v._throwingArm = side;
         v._throwingArmT = 14;
         audio.sfx?.('grenadeThrow');
     }
@@ -812,20 +838,18 @@ export class TurretArena {
         this._bsodWaveT = 0;
         this._bsodThunderPending = 0;
         this.voltron._bsodCharge = 0;
+        this.voltron.hurtT = 30;
         this.bossBark = { text: 'ABORT, RETRY, FAIL?', age: 0, maxAge: 90 };
         audio.sfx?.('comboBreak');
     }
 
     _voltronBsodWave() {
-        // R529: BSOD wave telegraph — boss face goes to SCREAM, the head
-        // pulses red, then the wave fires.
+        // R529: BSOD wave telegraph — he charges up in plain sight, then it fires.
         this._bsodWaveT = BSOD_IMPACT + BSOD_CHARGE;
         this._bsodHitsLeft = 5;
         const v = this.voltron;
         if (v) {
-            v.face = FACE_SCREAM;
-            v.faceLockT = 60;
-            v._bsodCharge = BSOD_CHARGE;     // pre-wave red pulse on head
+            v._bsodCharge = BSOD_CHARGE;     // fists up, screen glowing, until it comes
         }
         this.bossBark = { text: 'INITIALIZING BLUE SCREEN', age: 0, maxAge: 90 };
         audio.sfx?.('bossChargeTell');
@@ -847,6 +871,12 @@ export class TurretArena {
             b.y += b.vy;
             b.rot += b.rotSpeed;
             b.life--;
+            // One that misses the gun breaks on the sandbags
+            if (b.y > NEST_Y + 18) {
+                this.explosions.push({ x: b.x, y: b.y, age: 0, maxAge: 12, size: 24, front: true });
+                this.bossProjectiles.splice(i, 1);
+                continue;
+            }
             // Despawn on floor or off-screen
             if (b.life <= 0 || b.y > RAIL_Y + 8 || b.x < -20 || b.x > GAME.W + 20) {
                 this.bossProjectiles.splice(i, 1);
@@ -938,29 +968,18 @@ export class TurretArena {
         audio.sfx?.('enemyDie');
         const ms = depthScale(m.t);
         const cx = depthX(m.lane, m.t);
-        const cy = depthY(m.t) - (m.h * ms) / 2;
-        // R567f: bigger death payoff — primary blue-white explosion +
-        // 3 secondary chained explosions in different colors for chaos,
-        // 4-6 CRT-glass shrapnel shards (reuse casing physics — they
-        // tumble + gravity), white flash via screen shake intensifies.
-        this.explosions.push({
-            x: cx, y: cy, t: m.t,
-            age: 0, maxAge: 22, color: '#a0d0ff',
-        });
-        // Secondary chained bursts — different colors + offsets
-        const secondaries = [
-            { dx: -4 * ms, dy:  2 * ms, age: -3, color: '#ffe070' },
-            { dx:  3 * ms, dy: -4 * ms, age: -6, color: '#ff80c0' },
-            { dx:  1 * ms, dy:  4 * ms, age: -9, color: '#80ff80' },
-        ];
-        for (const s of secondaries) {
+        const cy = depthY(m.t) - m.h * 1.5 * ms / 2;
+        // R567f: bigger death payoff — the painted fireball, 3 late sparks and
+        // a few pieces of him (reuse casing physics — they tumble + gravity).
+        this.explosions.push({ x: cx, y: cy, t: m.t, age: 0, maxAge: 22, size: 52 });
+        // Secondary chained sparks
+        for (const [dx, dy, late] of [[-9, 2, 3], [8, -6, 6], [2, 7, 9]]) {
             this.explosions.push({
-                x: cx + s.dx, y: cy + s.dy, t: m.t,
-                age: s.age, maxAge: 14, color: s.color, small: true,
+                x: cx + dx * ms, y: cy + dy * ms, t: m.t,
+                age: -late, maxAge: 14, small: true,
             });
         }
-        // CRT-glass shrapnel — 5 shards fly outward, tumble + gravity.
-        // Reuse the casing array (same physics, just colored grey-blue).
+        // 5 pieces fly outward, tumble + gravity.
         const shardCount = m.isBoss ? 8 : 5;
         for (let i = 0; i < shardCount; i++) {
             const ang = (i / shardCount) * Math.PI * 2 + Math.random() * 0.4;
@@ -974,7 +993,8 @@ export class TurretArena {
                 rotSpeed: 0.2 + Math.random() * 0.4,
                 life: 55,
                 gravity: 0.20,
-                shard: true,           // mark so the draw can recolor
+                floor: depthY(m.t) - 1,
+                shard: true,           // a piece of the monitor, not brass
             });
         }
         this.screenShake = Math.max(this.screenShake, m.isBoss ? 8 : 5);
@@ -998,12 +1018,6 @@ export class TurretArena {
             }
             // Walk-cycle stride drives leg bob
             m._stride = (m._stride || 0) + 0.08 + m.t * 0.05;
-            // Screen content cycle — change every 90f
-            m._screenT = (m._screenT || 0) + 1;
-            if (m._screenT > 90) {
-                m._screenT = 0;
-                m._screenIdx = (m._screenIdx + 1) % SCREEN_TYPES.length;
-            }
         }
         this.monsters = this.monsters.filter(m => m.alive || (m.deathT != null && m.deathT < 40));
     }
@@ -1016,6 +1030,7 @@ export class TurretArena {
         if (this.game) this.game.stageStats.damageTaken += 1;
         p.iframes = 60;
         this.screenShake = Math.max(this.screenShake, 6);
+        this.explosions.push({ x: depthX(m.lane, 1), y: RAIL_Y - 24, age: 0, maxAge: 20, size: 44, front: true });
         audio.sfx?.('playerHit');
         if (p.hp <= 0) this._onRigDown();
     }
@@ -1027,6 +1042,9 @@ export class TurretArena {
         // without being stuck if a Voltron spawn cuts the spawn-loop short.
         if (this._bossNameplateT > 0) this._bossNameplateT--;
         if (this.waveIdx >= WAVES.length) return;
+        // Nobody can shoot what he cannot see: on a very slow line the waves wait for their
+        // picture, though never longer than ten seconds.
+        if (this._heldT < 600 && !sprites.settled(['r729_crt_walk', 'r729_turret_gun'])) { this._heldT++; return; }
         const wave = WAVES[this.waveIdx];
         const endingBreak = this.waveBreakT > 0;
         if (endingBreak && --this.waveBreakT > 0) return;
@@ -1083,7 +1101,7 @@ export class TurretArena {
         // its scale as it advances over time.
         this.voltron = {
             x: GAME.W / 2,                // center anchor x (screen coords)
-            y: RAIL_Y + 4,                // base y (feet on the floor)
+            y: VOLTRON_Y,                 // base y (feet on the floor)
             scale: 0.35,                  // grows over intro
             targetScale: 0.9,
             // R708: duo scales the boss 1.25x (half strength vs regulars,
@@ -1091,9 +1109,7 @@ export class TurretArena {
             hp: Math.ceil(VOLTRON_HP * this._diffBossHp * this._duoBossMul),
             maxHp: Math.ceil(VOLTRON_HP * this._diffBossHp * this._duoBossMul),
             hitFlash: 0,
-            face: FACE_ANGRY,
-            faceT: 0,
-            faceLockT: 60,                // forces ANGRY for first 60f
+            hurtT: 0,                     // ticks left in the reeling pose
             phase: 1,
             // Attack pattern state
             // Grow-in remains 90f, then a full second before the first
@@ -1134,18 +1150,9 @@ export class TurretArena {
             alive: true,
             isBoss,
             _stride: Math.random() * Math.PI * 2,
-            _screenIdx: Math.floor(Math.random() * SCREEN_TYPES.length),
-            _screenT: 0,
-            // R567: per-monster painted screen variant. Pick a random face
-            // type at spawn so each wave has 4 distinct enemies, not 10
-            // copies of one. Variants: BSOD, ERROR dialog, green terminal,
-            // VIRUS warning.
-            _screenKey: [
-                'turret_crt_face_bsod',
-                'turret_crt_face_error',
-                'turret_crt_face_terminal',
-                'turret_crt_face_virus',
-            ][Math.floor(Math.random() * 4)],
+            // R567: each one gets one of four screens, so a wave is not ten copies
+            // of one: blue screen, warning, green terminal, virus.
+            _screen: Math.floor(Math.random() * 4),
         };
         this.monsters.push(m);
     }
@@ -1172,6 +1179,7 @@ export class TurretArena {
                     if (this._voltronStampT > 0) this._voltronStampT--;
                 } else {
                     this.voltron = null;
+                    this._heap = true;            // he stays where he fell
                     this.waveIdx++;
                     this.phase = 'clear';
                     this.clearT = 0;
@@ -1216,28 +1224,35 @@ export class TurretArena {
         const ctx = this.ctx;
         ctx.save();
         if (this.screenShake > 0) {
-            ctx.translate((Math.random() - 0.5) * this.screenShake,
-                          (Math.random() - 0.5) * this.screenShake);
+            const k = this.screenShake * (this.game?.camera?.shakeScale ?? 1);
+            ctx.translate(Math.round((Math.random() - 0.5) * k), Math.round((Math.random() - 0.5) * k));
         }
+        ctx.imageSmoothingEnabled = false;
         this._drawBg();
         this._drawRoom();
         // Render in depth order: far → near (so closer occludes farther)
         const drawable = [
             ...this.monsters.map(m => ({ kind: 'monster', m, t: m.t })),
-            ...this.explosions.map(e => ({ kind: 'explosion', e, t: e.t ?? 1 })),
-            ...this.bullets.map(b => ({ kind: 'bullet', b, t: b.t })),
+            ...this.explosions.filter(e => e.t != null).map(e => ({ kind: 'explosion', e, t: e.t })),
         ].sort((a, b) => a.t - b.t);
         for (const d of drawable) {
             if (d.kind === 'monster') this._drawMonster(d.m);
-            else if (d.kind === 'explosion') this._drawExplosion(d.e);
-            else this._drawBullet(d.b);
+            else this._drawExplosion(d.e);
         }
-        this._drawGrenades();
+        this._drawCasings(true);
         this._drawVoltron();
+        for (const e of this.explosions) if (e.t == null && !e.front) this._drawExplosion(e);
+        // In front of all of it the sandbags, and over them whatever is on our side
+        const nest = sprites.images.get('r729_turret_nest');
+        if (nest) ctx.drawImage(nest, (GAME.W - nest.width) / 2, NEST_Y);
+        for (const b of this.bullets) this._drawBullet(b);
+        for (const p of this.players) this._drawGun(p);
+        this._drawGrenades();
         this._drawBossProjectiles();
+        for (const e of this.explosions) if (e.front) this._drawExplosion(e);
         this._drawSmoke();
-        this._drawTurret();
-        this._drawCasings();
+        this._drawCasings(false);
+        this._drawVoltronHud();
         this._drawDamageNumbers();
         this._drawCrosshair();
         this._drawHud();
@@ -1249,13 +1264,9 @@ export class TurretArena {
     _drawBg() {
         const ctx = this.ctx;
         if (this.bgImg) {
+            // Shown at its own size; what sticks out on every side is for screen shake
             const img = this.bgImg;
-            const scale = Math.max(GAME.W / img.width, GAME.H / img.height);
-            const dw = img.width * scale;
-            const dh = img.height * scale;
-            ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(img, (GAME.W - dw) / 2, (GAME.H - dh) / 2, dw, dh);
-            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(img, (GAME.W - img.width) / 2, (GAME.H - img.height) / 2);
         } else {
             // Dim warehouse
             ctx.fillStyle = '#0a0a14';
@@ -1265,12 +1276,7 @@ export class TurretArena {
 
     _drawRoom() {
         const ctx = this.ctx;
-        // R566c: painted datacenter background (turret_arena_bg) is drawn
-        // by _drawBg before this; it includes the server racks, ceiling
-        // fluorescents, smashed CRT debris, and vanishing-point composition.
-        // We only draw the very faint floor perspective rails as a subtle
-        // depth cue for monster lane positioning — and only if NO painted
-        // background loaded (procedural fallback).
+        // Floor lines for depth, only while the painted hall has not arrived.
         if (!this.bgImg) {
             ctx.save();
             ctx.strokeStyle = '#3a3a48';
@@ -1295,794 +1301,231 @@ export class TurretArena {
             ctx.stroke();
             ctx.restore();
         }
-
-        // R524: smashed CRT debris scattered on floor (background dressing)
-        // Static — placed at fixed lane positions so they don't jitter.
-        if (!this._debris) {
-            this._debris = [];
-            // Generate 6 debris pieces at varying depths and lanes
-            for (let i = 0; i < 6; i++) {
-                const t = 0.25 + (i / 6) * 0.6;
-                const lane = (i * 0.193 + 0.15) % 0.95;
-                this._debris.push({
-                    t, lane,
-                    kind: (i % 3), // 0=crt chunk, 1=screen shard, 2=cable coil
-                    rotSeed: i * 137,
-                });
-            }
-        }
-        for (const d of this._debris) {
-            const ds = depthScale(d.t);
-            const dx = depthX(d.lane, d.t);
-            const dy = depthY(d.t);
-            const dw = 12 * ds;
-            const dh = 6 * ds;
-            if (d.kind === 0) {
-                // CRT chunk — beige rect with broken screen
-                ctx.fillStyle = '#5a4838';
-                ctx.fillRect(dx - dw / 2, dy - dh, dw, dh);
-                ctx.fillStyle = '#1a1a20';
-                ctx.fillRect(dx - dw / 2 + 1, dy - dh + 1, dw - 2, dh - 2);
-                // Crack lines
-                ctx.fillStyle = '#80a0c0';
-                ctx.fillRect(dx - dw / 2 + dw * 0.3, dy - dh + 1, 1, dh - 2);
-            } else if (d.kind === 1) {
-                // Screen shard — angular blue glass shard
-                ctx.fillStyle = '#3050a0';
-                ctx.fillRect(dx - dw / 3, dy - dh / 2, dw * 0.6, dh / 2);
-                ctx.fillStyle = '#80a0ff';
-                ctx.fillRect(dx - dw / 3, dy - dh / 2, dw * 0.6, 1);
-            } else {
-                // Cable coil — dark loop
-                ctx.fillStyle = '#202030';
-                ctx.fillRect(dx - dw / 2, dy - 2, dw, 2);
-                ctx.fillStyle = '#404048';
-                ctx.fillRect(dx - dw / 2 + dw * 0.3, dy - 3, 2, 1);
-            }
-        }
-        // R524: hanging cables from ceiling — 4 swaying loops
-        ctx.save();
-        ctx.strokeStyle = '#1a1a22';
-        ctx.lineWidth = 1;
-        for (let i = 0; i < 4; i++) {
-            const cx = 30 + i * 60;
-            const sway = Math.sin(this.t * 0.02 + i) * 3;
-            const dropY = 12 + (i & 1) * 4;
-            ctx.beginPath();
-            ctx.moveTo(cx, 0);
-            ctx.quadraticCurveTo(cx + sway, dropY * 0.5, cx + sway, dropY);
-            ctx.stroke();
-            // Cable end with stripped wire tips
-            ctx.fillStyle = '#604040';
-            ctx.fillRect(cx + sway - 1, dropY - 1, 2, 2);
-            // Tiny spark on a 90f cycle
-            if (((this.t + i * 23) % 90) < 4) {
-                ctx.fillStyle = '#ffe070';
-                ctx.fillRect(cx + sway, dropY + 1, 1, 1);
-            }
-        }
-        ctx.restore();
-
-        // Ceiling fluorescent tubes — humming with occasional flicker
-        const flick = (this.t * 0.5 | 0) & 31;
-        const flickerOff = (flick === 0 || flick === 2);
-        for (let i = 0; i < 4; i++) {
-            ctx.fillStyle = flickerOff ? '#403838' : '#8a8060';
-            ctx.fillRect(40 + i * 50, 4, 20, 2);
-            // Fixture mount
-            ctx.fillStyle = '#303040';
-            ctx.fillRect(40 + i * 50, 2, 2, 2);
-            ctx.fillRect(58 + i * 50, 2, 2, 2);
-        }
     }
 
-    _drawTurret() {
-        const ctx = this.ctx;
-        // R567: the gunner stands BEHIND a painted mounted MG turret rig.
-        // Render order: (1) operator small + behind, (2) turret mount sprite
-        // covering torso/hips, (3) rotating barrel layer on top, (4)
-        // muzzle flash at barrel tip. Frees the upper viewport for
-        // enemies + makes the bullet origin visible at the gun tip.
-        // R708: duo draws both operators behind the shared base, then one
-        // barrel/flash/heat layer per gunner.
-        for (const p of this.players) this._drawOperator(p);
-
-        // R567b: split turret rig into BASE (static — sandbags + tripod)
-        // and BARREL (rotates to follow crosshair). Draw base first.
-        const baseImg = sprites.images.get('turret_base')
-                     || sprites.images.get('turret_mount');
-        if (baseImg) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(baseImg, 0, 0, baseImg.width, baseImg.height,
-                          TURRET_MOUNT_X, TURRET_MOUNT_Y,
-                          TURRET_MOUNT_W, TURRET_MOUNT_H);
-        }
-
-        for (const p of this.players) this._drawGunnerBarrel(p);
+    // One picture from the sheet of small things, its middle at (x, y).
+    _bit(col, row, x, y, alpha = 1) {
+        const img = sprites.images.get('r729_turret_bits');
+        if (!img) return;
+        const ctx = this.ctx, was = ctx.globalAlpha;
+        ctx.globalAlpha = was * alpha;
+        ctx.drawImage(img, col * 24, row * 24, 24, 24, Math.round(x) - 12, Math.round(y) - 12, 24, 24);
+        ctx.globalAlpha = was;
     }
 
-    // R708: back-view operator sprite — Clippy for P1, Bonzi for P2.
-    // In duo the two stand shoulder-to-shoulder behind the shared mount.
-    _drawOperator(p) {
-        const ctx = this.ctx;
-        const firing = p.muzzleFlashT > 0;
-        let spriteKey, fallbackKey;
-        if (p.pIdx === 1) {
-            fallbackKey = 'bonzi_back_idle';
-            spriteKey = firing
-                ? `bonzi_back_run_${((this.t / 3) | 0) % 2 + 1}`
-                : 'bonzi_back_idle';
-        } else {
-            fallbackKey = 'clippy_back_idle';
-            spriteKey = firing
-                ? `clippy_back_run_${((this.t / 3) | 0) % 4 + 1}`
-                : 'clippy_back_idle';
-        }
-        const img = sprites.images.get(spriteKey)
-                 || sprites.images.get(fallbackKey);
+    // R729: a gunner's gun, turned to the aim. The barrel is a piece of its own
+    // under the breech, so it can jump back with every shot.
+    _drawGun(p) {
+        const ctx = this.ctx, g = this._gunPose(p), n = Math.abs(g.turn);
+        const img = sprites.images.get(p.pIdx === 1 ? 'r729_turret_gun_bonzi' : 'r729_turret_gun');
         if (img) {
-            ctx.imageSmoothingEnabled = false;
-            const duoDX = this.duo ? (p.pIdx === 1 ? 16 : -16) : 0;
-            const aimSwayX = ((p.aimX - GAME.W / 2) / GAME.W) * 4 | 0;
-            const recoilY = firing ? -((p.muzzleFlashT || 0) * 0.5 | 0) : 0;
-            ctx.drawImage(img, 0, 0, img.width, img.height,
-                          PLAYER_X + duoDX + aimSwayX, PLAYER_Y + recoilY,
-                          PLAYER_W, PLAYER_H);
-        }
-    }
-
-    // R708: per-gunner barrel + muzzle flash + heat gauge + overheat steam
-    // (was inlined in _drawTurret for the single player).
-    _drawGunnerBarrel(p) {
-        const ctx = this.ctx;
-        const firing = p.muzzleFlashT > 0;
-        const pivotX = this._pivotXFor(p);
-
-        // R567b: rotating barrel sprite. The barrel art is drawn with
-        // the muzzle UP and the pivot at the bottom-center of the sprite
-        // frame. Compute aim angle, add π/2 to convert from "pointing
-        // right (0 rad)" canvas convention to "pointing up" sprite
-        // convention. Recoil pushes the barrel slightly back along its
-        // OWN axis during firing.
-        const aimDX = p.aimX - pivotX;
-        const aimDY = p.aimY - TURRET_PIVOT_Y;
-        const aimAng = Math.atan2(aimDY, aimDX);
-        p.barrelAngle = aimAng;
-        const barrelImg = sprites.images.get('turret_barrel');
-        if (barrelImg) {
-            // Barrel sprite scaled to match turret rig — width tight to
-            // the receiver, height = BARREL_LEN + a bit extra for the
-            // receiver block at the base.
-            const BW = 16;
-            const BH = 32;
+            const at = 49 - g.back - (p.muzzleFlashT || 0), a = n * GUN_STEP;
             ctx.save();
-            ctx.imageSmoothingEnabled = false;
-            ctx.translate(pivotX, TURRET_PIVOT_Y);
-            // Sprite's natural orientation: muzzle up (-Y), pivot at
-            // bottom-center. Aim angle of 0 = pointing right; we want
-            // to align sprite-up with aim direction, so add π/2.
-            ctx.rotate(aimAng + Math.PI / 2);
-            // Recoil along sprite Y (negative = toward muzzle)
-            const recoil = firing ? (p.muzzleFlashT * 0.6 | 0) : 0;
-            // Draw with bottom-center at the pivot
-            ctx.drawImage(barrelImg, 0, 0, barrelImg.width, barrelImg.height,
-                          -BW / 2, -BH + recoil, BW, BH);
+            ctx.translate(g.px, GUN_PIVOT_Y);
+            if (g.turn < 0) ctx.scale(-1, 1);
+            ctx.drawImage(img, n % 7 * 38, 252 + (n / 7 | 0) * 38, 38, 38,
+                Math.round(Math.sin(a) * at) - 19, Math.round(-Math.cos(a) * at) - 19, 38, 38);
+            ctx.drawImage(img, n % 7 * 84, (n / 7 | 0) * 84, 84, 84, -42, -42, 84, 84);
             ctx.restore();
         }
 
-        // R567f: directional muzzle flash. Was a single radial gradient
-        // at the barrel tip (read OK but felt static — like a glow lamp).
-        // Now: cone of gas+flame venting forward along the barrel axis,
-        // plus a tighter white-hot core at the tip. Reads as actual gas
-        // expansion + light spread. 3 components:
-        //   1. Radial glow at the muzzle (white→amber, was the original)
-        //   2. Forward flame cone — bright triangle pointing along aim
-        //   3. Side-blow puff perpendicular to barrel — gases venting laterally
+        // Muzzle flash: the painted star and flame, and its light on the bags
         if (p.muzzleFlashT > 0) {
             const fT = p.muzzleFlashT / 4;
-            const muzzleX = pivotX + Math.cos(aimAng) * BARREL_LEN;
-            const muzzleY = TURRET_PIVOT_Y + Math.sin(aimAng) * BARREL_LEN;
+            const fx = Math.sin(g.ang), fy = -Math.cos(g.ang);
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-
-            // Component 1: tight white-hot core at the muzzle
-            ctx.globalAlpha = fT * 0.95;
-            const coreR = 4 + fT * 5;
-            const coreGrad = ctx.createRadialGradient(muzzleX, muzzleY, 0, muzzleX, muzzleY, coreR);
-            coreGrad.addColorStop(0, '#ffffff');
-            coreGrad.addColorStop(0.4, '#ffe080');
-            coreGrad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = coreGrad;
-            ctx.beginPath();
-            ctx.arc(muzzleX, muzzleY, coreR, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Component 2: forward flame cone. Triangle pointing along
-            // aim direction, length ~12-18px depending on flash age, base
-            // 8px wide at the muzzle, tip 14-18px further along.
-            const coneLen = 12 + fT * 8;
-            const coneWidth = 7 + fT * 2;
-            const fx = Math.cos(aimAng);
-            const fy = Math.sin(aimAng);
-            // Perpendicular for cone base width
-            const px = -fy;
-            const py = fx;
-            const tipX = muzzleX + fx * coneLen;
-            const tipY = muzzleY + fy * coneLen;
-            const baseLX = muzzleX + px * coneWidth / 2;
-            const baseLY = muzzleY + py * coneWidth / 2;
-            const baseRX = muzzleX - px * coneWidth / 2;
-            const baseRY = muzzleY - py * coneWidth / 2;
-            // Build the cone with a gradient from white-hot at the base
-            // to translucent amber at the tip.
-            const coneGrad = ctx.createLinearGradient(muzzleX, muzzleY, tipX, tipY);
-            coneGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-            coneGrad.addColorStop(0.3, 'rgba(255, 220, 100, 0.85)');
-            coneGrad.addColorStop(0.7, 'rgba(255, 160, 60, 0.45)');
-            coneGrad.addColorStop(1, 'rgba(255, 100, 40, 0)');
-            ctx.globalAlpha = fT * 0.9;
-            ctx.fillStyle = coneGrad;
-            ctx.beginPath();
-            ctx.moveTo(baseLX, baseLY);
-            ctx.lineTo(tipX, tipY);
-            ctx.lineTo(baseRX, baseRY);
-            ctx.closePath();
-            ctx.fill();
-
-            // Component 3: side-blow puff. Small soft puff perpendicular
-            // to the barrel — gases venting from the sides of the muzzle
-            // brake. Tiny but adds the "explosion" feel.
-            ctx.globalAlpha = fT * 0.55;
-            const puffR = 2 + fT * 3;
-            const puffLX = muzzleX + px * 5;
-            const puffLY = muzzleY + py * 5;
-            const puffRX = muzzleX - px * 5;
-            const puffRY = muzzleY - py * 5;
-            ctx.fillStyle = '#ffc060';
-            ctx.beginPath(); ctx.arc(puffLX, puffLY, puffR, 0, Math.PI * 2); ctx.fill();
-            ctx.beginPath(); ctx.arc(puffRX, puffRY, puffR, 0, Math.PI * 2); ctx.fill();
-
+            ctx.globalAlpha = fT * 0.4;
+            const grad = ctx.createRadialGradient(g.x, g.y, 2, g.x, g.y, 34);
+            grad.addColorStop(0, '#ffb050');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(g.x - 34, g.y - 34, 68, 68);
             ctx.restore();
+            const flame = sprites.images.get(p.muzzleFlashT > 2 ? 'fx_muzzle_2' : 'fx_muzzle_1');
+            if (flame) {
+                ctx.save();
+                ctx.translate(Math.round(g.x), Math.round(g.y));
+                ctx.rotate(g.ang - Math.PI / 2);
+                ctx.drawImage(flame, 1, -flame.height / 2);
+                ctx.restore();
+            }
+            if (p.muzzleFlashT > 1) this._bit(p.muzzleFlashT > 2 ? 0 : 1, 3, g.x + fx * 2, g.y + fy * 2);
         }
 
-        // Heat gauge — P1's anchored to the right side of the turret
-        // mount; duo P2's mirrors on the left.
-        const hx = p.pIdx === 1
-            ? TURRET_MOUNT_X - 5
-            : TURRET_MOUNT_X + TURRET_MOUNT_W + 2;
-        const hy = TURRET_MOUNT_Y + 16;
-        ctx.fillStyle = '#0a0a14';
-        ctx.fillRect(hx, hy, 3, 14);
-        const fillH = Math.round((p.heat / OVERHEAT_MAX) * 14);
-        ctx.fillStyle = p.overheated ? '#ff4040' :
-                        p.heat > OVERHEAT_MAX * 0.7 ? '#ffa030' : '#ffe070';
-        ctx.fillRect(hx, hy + 14 - fillH, 3, fillH);
-        // Steam vent when overheated — rises from the turret receiver,
-        // not from Clippy's face (that was the black-face bug from R566).
+        // Heat gauge beside the gun — duo P1's on the left, everyone else's on the right.
+        // Cold, there is nothing to show: empty it looked like a hole in the sandbags.
+        if (p.heat > 0 || p.overheated) {
+            const hx = g.px + (this.duo && p.pIdx !== 1 ? -40 : 37);
+            const hy = GUN_PIVOT_Y - 20;
+            ctx.fillStyle = '#0a0a14';
+            ctx.fillRect(hx - 1, hy - 1, 5, 16);
+            const fillH = Math.round((p.heat / OVERHEAT_MAX) * 14);
+            ctx.fillStyle = p.overheated ? '#ff4040' :
+                            p.heat > OVERHEAT_MAX * 0.7 ? '#ffa030' : '#ffe070';
+            ctx.fillRect(hx, hy + 14 - fillH, 3, fillH);
+        }
+        // Steam from the breech when overheated
         if (p.overheated) {
-            const ventX = pivotX;
-            const ventY = TURRET_PIVOT_Y - 4;
             for (let i = 0; i < 3; i++) {
-                const sx = ventX + (Math.random() - 0.5) * 12;
-                const sy = ventY - ((this.t + i * 17) % 20);
-                const alpha = 1 - Math.abs(sy - ventY) / 20;
-                ctx.save();
-                ctx.globalAlpha = alpha * 0.5;
-                ctx.fillStyle = '#c0c0d0';
-                ctx.fillRect(sx, sy, 2, 2);
-                ctx.restore();
+                const rise = (this.t + i * 8) % 24;
+                this._bit(rise < 10 ? 5 : 4, 3, g.px + Math.sin(g.ang) * 28 + ((i * 7) % 5 - 2) * 2,
+                    GUN_PIVOT_Y - Math.cos(g.ang) * 28 - rise, 0.7 * (1 - rise / 24));
             }
         }
     }
 
     _drawMonster(m) {
+        const img = sprites.images.get('r729_crt_walk');
+        if (!img) return;
         const ctx = this.ctx;
         const scale = depthScale(m.t);
-        const w = m.w * scale;
-        const h = m.h * scale;
         const cx = depthX(m.lane, m.t);
-        const baseY = depthY(m.t);
-        const x = cx - w / 2;
-        const y = baseY - h;
-        // Death animation
-        // R567f: more brutal death — first 5 frames flash white (the
-        // "explosion overlay"), then tilt + fade + drop (existing), with
-        // an extra scaleX shrink at the end so the chassis collapses.
-        let alpha = 1, tilt = 0, dropY = 0, whiteFlash = 0, scaleX = 1;
-        if (!m.alive && m.deathT != null) {
-            const dT = Math.min(40, m.deathT) / 40;
-            alpha = 1 - dT * 0.85;
-            tilt = dT * 1.2;       // tips forward (toward camera)
-            dropY = dT * dT * 8 * scale;
-            // White-flash overlay during first 5 frames of death
-            if (m.deathT < 5) {
-                whiteFlash = 1 - (m.deathT / 5);
-            }
-            // Chassis collapse — scale X squeeze in last 15 frames
-            if (m.deathT > 25) {
-                scaleX = 1 - ((m.deathT - 25) / 15) * 0.5;
-            }
+        const baseY = Math.round(depthY(m.t));
+        // The size painted for this distance, drawn pixel for pixel
+        const want = m.h * 1.5 * scale;
+        let row = 0, sy = 0;
+        while (row < CRT_SIZES.length - 1 && CRT_SIZES[row + 1] <= want + 1) sy += CRT_SIZES[row++];
+        const h = CRT_SIZES[row];
+        // Painted turned a little to the left; on that side of the hall they are
+        // mirrored, so everyone looks at the gun. His screen is over the hit area.
+        const flip = m.lane < 0.5;
+        const x = Math.round(cx + (flip ? -3 : 3) * scale);
+        let alpha = 1, col = 8, flash = 0, y = baseY;
+        if (m.alive) {
+            // Two steps, and a pixel up in the middle of each
+            const stride = ((m._stride || 0) / (Math.PI * 2)) * 4;
+            col = (m._screen || 0) * 2 + (Math.floor(stride) & 1);
+            y -= Math.floor(stride * 2) & 1;
+            if (m.hitFlash > 0 && m.hitFlash % 2 === 0) flash = 0.7;
+        } else if (m.deathT < 3) {
+            col = (m._screen || 0) * 2;
+            flash = 0.9;
+        } else {
+            alpha = Math.min(1, (40 - m.deathT) / 10);      // what is left of him, then gone
         }
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.translate(cx, baseY + dropY);
-        ctx.rotate(tilt);
-        ctx.translate(-cx, -baseY);
-
-        // R567: painted walk-cycle sprite replaces the procedural legs +
-        // arms + chassis. 4-frame cycle driven by m._stride. Each frame
-        // is 32×48 native; rendered at the monster's depth-scaled size.
-        // The sprite includes chassis + body + skinny arms + legs all in
-        // one frame — much cleaner read than the procedural composite.
-        const swayX = Math.sin(m._stride || 0) * scale * 0.6;
-        ctx.translate(swayX, 0);
-
-        // Frame selection — stride drives the walk-cycle index 0..3.
-        // Stride is in radians; map to 4 phases.
-        const phase = ((m._stride || 0) / (Math.PI * 2)) % 1;
-        const frameIdx = Math.floor(phase * 4) + 1;
-        // Body bounds: full sprite width, full sprite height (the painted
-        // sprite includes everything — chassis + arms + legs).
-        const spriteW = w;
-        const spriteH = h * 1.5;     // sprite is taller than the chassis-only h
-        const spriteX = cx - spriteW / 2;
-        const spriteY = baseY - spriteH;
-
-        const walkImg = sprites.images.get(`turret_crt_walk_${frameIdx}`)
-                     || sprites.images.get('turret_crt_walk_1');
-        if (walkImg) {
-            ctx.imageSmoothingEnabled = false;
-            // R567f: scaleX shrink during death-collapse. Translate to
-            // sprite center, scale, draw, restore.
-            if (scaleX < 1) {
-                ctx.save();
-                ctx.translate(cx, spriteY + spriteH / 2);
-                ctx.scale(scaleX, 1);
-                ctx.translate(-cx, -(spriteY + spriteH / 2));
-                ctx.drawImage(walkImg, 0, 0, walkImg.width, walkImg.height,
-                              spriteX, spriteY, spriteW, spriteH);
-                ctx.restore();
-            } else {
-                ctx.drawImage(walkImg, 0, 0, walkImg.width, walkImg.height,
-                              spriteX, spriteY, spriteW, spriteH);
-            }
+        ctx.translate(x, y - h);
+        if (flip) ctx.scale(-1, 1);
+        ctx.drawImage(img, col * 48, sy, 48, h, -24, 0, 48, h);
+        if (flash) {
+            // A hit lights up the picture itself
+            ctx.globalAlpha = flash;
+            ctx.drawImage(sprites.silhouette('r729_crt_walk', '#ffffff'), col * 48, sy, 48, h, -24, 0, 48, h);
         }
-
-        // R567: Compute screen-content rect from sprite frame. The walk-
-        // cycle sprite has the screen face occupying roughly y=0.10..0.50
-        // and x=0.16..0.84 of the chassis area. Use those ratios so the
-        // CRT face plate composites cleanly over the black screen void.
-        const sX = spriteX + spriteW * 0.16;
-        const sY = spriteY + spriteH * 0.08;
-        const sW = spriteW * 0.68;
-        const sH = spriteH * 0.32;
-
-        // R567: per-monster painted screen variant. Each monster picks
-        // a screen flavor at spawn time (BSOD / ERROR / TERMINAL / VIRUS)
-        // via m._screenKey. Variety so the wave doesn't look like 10
-        // copies of one monster.
-        const screenKey = m._screenKey || 'turret_crt_face_terminal';
-        const faceImg = sprites.images.get(screenKey)
-                     || sprites.images.get('turret_crt_face');
-        if (faceImg && sW > 1 && sH > 1) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(faceImg, 0, 0, faceImg.width, faceImg.height,
-                          sX, sY, sW, sH);
-        }
-        // Power LED (green when on) — on the chassis side
-        if ((this.t >> 4) & 1) {
-            ctx.fillStyle = '#40ff60';
-            ctx.fillRect(spriteX + spriteW - 3 * scale, spriteY + spriteH * 0.45, Math.max(1, scale), Math.max(1, scale));
-        }
-        // Hit flash
-        if (m.hitFlash > 0 && m.hitFlash % 2 === 0) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.7;
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x, y, w, h * 0.65);
-            ctx.restore();
-        }
-
-        // R567f: death white-flash overlay (5 frames at decreasing alpha).
-        // Sells the kill moment as a bright explosion before the corpse
-        // fades + tilts. Painted over the entire sprite extent.
-        if (whiteFlash > 0) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = whiteFlash * 0.9;
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(spriteX, spriteY, spriteW, spriteH);
-            ctx.restore();
-        }
-
-        // Boss extras — 2 more stacked screens above
-        if (m.isBoss) {
-            for (let i = 1; i <= 2; i++) {
-                const offY = -22 * scale * i;
-                const stackH = 18 * scale;
-                ctx.fillStyle = '#a89c80';
-                ctx.fillRect(x, y + offY, w, stackH);
-                ctx.fillStyle = '#1a1a20';
-                const ssX = x + 3 * scale;
-                const ssY = y + offY + 3 * scale;
-                const ssW = w - 6 * scale;
-                const ssH = stackH - 6 * scale;
-                ctx.fillRect(ssX, ssY, ssW, ssH);
-                const ix = ((m._screenIdx || 0) + i) % SCREEN_TYPES.length;
-                this._drawScreenContentByIdx(ix, ssX, ssY, ssW, ssH);
-            }
-        }
+        ctx.restore();
 
         // HP bar above (skip if dying)
         if (m.alive && m.hp < m.maxHp) {
-            const bw = w;
-            const fillW = Math.round((m.hp / m.maxHp) * bw);
-            const hbY = m.isBoss ? (y - 50 * scale - 4) : (y - 4);
+            const bw = Math.round(m.w * scale), bx = Math.round(cx - bw / 2);
             ctx.fillStyle = '#2a0a14';
-            ctx.fillRect(x, hbY, bw, 2);
-            ctx.fillStyle = m.isBoss ? '#ff8040' : '#ff5040';
-            ctx.fillRect(x, hbY, fillW, 2);
-        }
-
-        ctx.restore();
-    }
-
-    _drawScreenContent(m, x, y, w, h) {
-        this._drawScreenContentByIdx(m._screenIdx ?? 0, x, y, w, h);
-    }
-
-    _drawScreenContentByIdx(idx, x, y, w, h) {
-        const ctx = this.ctx;
-        const type = SCREEN_TYPES[idx];
-        if (w < 2 || h < 2) {
-            ctx.fillStyle = '#2a4060';
-            ctx.fillRect(x, y, Math.max(1, w), Math.max(1, h));
-            return;
-        }
-        // R524: occasional CRT horizontal sync glitch — every ~120 frames
-        // shift a random row. Sells the "broken old CRT" vibe.
-        const glitchPhase = (this.t + (x * 7) | 0) % 120;
-        const glitchActive = glitchPhase < 4;
-        if (type === 'boot') {
-            // Win98 boot screen — black with 4-pane Windows logo + label
-            ctx.fillStyle = '#000010';
-            ctx.fillRect(x, y, w, h);
-            // 4-pane Windows flag centered
-            const fw = Math.max(6, w * 0.45);
-            const fh = Math.max(4, h * 0.5);
-            const fx = x + (w - fw) / 2;
-            const fy = y + Math.max(1, h * 0.15);
-            const half = Math.max(1, fw / 2 | 0);
-            const halfH = Math.max(1, fh / 2 | 0);
-            ctx.fillStyle = '#ff4040'; ctx.fillRect(fx, fy, half, halfH);
-            ctx.fillStyle = '#40ff40'; ctx.fillRect(fx + half, fy, half, halfH);
-            ctx.fillStyle = '#4080ff'; ctx.fillRect(fx, fy + halfH, half, halfH);
-            ctx.fillStyle = '#ffe040'; ctx.fillRect(fx + half, fy + halfH, half, halfH);
-            // Logo flag wave — alternate pixel rows for "billowing"
-            if ((this.t >> 2) & 1) {
-                ctx.fillStyle = 'rgba(0,0,0,0.25)';
-                ctx.fillRect(fx, fy + halfH, fw, 1);
-            }
-            // "WINDOWS 98" label below — 1px dotted text
-            if (h >= 10) {
-                ctx.fillStyle = '#a0c0ff';
-                // W-I-N-9-8 simple pixel letters as dots
-                const lblY = y + h - 3;
-                for (let i = 0; i < Math.min(6, Math.floor(w / 4)); i++) {
-                    ctx.fillRect(x + 2 + i * 3, lblY, 2, 1);
-                }
-            }
-        } else if (type === 'bsod') {
-            // Blue Screen of Death — solid blue + white error rows
-            ctx.fillStyle = '#0040a0';
-            ctx.fillRect(x, y, w, h);
-            // Top error banner — inverted (white bg, blue text)
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x, y, w, 2);
-            ctx.fillStyle = '#0040a0';
-            // Big block "WINDOWS" tag dots
-            for (let i = 0; i < Math.min(5, Math.floor(w / 3)); i++) {
-                ctx.fillRect(x + 2 + i * 2, y + 1, 1, 1);
-            }
-            // Error message body — multiple white text rows
-            ctx.fillStyle = '#ffffff';
-            const lineCount = Math.floor((h - 6) / 2);
-            for (let r = 0; r < lineCount; r++) {
-                // Vary row width to look like real error text
-                const baseW = ((r * 11 + 7) % (w - 4));
-                let rowW = Math.max(2, baseW);
-                if (glitchActive && r === (glitchPhase % lineCount)) {
-                    rowW = w - 4;  // sync glitch row stretches full width
-                }
-                ctx.fillRect(x + 2, y + 5 + r * 2, rowW, 1);
-            }
-            // PRESS ANY KEY blink at bottom
-            if (h >= 12 && (this.t >> 4) & 1) {
-                ctx.fillStyle = '#ffe070';
-                ctx.fillRect(x + 2, y + h - 3, w - 4, 1);
-            }
-        } else if (type === 'word') {
-            // Word doc — blue title bar, white body, text lines, cursor
-            ctx.fillStyle = '#000080';
-            ctx.fillRect(x, y, w, 2);
-            // Title bar text (white dots simulating "DOCUMENT.DOC")
-            ctx.fillStyle = '#ffffff';
-            for (let i = 0; i < Math.min(8, Math.floor(w / 2)); i++) {
-                if (i !== 3) ctx.fillRect(x + 1 + i * 2, y, 1, 1);
-            }
-            // Menu bar (grey)
-            ctx.fillStyle = '#c0c0c0';
-            ctx.fillRect(x, y + 2, w, 2);
-            ctx.fillStyle = '#000000';
-            for (let i = 0; i < 4; i++) ctx.fillRect(x + 1 + i * 3, y + 3, 2, 1);
-            // White page body
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x, y + 4, w, h - 4);
-            // Text lines (alternating widths to look like real paragraphs)
-            ctx.fillStyle = '#202020';
-            const wordLines = Math.floor((h - 6) / 2);
-            for (let r = 0; r < wordLines; r++) {
-                const lineW = Math.max(2, ((r * 13 + 5) % (w - 4)));
-                ctx.fillRect(x + 2, y + 6 + r * 2, lineW, 1);
-            }
-            // Blinking cursor
-            if ((this.t >> 3) & 1) {
-                ctx.fillStyle = '#000000';
-                ctx.fillRect(x + 4, y + h - 3, 1, 2);
-            }
-        } else if (type === 'excel') {
-            // Excel — green header, beige cells, grid, numbers
-            ctx.fillStyle = '#006040';
-            ctx.fillRect(x, y, w, 2);
-            // Green "X" logo dot
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x + 1, y, 1, 1);
-            ctx.fillRect(x + 2, y + 1, 1, 1);
-            // Cells body
-            ctx.fillStyle = '#f0f0e8';
-            ctx.fillRect(x, y + 2, w, h - 2);
-            // Vertical grid
-            ctx.fillStyle = '#a0a0a0';
-            for (let gx = 4; gx < w; gx += 4) {
-                ctx.fillRect(x + gx, y + 2, 1, h - 2);
-            }
-            // Horizontal grid
-            for (let gy = 4; gy < h; gy += 3) {
-                ctx.fillRect(x, y + gy, w, 1);
-            }
-            // Selected cell highlight
-            const selX = x + 4 + Math.floor((this.t / 30) % 3) * 4;
-            const selY = y + 4 + Math.floor((this.t / 60) % 2) * 3;
-            if (selX + 4 < x + w && selY + 3 < y + h) {
-                ctx.strokeStyle = '#006040';
-                ctx.lineWidth = 1;
-                ctx.strokeRect(selX, selY, 4, 3);
-            }
-            // Numbers in cells
-            ctx.fillStyle = '#202020';
-            for (let i = 0; i < Math.min(6, Math.floor(w / 4)); i++) {
-                for (let j = 0; j < Math.min(3, Math.floor((h - 4) / 3)); j++) {
-                    if (((i + j) * 7 + this.t / 60 | 0) & 1) {
-                        ctx.fillRect(x + 1 + i * 4, y + 5 + j * 3, 2, 1);
-                    }
-                }
-            }
-        } else {
-            // TV static — much more chaotic, with horizontal hold lines
-            ctx.fillStyle = '#202020';
-            ctx.fillRect(x, y, w, h);
-            // Noise dots
-            for (let i = 0; i < Math.min(40, w * h / 3); i++) {
-                const px = x + Math.floor(Math.random() * w);
-                const py = y + Math.floor(Math.random() * h);
-                const v = Math.random();
-                ctx.fillStyle = v < 0.3 ? '#ffffff' :
-                                v < 0.6 ? '#a0a0a0' : '#404040';
-                ctx.fillRect(px, py, 1, 1);
-            }
-            // Horizontal hold lines drifting up
-            ctx.fillStyle = '#606060';
-            const holdY = y + ((this.t * 2) % h);
-            ctx.fillRect(x, holdY, w, 1);
-            const holdY2 = y + ((this.t * 2 + h / 2) % h);
-            ctx.fillStyle = '#404040';
-            ctx.fillRect(x, holdY2, w, 1);
-        }
-        // R524: occasional sync-glitch overlay — shift a 2-pixel row right
-        // by a few pixels every ~120 frames
-        if (glitchActive && w > 6) {
-            const gy = y + 2 + Math.floor(Math.random() * (h - 4));
-            ctx.fillStyle = '#1a1a20';
-            ctx.fillRect(x, gy, 2, 2);
-            ctx.fillStyle = '#80a0c0';
-            ctx.fillRect(x + w - 2, gy, 2, 2);
+            ctx.fillRect(bx, y - h - 3, bw, 2);
+            ctx.fillStyle = '#ff5040';
+            ctx.fillRect(bx, y - h - 3, Math.round((m.hp / m.maxHp) * bw), 2);
         }
     }
 
     _drawBullet(b) {
-        const ctx = this.ctx;
-        const scale = depthScale(b.t);
-        // R567: tracer trail from the barrel tip toward the bullet's
-        // current screen position. Reads as a streak of motion, not a
-        // single dot. Length scales inversely with depth so close bullets
-        // have shorter trails (less smear) and far bullets have long
-        // tracers receding into the distance.
-        const trailEnd = Math.max(0.85, b.t - 0.15);
-        const tx = b.startX + (b.ax - b.startX) * (1 - trailEnd);
-        const ty = b.startY + (b.ay - b.startY) * (1 - trailEnd);
+        const img = sprites.images.get('proj_bullet_2');
+        if (!img) return;
+        const ctx = this.ctx, k = Math.max(0.5, depthScale(b.t));
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        // Outer wide trail
-        ctx.strokeStyle = 'rgba(255, 200, 60, 0.5)';
-        ctx.lineWidth = Math.max(1, scale * 2);
-        ctx.beginPath();
-        ctx.moveTo(tx, ty);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        // Inner bright core
-        ctx.strokeStyle = '#fff8c0';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(tx, ty);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        // Glowing tip
-        ctx.globalAlpha = 0.85;
-        ctx.fillStyle = '#ffe070';
-        const r = 1.5 + scale * 2.5;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.translate(Math.round(b.x), Math.round(b.y));
+        ctx.rotate(Math.atan2(b.ay - b.startY, b.ax - b.startX));
+        // One behind the other: the shot and what is left of its light
+        ctx.globalAlpha = 0.45;
+        ctx.drawImage(img, -14 * k, -2 * k, 7 * k, 4 * k);
+        ctx.globalAlpha = 1;
+        ctx.drawImage(img, -7 * k, -2 * k, 7 * k, 4 * k);
         ctx.restore();
     }
 
     _drawGrenades() {
-        const ctx = this.ctx;
         for (const g of this.grenadeProjectiles) {
-            ctx.save();
-            ctx.translate(g.x, g.y);
-            ctx.rotate(g.tumble || 0);
-            ctx.fillStyle = '#3a4a20';
-            ctx.fillRect(-3, -3, 6, 6);
-            ctx.fillStyle = '#a0c060';
-            ctx.fillRect(-3, -3, 6, 1);
-            ctx.fillStyle = '#a0a040';
-            ctx.fillRect(-1, -4, 2, 1);
-            ctx.restore();
+            this._bit(Math.floor((g.tumble || 0) / (Math.PI / 4)) & 7, 1, g.x, g.y);
         }
     }
 
+    // R729: CRTRON himself, one painted picture per pose, standing on v.y.
     _drawVoltron() {
-        const v = this.voltron;
-        if (!v) return;
-        const ctx = this.ctx;
-        const s = v.scale;
-        const W = VOLTRON_W * s;
-        const H = VOLTRON_H * s;
-        const baseX = v.x;
-        const baseY = v.y;
-        // Footstep bob — body lifts on stride
-        const bob = Math.sin(v.stride) * 2 * s;
-        ctx.save();
-        ctx.translate(baseX, baseY + bob);
-
-        // Body shake on hit flash
-        if (v.hitFlash > 0 && v.hitFlash % 2 === 0) {
-            ctx.translate((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2);
+        const v = this.voltron, ctx = this.ctx;
+        if (!v) {
+            const heap = this._heap && sprites.images.get('r729_crtron_down');
+            if (heap) ctx.drawImage(heap, GAME.W / 2 - VOLTRON_FEET.down, VOLTRON_Y - heap.height);
+            return;
         }
+        const calm = options.get('reducedMotion');
+        let pose, side = 1, held = null;
+        const kind = v.attackIdx % 3, blue = kind === 2 && v.phase === 2;
+        if (v.hp <= 0) pose = this._voltronDeathT > 105 ? 'hurt' : 'down';
+        else if (v._bsodCharge > 0) pose = 'charge';
+        else if (v.hurtT > 0) pose = 'hurt';
+        else if (v._throwingArmT > 0) { pose = 'open'; side = v._throwingArm; }
+        else if (v.introT <= 0 && v.attackCD <= 18 && !blue) {
+            // What he is about to throw is in his hand first: monitor or floppy
+            const left = v.attackIdx % 2 === 1;
+            pose = kind === 0 ? 'throw' : 'open';
+            side = (kind === 0) === left ? -1 : 1;
+            held = kind === 0 ? null : 'floppy';
+        } else pose = ['idle', 'step_1', 'idle', 'step_2'][Math.floor(v.stride / (Math.PI / 2)) & 3];
 
-        // ===== LEGS (2 stacked CRTs per leg) =====
-        const strideOffA = Math.sin(v.stride) * 3 * s;
-        const strideOffB = Math.sin(v.stride + Math.PI) * 3 * s;
-        const legW = 14 * s;
-        const legSegH = 16 * s;
-        // Left leg
-        this._drawVoltronCrt(ctx, -16 * s + strideOffA, -legSegH, legW, legSegH, 'excel', v);
-        this._drawVoltronCrt(ctx, -16 * s + strideOffA, -legSegH * 2, legW, legSegH, 'word', v);
-        // Right leg
-        this._drawVoltronCrt(ctx,  2 * s + strideOffB, -legSegH, legW, legSegH, 'word', v);
-        this._drawVoltronCrt(ctx,  2 * s + strideOffB, -legSegH * 2, legW, legSegH, 'excel', v);
-
-        // ===== TORSO (1 big CRT) =====
-        const torsoH = 22 * s;
-        const torsoW = 36 * s;
-        const torsoY = -legSegH * 2 - torsoH;
-        this._drawVoltronCrt(ctx, -torsoW / 2, torsoY, torsoW, torsoH, 'bsod', v);
-
-        // ===== ARMS (CRT shoulders + biceps) =====
-        const armWS = 14 * s;
-        const armHS = 14 * s;
-        const armBob = Math.sin(v.stride * 0.5) * 2 * s;
-        // R527: throw telegraph — raise the throwing arm (lift up by 8px
-        // during the 14f window after a throw)
-        const throwT = v._throwingArmT || 0;
-        const throwLift = throwT > 0 ? Math.sin((14 - throwT) / 14 * Math.PI) * 8 * s : 0;
-        const leftThrowing = v._throwingArm === -1 && throwT > 0;
-        const rightThrowing = v._throwingArm === 1 && throwT > 0;
-        // Left arm — shoulder + dangling forearm
-        const lArmY = torsoY + 2 + armBob - (leftThrowing ? throwLift : 0);
-        this._drawVoltronCrt(ctx, -torsoW / 2 - armWS + 2, lArmY, armWS, armHS, 'static', v);
-        this._drawVoltronCrt(ctx, -torsoW / 2 - armWS + 2, lArmY + armHS, armWS - 2, armHS - 2, 'boot', v);
-        // Right arm
-        const rArmY = torsoY + 2 - armBob - (rightThrowing ? throwLift : 0);
-        this._drawVoltronCrt(ctx, torsoW / 2 - 2, rArmY, armWS, armHS, 'static', v);
-        this._drawVoltronCrt(ctx, torsoW / 2 - 2, rArmY + armHS, armWS - 2, armHS - 2, 'word', v);
-        // Throw glow on the active arm
-        if (throwT > 0) {
-            const glowSide = v._throwingArm;
-            const glowX = (glowSide === -1) ? -torsoW / 2 - armWS / 2 : torsoW / 2 + armWS / 2 - 2;
-            const glowY = (glowSide === -1 ? lArmY : rArmY) + armHS;
-            const glowR = (8 + (14 - throwT) * 1.5) * s;
+        // A pose that has not arrived must not make him invisible.
+        if (!sprites.has(`r729_crtron_${pose}`)) pose = 'idle';
+        const name = `r729_crtron_${pose}`, size = v.scale / v.targetScale;
+        let img = sprites.images.get(name);
+        if (!img) return;
+        let w = img.width, h = img.height;
+        if (size < 1) {     // on his way up the hall, in a few steps of size
+            const k = Math.round(size * 16) / 16;
+            w = Math.round(w * k); h = Math.round(h * k);
+            img = sprites.fitted(name, w, h) || img;
+        }
+        const feet = VOLTRON_FEET[pose] * w / sprites.width(name);
+        let x = v.x, y = Math.round(v.y);
+        if (pose === 'hurt' && !calm) x += (this.t >> 1 & 1) ? 1 : -1;
+        if (pose === 'charge') {
+            // The light of his screen in the hall
+            const cT = (BSOD_CHARGE - v._bsodCharge) / BSOD_CHARGE, cR = 40 + cT * 26, cy = y - 78;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = (throwT / 14) * 0.7;
-            const grad = ctx.createRadialGradient(glowX, glowY, 0, glowX, glowY, glowR);
-            grad.addColorStop(0, '#ffe070');
-            grad.addColorStop(0.5, '#ffa030');
-            grad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(glowX, glowY, glowR, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-        }
-
-        // ===== HEAD (big CRT with face) =====
-        const headW = 28 * s;
-        const headH = 22 * s;
-        const headY = torsoY - headH;
-        // R529: BSOD charge pulse — red radial glow behind head during windup
-        if (v._bsodCharge > 0) {
-            const cT = (BSOD_CHARGE - v._bsodCharge) / BSOD_CHARGE;
-            const cR = (headW * 0.7) + cT * 16;
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.5 + cT * 0.3;
-            const grad = ctx.createRadialGradient(0, headY + headH / 2, 0, 0, headY + headH / 2, cR);
+            ctx.globalAlpha = 0.45 + cT * 0.3;
+            const grad = ctx.createRadialGradient(x, cy, 0, x, cy, cR);
             grad.addColorStop(0, '#4080ff');
             grad.addColorStop(0.5, '#0040a0');
             grad.addColorStop(1, 'rgba(0,0,0,0)');
             ctx.fillStyle = grad;
             ctx.beginPath();
-            ctx.arc(0, headY + headH / 2, cR, 0, Math.PI * 2);
+            ctx.arc(x, cy, cR, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
         }
-        this._drawVoltronHead(ctx, -headW / 2, headY, headW, headH, v);
-
-        // Hit flash overlay
-        if (v.hitFlash > 0 && v.hitFlash % 2 === 0) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.5;
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(-W / 2, -H, W, H);
-            ctx.restore();
+        ctx.save();
+        ctx.translate(x, y);
+        if (side < 0) ctx.scale(-1, 1);
+        ctx.drawImage(img, -Math.round(feet), -h);
+        if (held) {
+            const f = sprites.images.get('floppy_1');
+            if (f) ctx.drawImage(f, HAND.floppy[0] - f.width / 2, HAND.floppy[1] - f.height / 2 - 6);
         }
-
+        // A hit lights up the picture itself: one flash, then an even light under held fire
+        const lit = size === 1 ? hitLight(this.t, v._hitAt, v._flashAt) : 0;
+        if (lit > 0) {
+            ctx.globalAlpha = lit * 0.35;
+            ctx.drawImage(sprites.silhouette(name, '#ffffff'), -Math.round(feet), -h);
+        }
         ctx.restore();
+    }
 
-        // R542: CRTRON HP bar — moved down out of the WAVE+SCORE HUD strip.
-        // Was at barY=30 (label drew at y=23 over the SCORE bezel at y=16-26
-        // and the score numerals at y=18, creating a visible black overlap).
-        // Now positioned at the bottom of the viewport above the turret to
-        // mirror the platformer's boss HP bar pattern.
-        if (v.hp > 0) {
-            const barW = GAME.W - 40;
-            const barX = 20;
-            const barY = GAME.H - 22;
-            ctx.fillStyle = 'rgba(0,0,0,0.78)';
-            ctx.fillRect(barX - 4, barY - 9, barW + 8, 15);
-            ctx.fillStyle = '#3a1a1a';
-            ctx.fillRect(barX, barY, barW, 4);
-            const fillW = Math.round((v.hp / v.maxHp) * barW);
-            ctx.fillStyle = v.phase === 2 ? '#ff4040' : '#ffa030';
-            ctx.fillRect(barX, barY, fillW, 4);
-            drawText(ctx, 'CRTRON', GAME.W / 2, barY - 8, '#ffe070', 1, 'center');
-        }
-        // Boss bark speech bubble
-        if (this.bossBark) {
+    // What he says and the overlays of the fight, over everything else.
+    _drawVoltronHud() {
+        const v = this.voltron;
+        if (!v) return;
+        const ctx = this.ctx;
+        // R542: CRTRON's HP bar is part of the HUD (see _drawHud), in front of
+        // the gun that used to hide the middle of it.
+        // Boss bark speech bubble; the verdict takes its place
+        if (this.bossBark && !(this._voltronStampT > 0)) {
             const b = this.bossBark;
             const fade = b.age > b.maxAge - 30 ? (b.maxAge - b.age) / 30 :
                          b.age < 10 ? b.age / 10 : 1;
@@ -2090,7 +1533,7 @@ export class TurretArena {
             ctx.globalAlpha = Math.max(0, Math.min(1, fade));
             const txt = '"' + b.text + '"';
             const bx = GAME.W / 2;
-            const by = 56;
+            const by = 31;
             // Background
             const bw = txt.length * 6 + 12;
             ctx.fillStyle = '#fff';
@@ -2100,7 +1543,7 @@ export class TurretArena {
             ctx.fillRect(bx - bw / 2, by + 7, bw, 1);
             ctx.fillRect(bx - bw / 2, by - 3, 1, 11);
             ctx.fillRect(bx + bw / 2 - 1, by - 3, 1, 11);
-            // Tail pointing up toward boss head
+            // Tail pointing down at his head
             ctx.fillStyle = '#fff';
             ctx.fillRect(bx - 2, by + 8, 4, 2);
             ctx.fillRect(bx - 1, by + 10, 2, 2);
@@ -2108,34 +1551,16 @@ export class TurretArena {
             ctx.restore();
         }
         // R528: dramatic boss-death overlays
-        if (this._voltronDeathFlash > 0) {
+        if (this._voltronDeathFlash > 0 && !options.get('reducedMotion')) {
             const fT = this._voltronDeathFlash / 18;
             ctx.save();
-            ctx.globalAlpha = fT;
+            ctx.globalAlpha = fT * 0.4;
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, GAME.W, GAME.H);
             ctx.restore();
         }
         if (this._voltronStampT > 0) {
-            const total = 120;
-            const t = total - this._voltronStampT;
-            const scale = t < 12 ? 1.6 - (t / 12) * 0.6 : 1.0;
-            const rot = t < 8 ? (8 - t) * 0.05 : 0.04 + Math.sin(t * 0.03) * 0.005;
-            const alpha = this._voltronStampT < 30 ? this._voltronStampT / 30 : 1;
-            ctx.save();
-            const cx = GAME.W / 2;
-            const cy = GAME.H / 2 - 8;
-            ctx.globalAlpha = alpha;
-            ctx.translate(cx, cy);
-            ctx.rotate(rot - 0.08);
-            ctx.scale(scale, scale);
-            const w = 120, h = 24;
-            ctx.strokeStyle = '#ff1a1a';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(-w / 2, -h / 2, w, h);
-            ctx.strokeRect(-w / 2 - 3, -h / 2 - 3, w + 6, h + 6);
-            drawTextOutlined(ctx, 'SYSTEM HALTED', 0, -4, '#ff3030', '#3a0a0a', 1, 'center');
-            ctx.restore();
+            drawStamp(ctx, 'SYSTEM HALTED', 120 - this._voltronStampT, this._voltronStampT, 34);
         }
         // BSOD wave flash
         if (this._bsodWaveT > 0) {
@@ -2153,262 +1578,17 @@ export class TurretArena {
             // What to do stays up for as long as it can be done.
             if (charging || pulse) {
                 drawTextOutlined(ctx, charging ? 'SHOOT HIM TO STOP IT' : 'BLUE SCREEN',
-                                 GAME.W / 2, GAME.H / 2 - 28, '#ffffff', '#0040a0', 1, 'center');
+                                 GAME.W / 2, GAME.H / 2 + 14, '#ffffff', '#0040a0', 1, 'center');
             }
         }
-    }
-
-    // Helper: draw a single CRT "limb" of the Voltron — beige chassis +
-    // screen with the given content type
-    _drawVoltronCrt(ctx, x, y, w, h, screenType, v) {
-        if (w < 2 || h < 2) return;
-        ctx.fillStyle = '#a89c80';
-        ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#c8b898';
-        ctx.fillRect(x, y, w, 1);
-        ctx.fillRect(x, y, 1, h);
-        ctx.fillStyle = '#604838';
-        ctx.fillRect(x, y + h - 1, w, 1);
-        ctx.fillRect(x + w - 1, y, 1, h);
-        // Screen
-        const sX = x + 2;
-        const sY = y + 2;
-        const sW = w - 4;
-        const sH = h - 6;
-        if (sW > 1 && sH > 1) {
-            // R566e+R567f: map each body-segment screenType to a painted
-            // variant so CRTRON's body shows actual corporate hostility
-            // (BSOD/error/virus/terminal) instead of one repeating face.
-            // Head still gets the bespoke expression renderer below.
-            const SCREEN_KEY_MAP = {
-                'bsod':   'turret_crt_face_bsod',
-                'word':   'turret_crt_face_error',
-                'excel':  'turret_crt_face_virus',
-                'boot':   'turret_crt_face_bsod',
-                'static': 'turret_crt_face_terminal',
-            };
-            const screenKey = SCREEN_KEY_MAP[screenType] || 'turret_crt_face_terminal';
-            const faceImg = sprites.images.get(screenKey)
-                         || sprites.images.get('turret_crt_face');
-            if (faceImg) {
-                ctx.fillStyle = '#0a0a14';
-                ctx.fillRect(sX, sY, sW, sH);
-                ctx.imageSmoothingEnabled = false;
-                ctx.drawImage(faceImg, 0, 0, faceImg.width, faceImg.height,
-                              sX, sY, sW, sH);
-            } else {
-                ctx.fillStyle = '#1a1a20';
-                ctx.fillRect(sX, sY, sW, sH);
-                const idx = SCREEN_TYPES.indexOf(screenType);
-                this._drawScreenContentByIdx(idx >= 0 ? idx : 0, sX, sY, sW, sH);
-                ctx.fillStyle = `rgba(0,0,0,${0.15 + Math.sin(this.t * 0.5) * 0.05})`;
-                for (let yy = sY; yy < sY + sH; yy += 2) {
-                    ctx.fillRect(sX, yy, sW, 1);
-                }
-            }
-        }
-    }
-
-    // Helper: draw the head CRT with EVIL EYES + EYEBROWS expression
-    _drawVoltronHead(ctx, x, y, w, h, v) {
-        // Chassis
-        ctx.fillStyle = '#a89c80';
-        ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = '#c8b898';
-        ctx.fillRect(x, y, w, 1);
-        ctx.fillRect(x, y, 1, h);
-        ctx.fillStyle = '#604838';
-        ctx.fillRect(x, y + h - 1, w, 1);
-        ctx.fillRect(x + w - 1, y, 1, h);
-        // Screen background — phase 2 turns red
-        const sX = x + 2;
-        const sY = y + 2;
-        const sW = w - 4;
-        const sH = h - 6;
-        ctx.fillStyle = v.phase === 2 ? '#400010' : '#000010';
-        ctx.fillRect(sX, sY, sW, sH);
-
-        // Draw face based on expression
-        const cx = sX + sW / 2;
-        const cy = sY + sH / 2;
-        const face = v.face;
-
-        // Eyes — width depends on face
-        const eyeY = sY + Math.max(2, sH * 0.32);
-        const eyeR = Math.max(1, sH * 0.18);
-        const eyeOff = sW * 0.22;
-
-        if (face === FACE_DEAD) {
-            // X eyes
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 1;
-            for (const ex of [cx - eyeOff, cx + eyeOff]) {
-                ctx.beginPath();
-                ctx.moveTo(ex - eyeR, eyeY - eyeR);
-                ctx.lineTo(ex + eyeR, eyeY + eyeR);
-                ctx.moveTo(ex + eyeR, eyeY - eyeR);
-                ctx.lineTo(ex - eyeR, eyeY + eyeR);
-                ctx.stroke();
-            }
-        } else if (face === FACE_HURT) {
-            // Squinted eyes — small ovals
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(cx - eyeOff - eyeR / 2, eyeY, eyeR, 1);
-            ctx.fillRect(cx + eyeOff - eyeR / 2, eyeY, eyeR, 1);
-        } else if (face === FACE_SCREAM) {
-            // Wide red glowing eyes
-            ctx.fillStyle = '#ff4040';
-            ctx.fillRect(cx - eyeOff - eyeR, eyeY - eyeR, eyeR * 2, eyeR * 2);
-            ctx.fillRect(cx + eyeOff - eyeR, eyeY - eyeR, eyeR * 2, eyeR * 2);
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(cx - eyeOff - eyeR + 1, eyeY - eyeR + 1, eyeR * 2 - 2, eyeR * 2 - 2);
-        } else {
-            // ANGRY / NORMAL — round white eyes with red pupils
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(cx - eyeOff - eyeR, eyeY - eyeR, eyeR * 2, eyeR * 2);
-            ctx.fillRect(cx + eyeOff - eyeR, eyeY - eyeR, eyeR * 2, eyeR * 2);
-            // Pupils — track the turret (always look toward player)
-            ctx.fillStyle = '#a00000';
-            const pupilOff = Math.max(1, eyeR * 0.4);
-            const pupilSize = Math.max(1, eyeR);
-            // Pupils lower (looking down at turret)
-            ctx.fillRect(cx - eyeOff - pupilSize / 2, eyeY + pupilOff - pupilSize / 2, pupilSize, pupilSize);
-            ctx.fillRect(cx + eyeOff - pupilSize / 2, eyeY + pupilOff - pupilSize / 2, pupilSize, pupilSize);
-        }
-
-        // Eyebrows — angled inward for ANGRY/SCREAM, flat for NORMAL, sad-droop for HURT
-        if (face !== FACE_DEAD) {
-            ctx.strokeStyle = face === FACE_NORMAL ? '#604030' : '#ff4040';
-            ctx.lineWidth = Math.max(1, sH * 0.06);
-            const browY = eyeY - eyeR - 2;
-            const browW = eyeR + 2;
-            const browAngle = face === FACE_ANGRY || face === FACE_SCREAM ? 1 :
-                              face === FACE_HURT ? -1 : 0;
-            // Left brow — angles down-right (toward center) when angry
-            ctx.beginPath();
-            ctx.moveTo(cx - eyeOff - browW, browY - browAngle);
-            ctx.lineTo(cx - eyeOff + browW, browY + browAngle);
-            ctx.stroke();
-            // Right brow — mirror
-            ctx.beginPath();
-            ctx.moveTo(cx + eyeOff - browW, browY + browAngle);
-            ctx.lineTo(cx + eyeOff + browW, browY - browAngle);
-            ctx.stroke();
-        }
-
-        // Mouth — based on expression
-        const mouthY = sY + sH * 0.75;
-        if (face === FACE_DEAD) {
-            // Tongue-out flat mouth
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(cx - sW * 0.2, mouthY, sW * 0.4, 1);
-        } else if (face === FACE_HURT) {
-            // Open small "O"
-            ctx.fillStyle = '#600010';
-            ctx.fillRect(cx - 2, mouthY - 1, 4, 3);
-        } else if (face === FACE_SCREAM) {
-            // Wide open mouth showing teeth
-            ctx.fillStyle = '#600010';
-            ctx.fillRect(cx - sW * 0.3, mouthY - 2, sW * 0.6, 5);
-            ctx.fillStyle = '#ffffff';
-            for (let i = 0; i < 5; i++) {
-                ctx.fillRect(cx - sW * 0.3 + 1 + i * 3, mouthY - 1, 1, 2);
-            }
-        } else if (face === FACE_ANGRY) {
-            // Snarl — inverted curve
-            ctx.fillStyle = '#600010';
-            ctx.fillRect(cx - sW * 0.25, mouthY, sW * 0.5, 2);
-            ctx.fillRect(cx - sW * 0.2, mouthY + 1, sW * 0.4, 1);
-            // Teeth on snarl
-            ctx.fillStyle = '#ffffff';
-            for (let i = 0; i < 3; i++) {
-                ctx.fillRect(cx - sW * 0.2 + i * 4, mouthY, 1, 1);
-            }
-        } else {
-            // NORMAL — straight line
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(cx - sW * 0.2, mouthY, sW * 0.4, 1);
-        }
-
-        // Scanlines + bezel highlight on the head screen
-        ctx.fillStyle = `rgba(0,0,0,${0.15 + Math.sin(this.t * 0.5) * 0.05})`;
-        for (let yy = sY; yy < sY + sH; yy += 2) {
-            ctx.fillRect(sX, yy, sW, 1);
-        }
-        ctx.save();
-        ctx.globalAlpha = 0.3;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(sX, sY, sW, 1);
-        ctx.fillRect(sX, sY, 1, sH);
-        ctx.restore();
     }
 
     _drawBossProjectiles() {
-        const ctx = this.ctx;
         for (const b of this.bossProjectiles) {
-            // R527: motion trail — short ghost line behind the projectile
-            // so it reads at a glance even during fast arcs. Drawn first
-            // so the projectile sits on top.
-            if (b._trail && b._trail.length > 1) {
-                ctx.save();
-                ctx.strokeStyle = b.kind === 'mouse' ? '#a08868' : '#c0c0c0';
-                ctx.lineWidth = 1;
-                ctx.globalAlpha = 0.4;
-                ctx.beginPath();
-                ctx.moveTo(b._trail[0].x, b._trail[0].y);
-                for (let i = 1; i < b._trail.length; i++) {
-                    ctx.lineTo(b._trail[i].x, b._trail[i].y);
-                }
-                ctx.stroke();
-                ctx.restore();
-            }
-            ctx.save();
-            ctx.translate(b.x, b.y);
-            ctx.rotate(b.rot);
-            if (b.kind === 'mouse') {
-                // R527: bigger beige single-button mouse (was 8x6, now 10x8)
-                ctx.fillStyle = '#d8c8b0';
-                ctx.fillRect(-5, -4, 10, 8);
-                ctx.fillStyle = '#a08868';
-                ctx.fillRect(-5, -4, 10, 1);
-                // Button divider
-                ctx.fillStyle = '#604838';
-                ctx.fillRect(-5, 0, 10, 1);
-                // Single button outline
-                ctx.fillStyle = '#806848';
-                ctx.fillRect(-4, -3, 8, 1);
-                // Cord trailing
-                ctx.strokeStyle = '#404048';
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(0, -4);
-                ctx.lineTo(-7, -7);
-                ctx.stroke();
-                // Highlight outline (so it reads against the dark room)
-                ctx.fillStyle = '#fff2c0';
-                ctx.fillRect(-5, -4, 1, 1);
-                ctx.fillRect(4, -4, 1, 1);
-            } else if (b.kind === 'floppy') {
-                // R527: bigger 3.5" floppy (was 10x10, now 12x12)
-                ctx.fillStyle = '#1a1a22';
-                ctx.fillRect(-6, -6, 12, 12);
-                // Metal shutter
-                ctx.fillStyle = '#c0c0c0';
-                ctx.fillRect(-4, -6, 5, 4);
-                ctx.fillStyle = '#808088';
-                ctx.fillRect(-4, -6, 5, 1);
-                // Label
-                ctx.fillStyle = '#f0e0a0';
-                ctx.fillRect(-5, 0, 10, 5);
-                // Tiny "label text"
-                ctx.fillStyle = '#404040';
-                ctx.fillRect(-4, 1, 6, 1);
-                ctx.fillRect(-4, 3, 4, 1);
-                // Write-protect tab
-                ctx.fillStyle = '#404048';
-                ctx.fillRect(4, -2, 2, 2);
-            }
-            ctx.restore();
+            const turn = Math.floor(b.rot / (Math.PI / 4));
+            if (b.kind === 'mouse') { this._bit(turn & 7, 0, b.x, b.y); continue; }
+            const img = sprites.images.get(`floppy_${(turn & 3) + 1}`);
+            if (img) this.ctx.drawImage(img, Math.round(b.x - img.width / 2), Math.round(b.y - img.height / 2));
         }
     }
 
@@ -2424,71 +1604,35 @@ export class TurretArena {
         }
     }
 
-    _drawCasings() {
-        const ctx = this.ctx;
+    // Spent brass, or the pieces of a broken monitor
+    _drawCasings(shards) {
         for (const c of this.casings) {
-            ctx.save();
-            ctx.translate(c.x, c.y);
-            ctx.rotate(c.rot);
-            if (c.shard) {
-                // R567f: CRT glass shard — angular blue-white shape with
-                // bright edge highlight. Pure pixel-art, no gradient.
-                ctx.fillStyle = '#6090c0';
-                ctx.fillRect(-2, -1, 4, 3);
-                ctx.fillStyle = '#a0d0ff';
-                ctx.fillRect(-2, -1, 4, 1);
-                ctx.fillRect(-2, -1, 1, 3);   // left edge highlight
-                ctx.fillStyle = '#1a3050';
-                ctx.fillRect(1, 1, 1, 1);     // dark corner
-            } else {
-                // Brass casing — 4x2 with bright top + dark base
-                ctx.fillStyle = '#a07020';
-                ctx.fillRect(-2, -1, 4, 2);
-                ctx.fillStyle = '#ffd060';
-                ctx.fillRect(-2, -1, 4, 1);
-                ctx.fillStyle = '#604020';
-                ctx.fillRect(-2, 0, 1, 1);
-            }
-            ctx.restore();
+            if (!!c.shard === shards) this._bit((shards ? 4 : 0) + (Math.floor(c.rot / (Math.PI / 4)) & 3), 2, c.x, c.y);
         }
     }
 
     _drawSmoke() {
-        const ctx = this.ctx;
         for (const s of this.smokePuffs) {
             const tAge = s.age / s.maxAge;
-            const alpha = (1 - tAge) * 0.5;
-            ctx.save();
-            ctx.globalAlpha = alpha;
-            ctx.fillStyle = '#a0a0b0';
-            ctx.beginPath();
-            ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
+            this._bit(tAge < 0.3 ? 5 : tAge < 0.65 ? 4 : 3, 3, s.x, s.y, (1 - tAge) * 0.5);
         }
     }
 
+    // A spark for a hit, the painted fireball for everything bigger, both smaller
+    // down the hall. `size` is its width in px close up.
     _drawExplosion(e) {
-        const ctx = this.ctx;
         // R528: explosions can have negative age (staggered spawn for death
-        // sequence). Skip render until age catches up so we don't push a
-        // negative radius into createRadialGradient.
+        // sequence): not there yet.
         if (e.age < 0) return;
         const tAge = e.age / e.maxAge;
         const depthMul = depthScale(e.t ?? 1);
-        const r = Math.max(1, (e.small ? (2 + tAge * 3) : (4 + tAge * 16)) * depthMul);
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.globalAlpha = Math.max(0, (1 - tAge) * 0.9);
-        const grad = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, r);
-        grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.4, e.color || '#ffa030');
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(e.x, e.y, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        if (e.small) {
+            this._bit(depthMul < 0.5 || tAge > 0.5 ? 2 : 1, 3, e.x, e.y);
+            return;
+        }
+        const w = Math.max(16, Math.round((e.size || 48) * depthMul / 4) * 4);
+        const img = sprites.fitted(`ambient_explosion_${Math.min(4, Math.floor(tAge * 4) + 1)}`, w, w);
+        if (img) this.ctx.drawImage(img, Math.round(e.x - w / 2), Math.round(e.y - w / 2));
     }
 
     _drawCrosshair() {
@@ -2500,20 +1644,16 @@ export class TurretArena {
         const ctx = this.ctx;
         const x = Math.round(p.aimX);
         const y = Math.round(p.aimY);
-        const pulse = 0.7 + Math.sin(this.t * 0.3) * 0.3;
+        const pulse = 0.9 + Math.sin(this.t * 0.3) * 0.1;
         // R566b: painted crosshair sprite. Fall back to the procedural
         // bracket reticle if the asset hasn't loaded yet (hot-load safety).
-        // R708: P2 always uses the procedural reticle in Bonzi purple so
-        // the two crosshairs never read as one gunner's.
-        const img = p.pIdx === 1 ? null : sprites.images.get('turret_crosshair');
+        // R708: P2's is Bonzi purple, so the two crosshairs never read as one
+        // gunner's.
+        const img = p.pIdx === 1 ? sprites.silhouette('turret_crosshair', '#c060ff') : sprites.images.get('turret_crosshair');
         if (img) {
-            const W = 24;        // displayed size (native asset is 32×32)
-            const H = 24;
             ctx.save();
             ctx.globalAlpha = pulse;
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, 0, 0, img.width, img.height,
-                          x - W / 2 | 0, y - H / 2 | 0, W, H);
+            ctx.drawImage(img, x - 12, y - 12);
             ctx.restore();
             return;
         }
@@ -2541,10 +1681,8 @@ export class TurretArena {
         // from the actual count so extra hearts cannot overwrite the pool.
         const hpWidth = 8 + p.maxHp * 8;
         ctx.fillRect(4, 4, hpWidth, 10);
-        for (let i = 0; i < p.maxHp; i++) {
-            ctx.fillStyle = i < p.hp ? '#ff5040' : '#3a1a1a';
-            ctx.fillRect(6 + i * 8, 6, 6, 6);
-        }
+        drawHearts(ctx, 8, 6, p.hp, p.maxHp);
+        if (this.voltron?.hp > 0) drawBossBar(ctx, this.voltron, { name: 'CRTRON' });
         // R708: duo shows the shared repair pool next to the rig hearts
         // (solo has no lives concept on this engine — rig death is final).
         if (this.duo) {
@@ -2556,8 +1694,8 @@ export class TurretArena {
         }
         const total = WAVES.length;
         const txt = 'WAVE ' + Math.min(this.waveIdx + 1, total) + ' / ' + total;
-        ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        ctx.fillRect(GAME.W - 56, 4, 54, 10);
+        ctx.fillStyle = 'rgba(0,0,0,0.75)';     // a lamp of the hall hangs right behind it
+        ctx.fillRect(GAME.W - 10 - textWidth(txt), 4, textWidth(txt) + 8, 10);
         drawText(ctx, txt, GAME.W - 6, 6, '#ffcc80', 1, 'right');
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
         ctx.fillRect(GAME.W - 56, 16, 54, 10);
@@ -2570,16 +1708,15 @@ export class TurretArena {
         // The button that throws, by whatever name it has right now
         const key = actionPrompt('grenade', { compact: true }), keyW = textWidth(key);
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        ctx.fillRect(4, 16, 25 + keyW, 10);
-        ctx.fillStyle = '#3a4a20';
-        ctx.fillRect(7, 19, 4, 4);
-        drawText(ctx, key, 14, 18, '#a890b0', 1, 'left');
-        drawText(ctx, 'x' + p.grenades, 15 + keyW, 18, '#ffcc80', 1, 'left');
+        ctx.fillRect(4, 15, 30 + keyW, 13);
+        drawHudIcon(ctx, 'hud_grenade', 7, 16, !p.grenades);
+        drawText(ctx, key, 17, 18, '#c0a8c8', 1, 'left');
+        drawText(ctx, 'x' + p.grenades, 19 + keyW, 18, '#ffcc80', 1, 'left');
         // R708: P2's grenade count extends the same row in duo.
         if (this.duo && this.players[1]) {
-            const x2 = 31 + keyW;
+            const x2 = 36 + keyW;
             ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            ctx.fillRect(x2, 16, 34, 10);
+            ctx.fillRect(x2, 15, 34, 13);
             drawText(ctx, 'P2', x2 + 2, 18, '#c060ff', 1, 'left');
             drawText(ctx, 'x' + this.players[1].grenades, x2 + 16, 18, '#ffcc80', 1, 'left');
         }
@@ -2612,7 +1749,7 @@ export class TurretArena {
         // is still learning, then retire it once wave 2 begins. Independent of
         // the OVERHEATED blink above (different row) — a new player who melts
         // the gun in wave 1 needs the reminder most.
-        if (this.waveIdx === 0) {
+        if (this.waveIdx === 0 && this._introT <= 0) {
             this._drawControlHint(GAME.H - 24);
         }
         // R717: a short, readable recovery beat replaces an unexplained
@@ -2679,7 +1816,14 @@ export class TurretArena {
     }
 
     _drawControlHint(y) {
-        this._controlHintLines().forEach((line, row) => {
+        // One line at the very bottom if it fits, it covers less of the gun
+        const both = this._controlHintLines(), whole = both.join('  ');
+        const lines = textWidth(whole) <= GAME.W - 16 ? [whole] : both;
+        if (lines.length === 1) y += 9;
+        const wide = Math.min(GAME.W, Math.max(...lines.map(l => textWidth(l))) + 12);
+        this.ctx.fillStyle = 'rgba(8,8,16,0.8)';
+        this.ctx.fillRect(Math.round((GAME.W - wide) / 2), y - 4, wide, lines.length * 10 + 5);
+        lines.forEach((line, row) => {
             // Named/rebound keyboard keys can be longer than face buttons.
             // Keep both rows inside the 256px canvas even for unusual keys.
             const scale = Math.min(1, (GAME.W - 16) / textWidth(line));

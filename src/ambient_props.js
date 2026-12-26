@@ -6,10 +6,21 @@
 // Stage data adds `ambientProps: [{kind, x, y, ...}]` and the level
 // instantiates AmbientPropManager which owns the lifecycle.
 
+import { TILE } from './constants.js';
 import { options } from './options.js';
 import { particles } from './particles.js';
 import { sprites } from './sprites.js';
 import { audio } from './audio.js';
+
+// A colour from the stage data as a soft round spot (see sprites.glow).
+function softSpot(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return sprites.glow(n >> 16, (n >> 8) & 255, n & 255, 32);
+}
+let skyLight = null;     // the light of a lightning strike, made once
+const FAR = new Set(['lightning', 'fogBank', 'smokeColumn', 'distantBird']);
+const SCREEN = new Set(['lightning', 'fogBank', 'distantBird', 'rain']);     // these have no place in the world
+const inView = (p, camera) => SCREEN.has(p.kind) || Math.abs(p.x - camera.viewX - 128) < 220;
 
 // Per-kind tick + draw. Each entry takes the prop state object + camera.
 const KINDS = {
@@ -46,50 +57,23 @@ const KINDS = {
                         );
                     }
                     // Gasp text — single line that fades quickly
-                    particles.floatingText?.(p.x, p.y - 10, '...help', '#c0c0d0', 90, -0.25, 1);
+                    particles.floatingText?.(p.x, p.y - 28, '...help', '#c0c0d0', 90, -0.25, 1);
                 }
             }
         },
         draw(ctx, p, camera) {
             const dx = Math.round(p.x - camera.viewX);
             const dy = Math.round(p.y - camera.viewY + (p.fallY || 0));
-            // R347: painted sprites for the dying-Clippy ambient prop.
-            // Falls back to the legacy procedural blob if assets missing.
-            const desat = p.state === 'dead' ? 0.85 : 0.7;
+            // R729: the painted death poses of the hero, in the grey of old wire so
+            // nobody takes a fallen comrade for the player: buckling, going down,
+            // lying still. Every other one lies the other way round.
+            const img = sprites.images.get(p.state === 'stagger' ? 'fallen_buckle' : p.state === 'falling' ? 'fallen_collapse' : 'fallen_dead');
+            if (!img) return;
+            const sway = p.state === 'stagger' ? Math.round(Math.sin(p.t * 0.18)) : 0;
             ctx.save();
-            ctx.globalAlpha = desat;
-            const useStaggerSprite = sprites.images.get('clippy_dying_stagger');
-            const useDeadSprite = sprites.images.get('clippy_dying_dead');
-            if (p.state === 'dead' && useDeadSprite) {
-                // Lying horizontal — anchored at bottom of bbox
-                const img = useDeadSprite;
-                ctx.drawImage(img, dx - img.width / 2 | 0, dy - img.height + 1);
-            } else if (p.state === 'stagger' && useStaggerSprite) {
-                // Upright; subtle sway via integer offset
-                const sway = Math.sin(p.t * 0.18) * 1;
-                const img = useStaggerSprite;
-                ctx.drawImage(img, (dx - img.width / 2 + sway) | 0, dy - img.height);
-            } else if (p.state === 'falling' && useStaggerSprite) {
-                // Falling — reuse stagger sprite tilted via translate/rotate
-                const img = useStaggerSprite;
-                const lean = Math.min(0.6, p.t * 0.02);
-                ctx.translate(dx, dy);
-                ctx.rotate(lean);
-                ctx.drawImage(img, -img.width / 2 | 0, -img.height);
-            } else {
-                // Procedural fallback (legacy R332 path) — kept for the
-                // moment when sprites haven't loaded yet during boot.
-                ctx.fillStyle = p.state === 'dead' ? '#605860' : '#807888';
-                if (p.state === 'dead') {
-                    ctx.fillRect(dx - 6, dy - 2, 12, 4);
-                } else if (p.state === 'stagger') {
-                    const sway = Math.sin(p.t * 0.3) * 2;
-                    ctx.fillRect(dx - 2 + (sway | 0), dy - 12, 4, 12);
-                } else {
-                    const lean = Math.min(8, p.t * 0.2);
-                    ctx.fillRect(dx - 2 + (lean | 0), dy - 12 + (lean | 0), 4, 12);
-                }
-            }
+            ctx.translate(dx + sway, dy + 1);
+            if ((p.x >> 4) & 2) ctx.scale(-1, 1);
+            ctx.drawImage(img, -Math.round(img.width / 2), -img.height);
             ctx.restore();
         },
     },
@@ -123,16 +107,16 @@ const KINDS = {
             const key = `ambient_fire_${frameIdx}`;
             const img = sprites.images.get(key);
             if (img) {
-                // Soft additive glow underlay so the flame casts warm
-                // light onto whatever painted bg pixels sit behind.
-                const flicker = 0.7 + 0.3 * Math.sin((p.t || 0) * 0.4);
+                // R729: its light, soft to the rim, on the wall behind and flat on
+                // the ground. (It was one flat disc with a hard edge.)
+                const flicker = 0.75 + 0.25 * Math.sin((p.t || 0) * 0.4);
+                const light = sprites.glow(255, 104, 36, 30);
                 ctx.save();
                 ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = 0.30 * flicker;
-                ctx.fillStyle = '#ff5020';
-                ctx.beginPath();
-                ctx.ellipse(dx, dy - img.height / 2, img.width + 4, img.height * 0.6, 0, 0, Math.PI * 2);
-                ctx.fill();
+                ctx.globalAlpha = 0.8 * flicker;
+                ctx.drawImage(light, dx - 30, dy - 40);
+                ctx.globalAlpha = 0.6 * flicker;
+                ctx.drawImage(light, dx - 26, dy - 4, 52, 9);
                 ctx.restore();
                 // Painted flame, anchored bottom-center on the prop's
                 // emit point (which sits on the ground).
@@ -158,43 +142,6 @@ const KINDS = {
             ctx.globalAlpha = 0.85 * flicker;
             ctx.fillStyle = '#ffe070';
             ctx.fillRect(dx - 1, dy - h + 2, 2, h / 2 | 0);
-            ctx.restore();
-        },
-    },
-
-    // Flickering fluorescent — bright white tube that briefly fails on
-    // a deterministic cycle. Casts a cone of dim light below it during
-    // the failure (sells the dread/horror beat).
-    flicker: {
-        tick(p) {
-            p.t = (p.t || 0) + 1;
-            // 6% chance per frame to flicker, 12-frame cooldown
-            p.cd = (p.cd || 0) - 1;
-            if (p.cd <= 0 && Math.random() < 0.06) {
-                p.flickerT = 8 + (Math.random() * 6) | 0;
-                p.cd = 60 + (Math.random() * 60) | 0;
-            }
-            if (p.flickerT > 0) p.flickerT--;
-        },
-        draw(ctx, p, camera) {
-            const dx = Math.round(p.x - camera.viewX);
-            const dy = Math.round(p.y - camera.viewY);
-            const isFlickerFrame = (p.flickerT > 0) && ((p.flickerT & 1) === 0);
-            ctx.save();
-            // Tube body
-            if (!isFlickerFrame) {
-                ctx.fillStyle = '#fff8c8';
-                ctx.fillRect(dx - 6, dy, 12, 2);
-                // Glow
-                ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = 0.30;
-                ctx.fillStyle = '#fff8c8';
-                ctx.fillRect(dx - 8, dy - 1, 16, 4);
-            } else {
-                // Off / failed
-                ctx.fillStyle = '#403828';
-                ctx.fillRect(dx - 6, dy, 12, 2);
-            }
             ctx.restore();
         },
     },
@@ -237,33 +184,12 @@ const KINDS = {
                 p.cd = 240 + Math.random() * 360;
                 // R416: signal a screen-shake to whoever owns this prop
                 p._struck = true;
-                // R411b: pre-compute the BOLT path for this strike so it
-                // doesn't jitter across the flash frames. Random zigzag
-                // from a top point down to the horizon.
-                p.bolt = [];
-                const startX = 32 + Math.random() * (256 - 64);  // GAME.W = 256 assumed
-                let bx = startX;
-                let by = 0;
-                p.bolt.push({ x: bx, y: by });
-                while (by < 140) {
-                    by += 8 + Math.random() * 12;
-                    bx += (Math.random() - 0.5) * 28;
-                    p.bolt.push({ x: bx, y: by });
-                    // Occasional fork
-                    if (Math.random() < 0.18) {
-                        p.bolt.push({ fork: true, x: bx, y: by });
-                        let fbx = bx + (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 10);
-                        let fby = by;
-                        const forkLen = 2 + (Math.random() * 3) | 0;
-                        for (let f = 0; f < forkLen; f++) {
-                            fby += 4 + Math.random() * 8;
-                            fbx += (Math.random() - 0.5) * 12;
-                            p.bolt.push({ x: fbx, y: fby });
-                        }
-                        p.bolt.push({ resume: true, x: bx, y: by });
-                    }
-                }
+                // One of three painted bolts, somewhere in the sky, as often as not
+                // the other way round.
+                p.bolt = { kind: (Math.random() * 3) | 0, x: 40 + Math.random() * 176, flip: Math.random() < 0.5 };
+                p.age = 0;
             }
+            p.age = (p.age || 0) + 1;
             if (p.flashT > 0) {
                 p.flashT--;
                 if (p.flashT === 0 && p.strokeQueue && p.strokeQueue.length) {
@@ -273,42 +199,28 @@ const KINDS = {
         },
         draw(ctx, p) {
             if ((p.flashT || 0) <= 0 || options.get('reducedMotion')) return;
+            // R729: the light fades out towards the ground instead of washing the
+            // whole picture, and the bolt ends at the skyline, behind the fight.
+            // `indoors` (a hall with strobes) has the light but no bolt.
             const a = p.flashT / 10;
+            if (!skyLight) {
+                skyLight = ctx.createLinearGradient(0, 0, 0, 150);
+                skyLight.addColorStop(0, 'rgba(221,230,255,0.34)');
+                skyLight.addColorStop(0.5, 'rgba(221,230,255,0.16)');
+                skyLight.addColorStop(1, 'rgba(221,230,255,0)');
+            }
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            // Full-screen white wash
-            ctx.globalAlpha = 0.55 * a;
-            ctx.fillStyle = '#dde6ff';
-            ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-            // R411b: draw the actual BOLT — bright white core + cyan glow.
-            if (p.bolt && p.bolt.length > 1) {
-                // Glow outline
-                ctx.globalAlpha = 0.65 * a;
-                ctx.strokeStyle = '#a0c8ff';
-                ctx.lineWidth = 3;
-                ctx.lineCap = 'round';
-                ctx.beginPath();
-                let resumeAt = null;
-                for (let i = 0; i < p.bolt.length; i++) {
-                    const pt = p.bolt[i];
-                    if (pt.fork) { resumeAt = { x: pt.x, y: pt.y }; ctx.moveTo(pt.x, pt.y); continue; }
-                    if (pt.resume) { ctx.moveTo(pt.x, pt.y); continue; }
-                    if (i === 0) ctx.moveTo(pt.x, pt.y);
-                    else ctx.lineTo(pt.x, pt.y);
-                }
-                ctx.stroke();
-                // Bright white core
-                ctx.globalAlpha = 0.95 * a;
-                ctx.strokeStyle = '#ffffff';
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                for (let i = 0; i < p.bolt.length; i++) {
-                    const pt = p.bolt[i];
-                    if (pt.fork || pt.resume) { ctx.moveTo(pt.x, pt.y); continue; }
-                    if (i === 0) ctx.moveTo(pt.x, pt.y);
-                    else ctx.lineTo(pt.x, pt.y);
-                }
-                ctx.stroke();
+            ctx.globalAlpha = a;
+            ctx.fillStyle = skyLight;
+            ctx.fillRect(0, 0, ctx.canvas.width, 150);
+            const bolts = !p.indoors && p.bolt && sprites.images.get('sky_bolt');
+            if (bolts) {
+                const w = bolts.width / 3;
+                ctx.globalAlpha = p.age <= 6 ? 0.95 : 0.5 * a;
+                ctx.translate(Math.round(p.bolt.x), 0);
+                if (p.bolt.flip) ctx.scale(-1, 1);
+                ctx.drawImage(bolts, p.bolt.kind * w, 0, w, bolts.height, -w / 2, 0, w, bolts.height);
             }
             ctx.restore();
         },
@@ -376,15 +288,11 @@ const KINDS = {
             // together: without it the four of them are left behind after about
             // 600px, and wrapped one by one they blink at the edge of the screen.
             const baseX = Math.round((p.x - camera.viewX - (p.driftX || 0)) % 220);
+            // R729: soft to the rim. They were ovals of one colour with a hard edge.
+            const bank = softSpot(p.color || '#403850');
             ctx.save();
-            ctx.globalAlpha = p.alpha || 0.22;
-            ctx.fillStyle = p.color || '#403850';
-            for (let i = -1; i <= 2; i++) {
-                const bx = baseX + (i * 220);
-                ctx.beginPath();
-                ctx.ellipse(bx, baseY, 80, 14, 0, 0, Math.PI * 2);
-                ctx.fill();
-            }
+            ctx.globalAlpha = Math.min(1, (p.alpha || 0.22) * 2.6);
+            for (let x = baseX % 220 - 110; x < 256; x += 220) if (x > -220) ctx.drawImage(bank, x, baseY - 24, 220, 48);
             ctx.restore();
         },
     },
@@ -459,13 +367,12 @@ const KINDS = {
             if (!p._puffs) return;
             const baseX = Math.round(p.x - camera.viewX);
             const baseY = Math.round(p.y - camera.viewY);
+            const puff = softSpot(p.color || '#181820');
             ctx.save();
             for (const pf of p._puffs) {
-                const a = (pf.life / 120) * 0.55;
-                ctx.globalAlpha = a;
-                ctx.fillStyle = p.color || '#181820';
-                const s = Math.round(pf.size);
-                ctx.fillRect(baseX + (pf.dx | 0) - s, baseY + (pf.dy | 0) - s, s * 2, s * 2);
+                ctx.globalAlpha = Math.min(1, pf.life / 120 * 1.2) * 0.8;
+                const s = Math.round(pf.size * 1.7);
+                ctx.drawImage(puff, baseX + (pf.dx | 0) - s, baseY + (pf.dy | 0) - s, s * 2, s * 2);
             }
             ctx.restore();
         },
@@ -579,29 +486,6 @@ const KINDS = {
         draw() {},
     },
 
-    // R415: heat shimmer — wavy displacement band over a hot zone.
-    // Renders horizontal wavy lines that suggest distorted air.
-    heatShimmer: {
-        tick(p) {
-            p.t = (p.t || 0) + 1;
-        },
-        draw(ctx, p, camera) {
-            const dx = Math.round(p.x - camera.viewX);
-            const dy = Math.round(p.y - camera.viewY);
-            const w = p.w || 32;
-            const h = p.h || 12;
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.18;
-            ctx.fillStyle = '#ffd0a0';
-            for (let y = 0; y < h; y++) {
-                const wave = Math.sin(p.t * 0.12 + y * 0.5) * 2;
-                ctx.fillRect(dx + wave, dy + y, w, 1);
-            }
-            ctx.restore();
-        },
-    },
-
     // Severed-cable spark — fixed point that emits an electric crack
     // every ~30 frames with a bright sparking flash. Server-room flavor.
     sparkCable: {
@@ -625,18 +509,13 @@ const KINDS = {
         draw(ctx, p, camera) {
             const dx = Math.round(p.x - camera.viewX);
             const dy = Math.round(p.y - camera.viewY);
-            // Cable hangs from above (4 px straight down).
-            ctx.fillStyle = '#202028';
-            ctx.fillRect(dx - 1, dy - 8, 2, 8);
-            ctx.fillStyle = '#404048';
-            ctx.fillRect(dx - 1, dy - 8, 1, 8);
-            // Spark flash
+            // Only the crackle: the paintings are full of cables, and the drawn
+            // stub hung in the air, away from all of them.
             if (p.sparkT > 0) {
                 ctx.save();
                 ctx.globalCompositeOperation = 'lighter';
                 ctx.globalAlpha = p.sparkT / 8;
-                ctx.fillStyle = '#a0e0ff';
-                ctx.fillRect(dx - 2, dy - 2, 4, 4);
+                ctx.drawImage(sprites.glow(120, 200, 255, 9), dx - 9, dy - 9);
                 ctx.fillStyle = '#fff';
                 ctx.fillRect(dx, dy, 1, 1);
                 ctx.restore();
@@ -655,16 +534,34 @@ export class AmbientPropManager {
             return p;
         });
     }
+    // Fires burn on the ground and the fallen lie on it. The stage data has them
+    // a tile or two too high.
+    stand(level) {
+        for (const p of this.props) {
+            if (p.kind !== 'fire' && p.kind !== 'dyingClippy') continue;
+            for (let y = p.y; y <= p.y + 48; y++) {
+                const t = level.tileAt(p.x, y);
+                if (t === TILE.SOLID || t === TILE.PLATFORM) { p.y = y; break; }
+            }
+        }
+    }
     update() {
         for (const p of this.props) {
             const k = KINDS[p.kind];
             if (k && k.tick) k.tick(p);
         }
     }
+    // What is far away, right after the backdrop: behind platforms and fighters.
+    // A mode that never calls this gets everything from draw(), as before.
+    drawFar(ctx, camera) {
+        for (const p of this.props) if (FAR.has(p.kind) && inView(p, camera)) KINDS[p.kind].draw(ctx, p, camera);
+        this._farDrawn = true;
+    }
     draw(ctx, camera) {
         for (const p of this.props) {
             const k = KINDS[p.kind];
-            if (k && k.draw) k.draw(ctx, p, camera);
+            if (k && k.draw && !(this._farDrawn && FAR.has(p.kind)) && inView(p, camera)) k.draw(ctx, p, camera);
         }
+        this._farDrawn = false;
     }
 }

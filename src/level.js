@@ -135,6 +135,27 @@ const PLATFORM_BITMAP_KEY = {
     [THEME.REALITY]:    'plat_reality',
 };
 
+// R729: paintings for the walk-in hiding spots, and how many of their lower rows
+// are drawn over whoever stands inside (all of them where nothing is given).
+const HIDE_BITMAP_KEY = {
+    [THEME.JUNGLE]:     'hide_jungle',
+    [THEME.BREAKROOM]:  'hide_breakroom',
+    [THEME.SERVERROOM]: 'hide_serverroom',
+    [THEME.BOARDROOM]:  'hide_boardroom',
+    [THEME.KEYNOTE]:    'hide_keynote',
+    [THEME.FOUNDER]:    'hide_founder',
+    [THEME.CLOUD]:      'hide_cloud',
+    [THEME.REALITY]:    'hide_keynote',
+};
+const HIDE_FRONT = { [THEME.JUNGLE]: 19, [THEME.FOUNDER]: 21, [THEME.CLOUD]: 20 };
+// R729: ledges that crumble, by stage.
+const CRUMBLE_BITMAP_KEY = {
+    [THEME.SERVERROOM]: 'crumble_serverroom',
+    [THEME.KEYNOTE]:    'crumble_keynote',
+    [THEME.FOUNDER]:    'crumble_founder',
+};
+const WOODEN_LADDERS = new Set([THEME.JUNGLE, THEME.BREAKROOM, THEME.BOARDROOM]);
+
 const W = 1; const E = 0;
 const P = 2; // platform (one-way)
 const L = 3; // ladder
@@ -300,8 +321,8 @@ function makeStage1() {
         crateSpawns: [
             // Pre-sniper-cluster SHOTGUN — clear the holepunch fast
             { x: 14 * GAME.TILE, y: ( 7) * GAME.TILE - 14, drop: 'SHOTGUN' },
-            // Verticality reward
-            { x: 36 * GAME.TILE, y: ( 4) * GAME.TILE - 14, drop: 'LIFE' },
+            // Verticality reward, at the other end of the platform from the LASER
+            { x: 38 * GAME.TILE, y: ( 4) * GAME.TILE - 14, drop: 'LIFE' },
             // Pre-second-swamp HOMING (was already here)
             { x: 52 * GAME.TILE, y: ( 6) * GAME.TILE - 14, drop: 'HOMING' },
             // F: ambush corridor overlook — FLAME for the corridor cleanup
@@ -441,8 +462,9 @@ function makeStage2() {
         tiles: g, width: w, height: h, theme: THEME.BREAKROOM,
         playerStart: { x: 48, y: (h - 4) * GAME.TILE },
         bossTrigger: { x: 94 * GAME.TILE },
-        // Mini-boss spawns after the first puddle, before vending wall.
-        miniBossTrigger: 32 * GAME.TILE,
+        // Mini-boss spawns past the vending wall. On its far side, where he used to
+        // stand, a level shot from its top goes over his head since he is smaller (R729).
+        miniBossTrigger: 38 * GAME.TILE,
         enemySpawns: [
             // A: early stapler near table 1
             { x: 10 * GAME.TILE, y: (h - 3) * GAME.TILE, type: 'stapler' },
@@ -481,7 +503,7 @@ function makeStage2() {
         ],
         crateSpawns: [
             // A: early SPREAD — warmup weapon
-            { x:  8 * GAME.TILE, y: (h - 3) * GAME.TILE - 14, drop: 'SPREAD' },
+            { x:  8 * GAME.TILE, y: (10) * GAME.TILE - 14, drop: 'SPREAD' },
             // B: LIFE drop near counter climb
             { x: 28 * GAME.TILE, y: ( 7) * GAME.TILE - 14, drop: 'LIFE' },
             // C: vending-area GRENADE
@@ -505,14 +527,10 @@ function makeStage2() {
             // Hidden CLIPPY_TAG up high — requires looking up + aim-lock
             { x: 60 * GAME.TILE, y: ( 3) * GAME.TILE, w: 16, h: 16, drop: 'CLIPPY_TAG' },
         ],
-        // R332: break-room atmosphere — flickering fluorescent tubes
-        // (matches the painted bg's broken-ceiling-fixtures aesthetic).
+        // R332: break-room atmosphere. The painted lamps flicker by themselves.
         // One dying Clippy slumped against the vending area sells
         // "everyone here was already shredded."
         ambientProps: [
-            { kind: 'flicker', x: 24 * GAME.TILE, y: ( 2) * GAME.TILE },
-            { kind: 'flicker', x: 52 * GAME.TILE, y: ( 2) * GAME.TILE },
-            { kind: 'flicker', x: 76 * GAME.TILE, y: ( 2) * GAME.TILE },
             { kind: 'dyingClippy', x: 38 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'dead' },
         ],
     };
@@ -598,7 +616,8 @@ function makeStage3() {
         tiles: g, width: w, height: h, theme: THEME.SERVERROOM,
         playerStart: { x: 48, y: (h - 4) * GAME.TILE },
         bossTrigger: { x: 94 * GAME.TILE },
-        miniBossTrigger: 32 * GAME.TILE,
+        // Past the server block at the foot of the tower, for the same reason as in stage 2.
+        miniBossTrigger: 40 * GAME.TILE,
         enemySpawns: [
             // A: stapler at warmup, sniper on top of first rack
             { x: 12 * GAME.TILE, y: (h - 3) * GAME.TILE, type: 'stapler' },
@@ -662,14 +681,12 @@ function makeStage3() {
             { x: 56 * GAME.TILE, y: ( 4) * GAME.TILE, w: 16, h: 16, drop: 'CLIPPY_TAG' },
         ],
         // R332: server-room atmosphere. Sparking severed cables hang from
-        // the ceiling; one fluorescent tube flickers; a dead Clippy lies
+        // the ceiling; a dead Clippy lies
         // by the cable maze — selling "the data center is failing."
         ambientProps: [
             { kind: 'sparkCable', x: 20 * GAME.TILE, y: ( 4) * GAME.TILE },
             { kind: 'sparkCable', x: 50 * GAME.TILE, y: ( 4) * GAME.TILE },
             { kind: 'sparkCable', x: 84 * GAME.TILE, y: ( 3) * GAME.TILE },
-            { kind: 'flicker',    x: 32 * GAME.TILE, y: ( 2) * GAME.TILE },
-            { kind: 'flicker',    x: 76 * GAME.TILE, y: ( 2) * GAME.TILE },
             { kind: 'dyingClippy', x: 64 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'dead' },
         ],
         // R535: chain into HOLD THE LINE turret defense (stage 25) before
@@ -792,7 +809,7 @@ function makeStage4() {
             // F: mid-presentation LIFE
             { x: 75 * GAME.TILE, y: ( 9) * GAME.TILE - 8, type: 'LIFE' },
             // G: pre-climb HOMING pickup — handles the top sniper from below
-            { x: 80 * GAME.TILE, y: ( 9) * GAME.TILE - 8, type: 'HOMING' },
+            { x: 79 * GAME.TILE, y: ( 9) * GAME.TILE - 8, type: 'HOMING' },
             // Pre-boss LIFE
             { x: 93 * GAME.TILE, y: ( 9) * GAME.TILE - 8, type: 'LIFE' },
             // R260: upper-chandelier rewards — grapple-chain bonuses.
@@ -820,12 +837,9 @@ function makeStage4() {
             { x: 68 * GAME.TILE, y: ( 7) * GAME.TILE, w: 16, h: 16, drop: 'GRENADE' },
             { x: 82 * GAME.TILE, y: ( 4) * GAME.TILE, w: 16, h: 16, drop: 'CLIPPY_TAG' },
         ],
-        // R387: boardroom atmosphere — chandelier light flickers + thin
-        // smoke from snuffed candles drifting near ceiling.
+        // R387: boardroom atmosphere — thin smoke from snuffed candles
+        // drifting near the ceiling.
         ambientProps: [
-            { kind: 'flicker', x: 22 * GAME.TILE, y: 2 * GAME.TILE },
-            { kind: 'flicker', x: 50 * GAME.TILE, y: 2 * GAME.TILE },
-            { kind: 'flicker', x: 78 * GAME.TILE, y: 2 * GAME.TILE },
             { kind: 'fogBank', x: 0, y: 40, speed: 0.08, alpha: 0.12, color: '#1a1418' },
         ],
     };
@@ -966,7 +980,7 @@ function makeStage5() {
         ],
         crateSpawns: [
             { x: 18 * GAME.TILE, y: (12) * GAME.TILE - 14, drop: 'CHAINSAW' },
-            { x: 40 * GAME.TILE, y: ( 3) * GAME.TILE - 14, drop: 'LIFE' },
+            { x: 38 * GAME.TILE, y: ( 3) * GAME.TILE - 14, drop: 'LIFE' },     // THUNDER lies at column 40
             { x: 56 * GAME.TILE, y: ( 8) * GAME.TILE - 14, drop: 'HOMING' },
             // F: audio-booth top platform LASER (sniper bias)
             { x: 70 * GAME.TILE, y: ( 6) * GAME.TILE - 14, drop: 'LASER' },
@@ -980,12 +994,9 @@ function makeStage5() {
             { x: 60 * GAME.TILE, y: (10) * GAME.TILE, w: 16, h: 16, drop: 'GRENADE' },
             { x: 78 * GAME.TILE, y: ( 3) * GAME.TILE, w: 16, h: 16, drop: 'CLIPPY_TAG' },
         ],
-        // R387: keynote hall — stage-light flickers in the rafters +
-        // smoke-machine haze rolling across the audience floor.
+        // R387: keynote hall — smoke-machine haze rolling across the
+        // audience floor.
         ambientProps: [
-            { kind: 'flicker', x: 24 * GAME.TILE, y: 2 * GAME.TILE },
-            { kind: 'flicker', x: 50 * GAME.TILE, y: 2 * GAME.TILE },
-            { kind: 'flicker', x: 76 * GAME.TILE, y: 2 * GAME.TILE },
             { kind: 'fogBank', x: 0, y: 80, speed: 0.18, alpha: 0.18, color: '#2a1838' },
             { kind: 'fogBank', x: 0, y: 130, speed: 0.12, alpha: 0.14, color: '#1c1024' },
             { kind: 'sparkCable', x: 56 * GAME.TILE, y: 3 * GAME.TILE },
@@ -1050,9 +1061,11 @@ function makeStage6() {
     // R628: emitter kill-switch on a raised panel just LEFT of the arc gate.
     // Shoot it on the approach and the gate (plus any other arc on the stage)
     // goes dark + safe — rewards the player who spots the panel over the one
-    // who just times the pulse. Sits one tile above the floor at col 68 so the
-    // player has to aim up for it rather than mash forward through the corridor.
-    setT(g, h - 4, 68, K);
+    // who just times the pulse. Sits one tile above the floor so the player has
+    // to aim up for it rather than mash forward through the corridor.
+    // R729: column 66, on its post beside the hiding spot. At 68 the hiding spot
+    // was painted over it and one row of the panel was all there was to see.
+    setT(g, h - 4, 66, K);
 
     // Section D (x 84–96): CONVERGENCE — paths meet at a vertical climb.
     rectT(g, 4, 84, 1, 8, W);
@@ -1119,7 +1132,7 @@ function makeStage6() {
             // R325: summoner in the Founder's Lair — thematically the
             // Founder/Algorithm is the source of all Clippies. A Clippy-
             // doppelganger spawning folder grunts fits the mythos perfectly.
-            { x: 52 * GAME.TILE, y: (h - 3) * GAME.TILE, type: 'summoner' },
+            { x: 52 * GAME.TILE, y: (h - 2) * GAME.TILE, type: 'summoner' },
             // R325: dive_bomber over the wider pit — pressure on top of
             // the existing folder/sniper combo.
             { x: 64 * GAME.TILE, y: ( 2) * GAME.TILE, type: 'dive_bomber' },
@@ -1144,7 +1157,7 @@ function makeStage6() {
             // F: post-fork-3 LIFE on far ledge
             { x: 64 * GAME.TILE, y: (h - 3) * GAME.TILE - 8, type: 'LIFE' },
             // G: pre-reactor GRENADE (clear pillar folder)
-            { x: 67 * GAME.TILE, y: (h - 3) * GAME.TILE - 8, type: 'GRENADE' },
+            { x: 65 * GAME.TILE, y: (h - 3) * GAME.TILE - 8, type: 'GRENADE' },
             // G: post-reactor HOMING (sets up the convergence sniper)
             { x: 83 * GAME.TILE, y: (h - 3) * GAME.TILE - 8, type: 'HOMING' },
             // Pre-boss LIFE
@@ -1182,11 +1195,12 @@ function makeStage6() {
         // R332: ambient storytelling props — burning Founder's compound.
         // Dying Clippy NPCs throughout the lair sell "you're walking
         // through the aftermath of a massacre." Fires + sparking cables
-        // add motion to the static painted lava bg.
+        // add motion to the static painted lava bg. Keep the fallen clear of
+        // spikes and arcs: they are drawn in front and would hide them.
         ambientProps: [
-            { kind: 'dyingClippy', x: 18 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'stagger' },
-            { kind: 'dyingClippy', x: 40 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'dead' },
-            { kind: 'dyingClippy', x: 70 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'stagger', t: 30 },
+            { kind: 'dyingClippy', x: 15 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'stagger' },
+            { kind: 'dyingClippy', x: 44 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'dead' },
+            { kind: 'dyingClippy', x: 75 * GAME.TILE, y: (h - 3) * GAME.TILE, state: 'stagger', t: 30 },
             { kind: 'fire', x: 26 * GAME.TILE, y: (h - 3) * GAME.TILE },
             { kind: 'fire', x: 58 * GAME.TILE, y: (h - 3) * GAME.TILE },
             { kind: 'fire', x: 86 * GAME.TILE, y: (h - 3) * GAME.TILE },
@@ -1306,7 +1320,6 @@ function makeStage8() {
     // platforms forming a stepped pyramid to a final high ledge. Holepunch
     // sniper on the top. Floor pit at base — falling = death.
     for (let x = 88; x < 98; x++) { g[h - 1][x] = E; g[h - 2][x] = E; }
-    platT(g, 11, 86, 2);     // entry ledge
     rectT(g, 10, 89, 1, 3, W);
     rectT(g,  8, 92, 1, 5, W);
     rectT(g,  6, 95, 1, 7, W);
@@ -1332,8 +1345,9 @@ function makeStage8() {
     setT(g, h - 3, 66, C);
     // Drifting cloud puffs — duck into the mist between data pillars.
     for (let i = 0; i < 2; i++) setT(g, h - 3, 36 + i, G);
-    // G: stealth on antechamber entry ledge.
-    for (let i = 0; i < 2; i++) setT(g, 11, 86 + i, G);
+    // G: stealth before the antechamber, on the ground beside its HOMING pickup.
+    // (R729: it hung two tiles up in the air, on the ledge it had replaced.)
+    for (let i = 0; i < 2; i++) setT(g, h - 3, 84 + i, G);
 
     return {
         tiles: g, width: w, height: h, theme: THEME.CLOUD,
@@ -1363,14 +1377,16 @@ function makeStage8() {
             // R325: final-stage gauntlet — a summoner mid-stage + 2 dive_
             // bombers in the data storm. By stage 13 the player knows the
             // new behaviors, so use them all together.
-            { x: 50 * GAME.TILE, y: ( 6) * GAME.TILE, type: 'summoner' },
+            // On the ledge at row 8: at column 50, row 6 he hung in the air with his
+            // head in a platform, and on the ground he would block the lane.
+            { x: 45 * GAME.TILE, y: ( 8) * GAME.TILE, type: 'summoner' },
             { x: 72 * GAME.TILE, y: ( 1) * GAME.TILE, type: 'dive_bomber' },
             { x: 88 * GAME.TILE, y: ( 1) * GAME.TILE, type: 'dive_bomber' },
             // R630: mortar emplacement on a high ledge near the rippling arc
             // corridor — it lobs arcing shells onto the safe ground lane the
             // arcs already threaten, so the player can't just camp the gaps.
             // Predictive reticle keeps it fair; the shell is interceptable.
-            { x: 60 * GAME.TILE, y: ( 4) * GAME.TILE, type: 'mortar' },
+            { x: 61 * GAME.TILE, y: ( 6) * GAME.TILE, type: 'mortar' },
         ],
         pickupSpawns: [
             // C top: THUNDER (unchanged)
@@ -1406,7 +1422,7 @@ function makeStage8() {
             // fell into the pit before anyone could reach it.
             { x: 89 * GAME.TILE, y: ( 3) * GAME.TILE, w: 16, h: 16, drop: 'CLIPPY_TAG' },
         ],
-        // R387+R415: cloud-storm atmosphere — fog + sparks + flickers +
+        // R387+R415: cloud-storm atmosphere — fog + sparks +
         // DATA RAIN streaks falling across the whole screen + distant
         // bird silhouettes flying through the void.
         ambientProps: [
@@ -1414,8 +1430,6 @@ function makeStage8() {
             { kind: 'fogBank', x: 0, y: 80, speed: 0.14, alpha: 0.14, color: '#1e1228' },
             { kind: 'sparkCable', x: 56 * GAME.TILE, y: 3 * GAME.TILE },
             { kind: 'sparkCable', x: 76 * GAME.TILE, y: 3 * GAME.TILE },
-            { kind: 'flicker', x: 40 * GAME.TILE, y: 1 * GAME.TILE },
-            { kind: 'flicker', x: 80 * GAME.TILE, y: 1 * GAME.TILE },
             // R415: green data-rain streaks falling diagonally (Matrix vibe)
             { kind: 'rain', x: 0, y: 0, count: 50, wind: -0.6, color: '#60ff80', alpha: 0.35 },
             // R415: distant data-drone birds gliding across the void
@@ -1477,15 +1491,12 @@ function makeStage9() {
             { x: 24 * GAME.TILE, y: ( 7) * GAME.TILE - 14, drop: 'HOMING' },
             { x: 44 * GAME.TILE, y: ( 5) * GAME.TILE - 14, drop: 'THUNDER' },
         ],
-        // R387: server-room secret stage — sparking severed cables +
-        // flickering tubes throughout, sells "deep down in the trash heap".
+        // R387: server-room secret stage — sparking severed cables
+        // throughout, sells "deep down in the trash heap".
         ambientProps: [
             { kind: 'sparkCable', x: 12 * GAME.TILE, y: 3 * GAME.TILE },
             { kind: 'sparkCable', x: 26 * GAME.TILE, y: 3 * GAME.TILE },
             { kind: 'sparkCable', x: 42 * GAME.TILE, y: 3 * GAME.TILE },
-            { kind: 'flicker', x: 18 * GAME.TILE, y: 1 * GAME.TILE },
-            { kind: 'flicker', x: 34 * GAME.TILE, y: 1 * GAME.TILE },
-            { kind: 'flicker', x: 50 * GAME.TILE, y: 1 * GAME.TILE },
         ]
     };
 }
@@ -1543,7 +1554,7 @@ function makeTraining() {
     // Ladders are nice teach moments — one at the start to climb back if
     // they fell into the grapple pit. Place ladder bridging pit base to
     // surface so a fall isn't terminal.
-    ladderT(g, h - 2, 48, 1);   // tiny — just enough to teach climb
+    ladderT(g, h - 2, 48, 2);   // out of the bottom of the picture; one rung alone hung loose
 
     return {
         tiles: g, width: w, height: h, theme: THEME.JUNGLE,
@@ -1604,7 +1615,7 @@ function makeTraining() {
                                           'PRESS {jump} TO LEAP',      '{jump} TWICE: DOUBLE JUMP'] },
             { x:  16 * GAME.TILE, lines: ['ZONE 2 — SHOOTING',         'HOLD {shoot} TO SHOOT',
                                           'PICK UP THE WEAPON',        'SHOOT THE STAPLER'] },
-            { x:  30 * GAME.TILE, lines: ['ZONE 3 — COVER',            'HOLD {up} NEAR THE TREE',
+            { x:  30 * GAME.TILE, lines: ['ZONE 3 — COVER',            'HOLD {up} AT THE CAVE',
                                           'BULLETS PASS OVER YOU',     'PEEK OUT TO RETURN FIRE'] },
             { x:  44 * GAME.TILE, lines: ['ZONE 4 — GRAPPLE + LEDGE',  '{special} MID-AIR TO REEL IN',
                                           'OR JUMP NEAR A LEDGE',      '{up} OR {jump} TO PULL UP'] },
@@ -1612,7 +1623,7 @@ function makeTraining() {
                                           'DASH THROUGH THE CABINETS', '{down} + {special}: BACKDASH'] },
             { x:  74 * GAME.TILE, lines: ['ZONE 6 — GRENADE',          'PICK UP THE GRENADE',
                                           '{grenade} TO THROW',        'THE BLAST CLEARS CRATES'] },
-            { x:  90 * GAME.TILE, lines: ['ZONE 7 — STEALTH POUNCE',   'HIDE BEHIND THE TREE',
+            { x:  90 * GAME.TILE, lines: ['ZONE 7 — STEALTH POUNCE',   'HIDE IN THE CAVE',
                                           'JUMP STRAIGHT UP',          '{special} MID-AIR: STAB DOWN'] },
             { x: 102 * GAME.TILE, lines: ['TRAINING COMPLETE',         'WALK THROUGH THE DOOR',
                                           'YOU ARE READY.',            ''] },
@@ -1769,18 +1780,15 @@ function makeStage13() {
         ],
         crateSpawns: [
             { x:  9 * GAME.TILE, y: (h - 3) * GAME.TILE - 14, drop: 'HOMING' },
-            { x: 28 * GAME.TILE, y: ( 9) * GAME.TILE - 14, drop: 'THUNDER' },
+            { x: 28 * GAME.TILE, y: ( 8) * GAME.TILE - 14, drop: 'THUNDER' },
             { x: 40 * GAME.TILE, y: ( 5) * GAME.TILE - 14, drop: 'LIFE' },
         ],
-        // R387: reality distortion — strobe lightning + neon flickers +
-        // stage haze. Sells "Steve Jobs keynote nightmare" energy.
+        // R387: reality distortion — strobe lightning + stage haze. Sells
+        // "Steve Jobs keynote nightmare" energy.
         ambientProps: [
-            { kind: 'lightning', x: 0, y: 0 },
+            { kind: 'lightning', x: 0, y: 0, indoors: true },   // strobes, no bolt under a roof
             { kind: 'fogBank', x: 0, y: 50, speed: 0.22, alpha: 0.18, color: '#2c1a45' },
             { kind: 'fogBank', x: 0, y: 90, speed: 0.16, alpha: 0.14, color: '#1a1230' },
-            { kind: 'flicker', x: 16 * GAME.TILE, y: 1 * GAME.TILE },
-            { kind: 'flicker', x: 28 * GAME.TILE, y: 1 * GAME.TILE },
-            { kind: 'flicker', x: 40 * GAME.TILE, y: 1 * GAME.TILE },
             { kind: 'sparkCable', x: 20 * GAME.TILE, y: 3 * GAME.TILE },
             { kind: 'sparkCable', x: 36 * GAME.TILE, y: 3 * GAME.TILE },
         ]
@@ -1924,7 +1932,6 @@ function makeStagePipeline() {
             // Sparking cables in the lab section
             { kind: 'sparkCable', x: 60 * GAME.TILE, y: 3 * GAME.TILE },
             { kind: 'sparkCable', x: 84 * GAME.TILE, y: 3 * GAME.TILE },
-            { kind: 'flicker',    x: 70 * GAME.TILE, y: 2 * GAME.TILE },
         ],
         // R423c: route stage 4 → stage 23 (Doom Pipeline Block 11) instead of
         // the default 4→5. Pipeline Block 11 then chains to stage 5 Boardroom.
@@ -2320,7 +2327,13 @@ function makeFpsStage() {
         // R293: full polish for the long-neglected FPS Spindler bonus stage.
         // 4-segment progression matches the Ballmer + Gates pairs.
         // R472: deepen the descent — sewer → dim sewer → lab → CORE deep-lab.
-        bgKeys: ['bg_sewer', 'bg_sewer_lab', 'bg_spindler_core_lab', 'bg_spindler_core_lab'],
+        // R729: four real corridors. bgViews says which part of each painting is
+        // shown (x, y, width, height in its own pixels) and on which row of the
+        // screen its floor begins: that is where the runners come from.
+        bgKeys: ['card_doom_arc_intro', 'card_doom_block11', 'bg_spindler_core_lab', 'bg_spindler_core_lab'],
+        bgViews: [[253, 80, 256, 224, 117], [130, 91, 256, 224, 107], [158, 116, 452, 396, 100], [213, 135, 342, 299, 118]],
+        // The boss at his full height: middle, box and orbit of the shield, feet on the floor.
+        core: { y: 88, h: 60, orbit: 44, feet: 136 },
         // R299: use the actual Spindler sprite as the core boss — the
         // default lab_core was the generic biotech-reactor cyclops-eye
         // which had nothing to do with Dr. Spindler the character.
@@ -2347,15 +2360,8 @@ function makeFpsStage() {
         bossDisplayName: 'DR. SPINDLER',
         // R299: post-game side stage — return to title on clear.
         // (handled by _tickStageClear's stage >= 15 branch from R299)
-        // R395: ambient sparks + flickers for the sewer-lab FPS rail.
         // World coords in FPS mode are screen-space (fakeCam: viewX=0).
-        // Place flickers near top of screen + sparking cables on the
-        // edges so they don't fight the central wireframe lane.
         ambientProps: [
-            { kind: 'flicker', x: 32,  y: 24 },
-            { kind: 'flicker', x: 224, y: 24 },
-            { kind: 'sparkCable', x: 16, y: 50 },
-            { kind: 'sparkCable', x: 240, y: 50 },
             { kind: 'drip', x: 80,  y: 16, fallH: 60 },
             { kind: 'drip', x: 176, y: 16, fallH: 70 },
         ],
@@ -2392,9 +2398,11 @@ function makeFpsStageBallmer() {
         bgKey: 'bg_office',
         bossKind: 'BALLMER',
         // R472: vary backgrounds per segment so the corridor doesn't read as
-        // a static loop. Each segment reveals deeper-into-the-building: lobby
-        // office → exec floor (painted card) → microsoft HQ → boardroom door.
-        bgKeys: ['bg_office', 'bg_office_exec_floor', 'bg_microsoft_hq', 'bg_boardroom'],
+        // a static loop. Each segment reveals deeper-into-the-building: office →
+        // exec floor → guarded lift → the end of the exec floor, at the CEO's door.
+        // R729: bgViews as in stage 19.
+        bgKeys: ['bg_office', 'bg_office_exec_floor', 'bg_office_lift', 'bg_office_exec_floor'],
+        bgViews: [[72, 0, 390, 341, 100], [178, 104, 422, 370, 101], [0, 0, 256, 224, 106], [260, 142, 256, 224, 128]],
         spriteKeys: BALLMER_SPRITE_KEYS,
         // R280: office approach — 4 wave segments, NO boss. Final segment
         // is an empty corridor with the "door to Ballmer's office" visible
@@ -2417,15 +2425,7 @@ function makeFpsStageBallmer() {
         // R297: door label uses bossDisplayName so the corridor's
         // glowing door reads the correct name for this arc.
         bossDisplayName: 'BALLMER',
-        // R395: office corridor atmosphere — flickering fluorescents
-        // overhead + occasional power-cable spark on the wall edges.
-        ambientProps: [
-            { kind: 'flicker', x: 64,  y: 24 },
-            { kind: 'flicker', x: 192, y: 24 },
-            { kind: 'flicker', x: 128, y: 16 },
-            { kind: 'sparkCable', x: 8,   y: 100 },
-            { kind: 'sparkCable', x: 248, y: 100 },
-        ],
+        doorLabel: 'CEO',
     };
 }
 
@@ -2491,10 +2491,11 @@ function makeFpsStageGates() {
         music: 'backstage',     // R302: FPS chase track
         bgKey: 'bg_keynote_corridor',
         bossKind: 'GATES',
-        // R472: vary backgrounds per segment — corridor → dark variant →
-        // backstage painted card → keynote main hall. Sells the progression
-        // from "back hallway" to "actually on stage".
-        bgKeys: ['bg_keynote_corridor', 'bg_keynote_corridor_dark', 'bg_keynote_backstage', 'bg_keynote'],
+        // R472: vary backgrounds per segment — corridor → its far end, dark →
+        // backstage → the aisle to the lit stage. Sells the progression
+        // from "back hallway" to "actually on stage". R729: bgViews as in stage 19.
+        bgKeys: ['bg_keynote_corridor', 'bg_keynote_corridor_dark', 'bg_keynote_backstage', 'card_keynote_corridor'],
+        bgViews: [[61, 0, 390, 341, 141], [126, 113, 260, 228, 100], [93, 130, 434, 380, 104], [32, 0, 256, 224, 135]],
         spriteKeys: GATES_SPRITE_KEYS,
         segmentLabels: [
             'SEGMENT 1 / TURRETS',
@@ -2508,14 +2509,6 @@ function makeFpsStageGates() {
         endingStyle: 'door',
         nextStage: 10,            // R291: chains into the Gates arena (stage 10)
         bossDisplayName: 'BILL GATES',
-        // R395: keynote-corridor stage-light flickers + sparking cables
-        // sell "backstage" energy as the player advances.
-        ambientProps: [
-            { kind: 'flicker', x: 48,  y: 22 },
-            { kind: 'flicker', x: 208, y: 22 },
-            { kind: 'sparkCable', x: 16,  y: 90 },
-            { kind: 'sparkCable', x: 240, y: 90 },
-        ],
     };
 }
 
@@ -2698,12 +2691,12 @@ function makeBeatEmUpBallmer() {
         bossKind: 'BALLMER',
         spriteKeys: {
             // Reuse generic beat-em-up grunts but skin them as office staff
-            // (visual blend with boardroom theme). Brawler = Ballmer himself
-            // using his FPS-arena chair-throw sprite (3/4 angle side view).
+            // (visual blend with boardroom theme). Brawler = Ballmer himself, in
+            // the suit of his platform fight two stages earlier.
             scavenger:  'scavenger',
             drone:      'drone',
             helicopter: 'helicopter',
-            brawler:    'boss_ballmer_fps',
+            brawler:    'r729_ballmer',
         },
         // 4 waves — chair-staff sweep, mixed wave, helicopter pressure,
         // then Ballmer himself shows up.
@@ -2783,7 +2776,6 @@ function makeStageGatesArena() {
         ambientProps: [
             { kind: 'sparkCable', x: 18 * GAME.TILE, y: ( 3) * GAME.TILE },
             { kind: 'sparkCable', x: 32 * GAME.TILE, y: ( 3) * GAME.TILE },
-            { kind: 'flicker',    x: 24 * GAME.TILE, y: ( 1) * GAME.TILE },
         ],
         music: 'arenaBoss',
         bossDisplayName: 'GATES',
@@ -2836,7 +2828,7 @@ function makeBeatEmUpMechaGates() {
             scavenger:  'scavenger',
             drone:      'drone',
             helicopter: 'helicopter',
-            brawler:    'boss_mecha_gates',
+            brawler:    'brawler',
         },
         stageWidth: STAGE_W,
         // 9 waves — long walk through the wreckage to the final
@@ -2956,9 +2948,6 @@ function makeBeatEmUpMechaGates() {
             // R415: falling embers from above (collapsing tower)
             { kind: 'fallingEmbers', x: GAME.W * 2.0, y: 20, spread: 100, period: 5 },
             { kind: 'fallingEmbers', x: GAME.W * 4.0, y: 20, spread: 120, period: 4 },
-            // R415: heat shimmer over the crater
-            { kind: 'heatShimmer', x: GAME.W * 2.5, y: 160, w: 80, h: 14 },
-            { kind: 'heatShimmer', x: GAME.W * 4.5, y: 160, w: 60, h: 12 },
         ],
     };
 }
@@ -3010,6 +2999,7 @@ function makeStageMechaHelicopter() {
         // platform sprites; only the back painting + ground swap.
         bgKeyOverride: 'bg_apocalypse',
         groundOverride: 'ground_apocalypse',
+        platOverride: 'plat_apocalypse',
         playerStart: { x: 48, y: (h - 4) * GAME.TILE },
         // The chopper IS the boss — present from the start. No separate
         // bossTrigger; the boss-spawn fires immediately on stage entry.
@@ -3063,10 +3053,6 @@ function makeStageMechaHelicopter() {
             { kind: 'lightning', x: 0, y: 0 },
             // Slow fog bank drifting near horizon
             { kind: 'fogBank', x: 0, y: (h - 7) * GAME.TILE, speed: 0.18, alpha: 0.16, color: '#3a2a30' },
-            // R415: heat shimmer over each fire source
-            { kind: 'heatShimmer', x: 12 * GAME.TILE, y: (h - 5) * GAME.TILE, w: 24, h: 10 },
-            { kind: 'heatShimmer', x: 52 * GAME.TILE, y: (h - 5) * GAME.TILE, w: 24, h: 10 },
-            { kind: 'heatShimmer', x: 100 * GAME.TILE, y: (h - 5) * GAME.TILE, w: 24, h: 10 },
             // R415: smoke columns rising from distant burning ruins
             { kind: 'smokeColumn', x: 30 * GAME.TILE, y: (h - 8) * GAME.TILE, wind: 0.25, color: '#1a0810' },
             { kind: 'smokeColumn', x: 64 * GAME.TILE, y: (h - 8) * GAME.TILE, wind: 0.22, color: '#1a0810' },
@@ -3258,8 +3244,9 @@ export class Level {
             const cy = ty * GAME.TILE + GAME.TILE / 2;
             for (let i = 0; i < 6; i++) {
                 this._crumbleDebris.push({
-                    x: cx, y: cy,
-                    vx: (Math.random() - 0.5) * 1.5,
+                    part: i,
+                    x: cx + (i < 4 ? (i & 1) * 8 - 4 : 0), y: cy + (i < 4 ? (i >> 1) * 8 - 4 : 0),
+                    vx: (i < 4 ? (i & 1) - 0.5 : 0) + (Math.random() - 0.5),
                     vy: -1 - Math.random() * 1,
                     life: 30,
                 });
@@ -3513,12 +3500,15 @@ export class Level {
         }
         // Crumble-tile debris — falling chunks ejected when a tile breaks.
         if (this._crumbleDebris.length) {
+            const ledge = sprites.images.get(CRUMBLE_BITMAP_KEY[this.data.theme]);
             ctx.fillStyle = '#5a3826';
             for (const d of this._crumbleDebris) {
                 const dx = Math.round(d.x - camera.viewX);
                 const dy = Math.round(d.y - camera.viewY);
                 ctx.globalAlpha = Math.min(1, d.life / 20);
-                ctx.fillRect(dx, dy, 2, 2);
+                // The four painted chunks sit in the corners of the sheet's last tile.
+                if (ledge && d.part < 4) ctx.drawImage(ledge, 48 + (d.part & 1) * 8, (d.part >> 1) * 8, 8, 8, dx - 4, dy - 4, 8, 8);
+                else ctx.fillRect(dx, dy, 2, 2);
             }
             ctx.globalAlpha = 1;
         }
@@ -3576,6 +3566,34 @@ export class Level {
         // Used by Mecha Corridor (stage 21) which uses KEYNOTE theme for
         // palette + parallax but renders the apocalypse-painted ground.
         return this.data.groundOverride || GROUND_BITMAP_KEY[this.data.theme] || null;
+    }
+
+    _platformBitmapKey() {
+        return this.data.platOverride || PLATFORM_BITMAP_KEY[this.data.theme] || null;
+    }
+
+    // Which row of the ground sheet a solid tile shows. The two rows of floor are
+    // one surface that runs on beneath whatever stands on it; walls and pillars
+    // count down from their own top.
+    _groundRow(r, c) {
+        const floor = this.data.height - 2, solid = (y) => y >= 0 && this.tiles[y][c] === TILE.SOLID;
+        if (r >= floor) {
+            if (r === floor) return 0;
+            return solid(r - 1) || this.tiles[r - 1][c] === TILE.WATER ? 1 : 0;
+        }
+        let deep = 0;
+        while (solid(r - deep - 1)) deep++;
+        if (r - deep === 0) deep++;                       // a ceiling: nobody walks on it
+        return deep ? Math.min(deep + 1, 14) : 0;
+    }
+
+    // Light falls on the left side of a wall and leaves the right one dark, so a
+    // pillar stands out from the painting behind it.
+    _drawWallEdges(ctx, x, y, r, c) {
+        const T = GAME.TILE, open = (at) => at >= 0 && at < this.data.width && this.tiles[r][at] !== TILE.SOLID;
+        if (open(c - 1)) { ctx.fillStyle = 'rgba(255,255,255,0.13)'; ctx.fillRect(x, y, 1, T); }
+        if (open(c + 1)) { ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x + T - 1, y, 1, T); }
+        if (r + 1 < this.data.height && this.tiles[r + 1][c] !== TILE.SOLID) { ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(x, y + T - 1, T, 1); }
     }
 
     // R310: per-theme platform accent. Procedural fallback while painted
@@ -3689,234 +3707,18 @@ export class Level {
         }
     }
 
-    // R404: hanging decor that extends BELOW the 6px playable platform
-    // strip into the empty space the player jumps THROUGH. Theme-
-    // appropriate (vines, drip-stains, cables, banner tails). Drawn
-    // sparsely via hash so not every tile shows decor — gives the
-    // platforms an organic broken silhouette. `hashSeed` comes from
-    // the same hash already computed for source-column sampling.
-    _drawPlatformDecor(ctx, x, y, c, r, hashSeed) {
-        const T = GAME.TILE;
-        const sway = Math.sin((this.tileAnimTick || 0) * 0.04 + c * 0.7) * 1.0;
-        // Skip ~50% of tiles based on hash so decor isn't on every column
-        const showDecor = (hashSeed % 4) < 2;
-        if (!showDecor) return;
-        switch (this.data.theme) {
-            case THEME.JUNGLE: {
-                // Hanging vine — 8-14px of thin dark green strand with
-                // a leaf cluster at the bottom + curl sway.
-                const len = 8 + (hashSeed % 7);
-                const baseX = x + 4 + (hashSeed % 8);
-                ctx.fillStyle = '#1a3a18';
-                for (let i = 0; i < len; i++) {
-                    const dx = (i / len) * sway;
-                    ctx.fillRect(Math.round(baseX + dx), y + 6 + i, 1, 1);
-                }
-                // Bright highlight stripe along the side
-                ctx.fillStyle = '#2a5028';
-                ctx.fillRect(Math.round(baseX + sway * 0.6), y + 8, 1, Math.max(2, len - 4));
-                // Leaf cluster at the end
-                const tipX = Math.round(baseX + sway);
-                const tipY = y + 6 + len;
-                ctx.fillStyle = '#3a6028';
-                ctx.fillRect(tipX - 1, tipY, 3, 1);
-                ctx.fillRect(tipX, tipY + 1, 1, 1);
-                ctx.fillStyle = '#4a7830';
-                ctx.fillRect(tipX, tipY, 1, 1);
-                break;
-            }
-            case THEME.SEWER: {
-                // Drip stain underneath + occasional active droplet
-                const baseX = x + 2 + (hashSeed % 12);
-                ctx.fillStyle = 'rgba(40, 60, 30, 0.85)';
-                ctx.fillRect(baseX, y + 6, 2, 3 + (hashSeed % 3));
-                ctx.fillStyle = 'rgba(100, 160, 70, 0.45)';
-                ctx.fillRect(baseX, y + 6, 1, 6 + (hashSeed % 4));
-                // Slow drip droplet sometimes hangs farther down
-                const dropPhase = (this.tileAnimTick + c * 17) % 90;
-                if (dropPhase < 12 && (hashSeed & 3) === 0) {
-                    ctx.fillStyle = '#7ad07a';
-                    ctx.fillRect(baseX, y + 10 + dropPhase, 1, 1);
-                }
-                break;
-            }
-            case THEME.FOUNDER: {
-                // Hanging chain — dark grey segmented links
-                const len = 6 + (hashSeed % 6);
-                const baseX = x + 4 + (hashSeed % 8);
-                ctx.fillStyle = '#1a1a20';
-                for (let i = 0; i < len; i++) {
-                    ctx.fillRect(baseX, y + 6 + i, 1, 1);
-                    if ((i & 1) === 0) ctx.fillRect(baseX - 1, y + 6 + i, 3, 1);
-                }
-                // Brass highlight on alternating links
-                ctx.fillStyle = '#a06028';
-                for (let i = 0; i < len; i += 2) {
-                    ctx.fillRect(baseX + 1, y + 6 + i, 1, 1);
-                }
-                break;
-            }
-            case THEME.SERVERROOM: {
-                // Hanging power cable with a connector at the tip
-                const len = 5 + (hashSeed % 6);
-                const baseX = x + 3 + (hashSeed % 10);
-                ctx.fillStyle = '#0a0a14';
-                for (let i = 0; i < len; i++) {
-                    const dx = Math.round((i / len) * sway * 0.6);
-                    ctx.fillRect(baseX + dx, y + 6 + i, 1, 1);
-                }
-                // Connector block at the tip
-                const tipX = baseX + Math.round(sway * 0.6);
-                ctx.fillStyle = '#3a3a48';
-                ctx.fillRect(tipX - 1, y + 6 + len, 3, 2);
-                // Pulse LED — animates slowly
-                const lit = ((this.tileAnimTick + c * 7) & 31) < 8;
-                if (lit) {
-                    ctx.fillStyle = '#60c0ff';
-                    ctx.fillRect(tipX, y + 6 + len, 1, 1);
-                }
-                break;
-            }
-            case THEME.KEYNOTE: {
-                // Banner tail — folded purple ribbon hanging from platform
-                const len = 6 + (hashSeed % 8);
-                const baseX = x + 4 + (hashSeed % 6);
-                ctx.fillStyle = '#3a1850';
-                ctx.fillRect(baseX, y + 6, 4, len);
-                ctx.fillStyle = '#502068';
-                ctx.fillRect(baseX, y + 6, 1, len);
-                // Notch tip (V-cut bottom). Use this.palette since
-                // _drawPlatformDecor doesn't have `pal` in scope.
-                ctx.fillStyle = (this.palette && this.palette.solid) || '#080010';
-                ctx.fillRect(baseX + 1, y + 6 + len - 1, 2, 1);
-                // Gold trim accent
-                ctx.fillStyle = '#c0a040';
-                ctx.fillRect(baseX, y + 6, 4, 1);
-                break;
-            }
-            case THEME.BOARDROOM: {
-                // Hanging tassel — gold cord with fringe
-                const len = 4 + (hashSeed % 5);
-                const baseX = x + 6 + (hashSeed % 6);
-                ctx.fillStyle = '#a07020';
-                ctx.fillRect(baseX, y + 6, 1, len);
-                // Tassel bulb at end
-                ctx.fillStyle = '#806010';
-                ctx.fillRect(baseX - 1, y + 6 + len, 3, 2);
-                ctx.fillStyle = '#a87830';
-                ctx.fillRect(baseX, y + 6 + len, 1, 2);
-                break;
-            }
-            case THEME.CLOUD: {
-                // Wispy data trail — green pixels drifting down
-                const baseX = x + 4 + (hashSeed % 8);
-                for (let i = 0; i < 8; i++) {
-                    const a = (8 - i) / 8;
-                    ctx.fillStyle = `rgba(60, 220, 120, ${a * 0.7})`;
-                    if (((this.tileAnimTick + c * 5 + i) & 3) === 0) {
-                        ctx.fillRect(baseX, y + 6 + i, 1, 1);
-                    }
-                }
-                break;
-            }
-            case THEME.BREAKROOM: {
-                // Dangling broken ceiling tile + wire
-                const baseX = x + 5 + (hashSeed % 6);
-                ctx.fillStyle = '#2a2418';
-                ctx.fillRect(baseX, y + 6, 1, 3);
-                ctx.fillStyle = '#4a4030';
-                ctx.fillRect(baseX - 2, y + 9, 5, 2);
-                ctx.fillStyle = '#1a1408';
-                ctx.fillRect(baseX - 2, y + 11, 5, 1);
-                break;
-            }
-            case THEME.REALITY: {
-                // Lavender mirror-shard hanging by a thread
-                const baseX = x + 6 + (hashSeed % 4);
-                ctx.fillStyle = '#503060';
-                ctx.fillRect(baseX, y + 6, 1, 3);
-                ctx.fillStyle = '#a070c0';
-                ctx.fillRect(baseX - 1, y + 9, 3, 3);
-                ctx.fillStyle = '#e0a0f0';
-                ctx.fillRect(baseX, y + 10, 1, 1);
-                break;
-            }
-        }
+    _ladderKey() {
+        return WOODEN_LADDERS.has(this.data.theme) ? 'tile_ladder' : 'tile_ladder_steel';
     }
 
-    // R405: paint a small endcap at the TOP or BOTTOM of a ladder run
-    // — rope hitches for sewer, vine wraps for jungle, cable clamps for
-    // serverroom, etc. Anchors the ladder visually so it doesn't look
-    // like 3 stacked identical tiles ending in mid-air.
-    _drawLadderEndcap(ctx, x, y, c, r, side) {
-        const T = GAME.TILE;
-        const cx = x + T / 2;
-        const isTop = side === 'top';
-        const py = isTop ? y - 2 : y + T - 1;
-        const ph = isTop ? 3 : 4;
-        switch (this.data.theme) {
-            case THEME.JUNGLE: {
-                // Vine curl wrapping the rung
-                ctx.fillStyle = '#1a3a18';
-                ctx.fillRect(x + 1, py, T - 2, 1);
-                ctx.fillStyle = '#2a5028';
-                ctx.fillRect(x + 1, py, 1, ph);
-                ctx.fillRect(x + T - 2, py, 1, ph);
-                // Hanging leaf on bottom only
-                if (!isTop) {
-                    ctx.fillStyle = '#3a6028';
-                    ctx.fillRect(cx - 1, py + 2, 3, 1);
-                    ctx.fillRect(cx, py + 3, 1, 1);
-                }
-                break;
-            }
-            case THEME.SEWER: case THEME.SERVERROOM: {
-                // Metal clamp + bolts
-                ctx.fillStyle = '#2a3038';
-                ctx.fillRect(x, py, T, 2);
-                ctx.fillStyle = '#a0a8b0';
-                ctx.fillRect(x + 1, py, 1, 1);
-                ctx.fillRect(x + T - 2, py, 1, 1);
-                ctx.fillStyle = '#404848';
-                ctx.fillRect(x, py + 2, T, 1);
-                break;
-            }
-            case THEME.FOUNDER: case THEME.BOARDROOM: {
-                // Chain or rope hitch
-                ctx.fillStyle = '#1a1218';
-                ctx.fillRect(x + 1, py, T - 2, 2);
-                ctx.fillStyle = '#a06028';
-                ctx.fillRect(x + 2, py, 2, 1);
-                ctx.fillRect(x + T - 4, py, 2, 1);
-                break;
-            }
-            case THEME.KEYNOTE: case THEME.REALITY: {
-                // Stage rigging clamp
-                ctx.fillStyle = '#1a0820';
-                ctx.fillRect(x + 1, py, T - 2, 2);
-                ctx.fillStyle = '#c0a040';
-                ctx.fillRect(x + 2, py + 1, 1, 1);
-                ctx.fillRect(x + T - 3, py + 1, 1, 1);
-                break;
-            }
-            case THEME.CLOUD: {
-                // Glowing data-strand connector
-                ctx.fillStyle = '#0a2a0a';
-                ctx.fillRect(x + 1, py, T - 2, 2);
-                const lit = ((this.tileAnimTick + c * 7) & 31) < 18;
-                ctx.fillStyle = lit ? '#60ff80' : '#205020';
-                ctx.fillRect(cx - 1, py + 1, 2, 1);
-                break;
-            }
-            case THEME.BREAKROOM: {
-                // Plastic cable tie
-                ctx.fillStyle = '#1a1408';
-                ctx.fillRect(x + 1, py, T - 2, 2);
-                ctx.fillStyle = '#806020';
-                ctx.fillRect(x + 2, py, T - 4, 1);
-                break;
-            }
-        }
+    // Spikes under a ceiling (or under the upper edge of the picture) hang from it.
+    // The whole column counts: stacked rows all point the same way.
+    _spikesHang(r, c) {
+        const at = (y) => this.tiles[y]?.[c], stands = (t) => t === TILE.SOLID || t === TILE.PLATFORM || t === TILE.BREAKABLE;
+        let top = r, low = r;
+        while (at(top - 1) === TILE.SPIKE) top--;
+        while (at(low + 1) === TILE.SPIKE) low++;
+        return !stands(at(low + 1)) && (top <= 1 || at(top - 1) === TILE.SOLID);
     }
 
     _drawTile(ctx, t, x, y, r, c) {
@@ -3925,43 +3727,14 @@ export class Level {
         switch (t) {
             case TILE.SOLID: {
                 const topIsAir = r === 0 || this.tiles[r - 1][c] === TILE.EMPTY;
-                // Painted-tile path: sample the theme's ground bitmap by tile
-                // position so adjacent tiles read as CONTIGUOUS material rather
-                // than chaotic random patches. Top-of-stack tiles sample from
-                // the bitmap's top band (with the highlight edge), interior
-                // tiles cycle through the body band.
-                const groundKey = this._groundBitmapKey();
-                const img = groundKey ? sprites.images.get(groundKey) : null;
+                // R729: the ground is one connected painting. The sheet (made by
+                // tools/process-r729-stages.py) holds it in rows of tiles, looped
+                // sideways: row 0 the lit surface, row 1 the dark underground, the
+                // rest walls. It used to be a shuffle of random 16px squares.
+                const img = sprites.images.get(this._groundBitmapKey());
                 if (img) {
-                    // R324: hash-shuffled tile sampling. Was `(c % xCells) * T`,
-                    // which means columns 0, xCells, 2*xCells, ... all sample
-                    // the SAME bitmap column — visible vertical-stripe
-                    // repetition on levels wider than xCells (48 cells at 768
-                    // bitmap / 16 tile). Now picks a sample column via a
-                    // cheap deterministic hash of (r, c) so wide levels don't
-                    // show identical-tile stripes. Same hash within a frame
-                    // means tiles still read as "contiguous material" — no
-                    // visible flicker.
-                    const xCells = Math.max(1, Math.floor(img.width / T));
-                    const bodyH = Math.max(T, img.height - T);
-                    const yCells = Math.max(1, Math.floor(bodyH / T));
-                    // Mulberry-style cheap hash: keep results deterministic
-                    // per (r,c) so tiles don't flicker between frames.
-                    const hashC = ((c * 2654435761) ^ (r * 374761393)) >>> 0;
-                    const sampleCol = hashC % xCells;
-                    const sampleRow = ((hashC >>> 8) % yCells);
-                    const srcX = sampleCol * T;
-                    const srcY = topIsAir
-                        ? 0                                  // top edge — first row of bitmap
-                        : T + (sampleRow * T);               // body — hash-picked row in body band
-                    ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(img,
-                        srcX, Math.min(srcY, img.height - T),
-                        T, T, x, y, T, T);
-                    if (topIsAir) {
-                        ctx.fillStyle = pal.solidTop;
-                        ctx.fillRect(x, y, T, 1);
-                    }
+                    ctx.drawImage(img, (c * T) % img.width, this._groundRow(r, c) * T, T, T, x, y, T, T);
+                    if (r < this.data.height - 2) this._drawWallEdges(ctx, x, y, r, c);
                     break;
                 }
                 // Painted procedural fallback: gradient body + speckle + top edge
@@ -4000,40 +3773,20 @@ export class Level {
                 break;
             }
             case TILE.PLATFORM: {
-                // R311: prefer painted platform sprite when one exists for
-                // this theme. Falls through to procedural body + per-theme
-                // accent if not registered.
-                const platKey = PLATFORM_BITMAP_KEY[this.data.theme];
-                const platImg = platKey ? sprites.images.get(platKey) : null;
+                // R729: the painted plank itself, one piece from end to end. It was
+                // the empty margin above the plank, squeezed into a 6px black bar.
+                // The sheet holds 128px of plank, then its left and its right end,
+                // 8px each; one stands on row 4.
+                const platImg = sprites.images.get(this._platformBitmapKey());
                 if (platImg) {
-                    // R326: painted platform strips are NOT guaranteed to be
-                    // truly tileable (left edge != right edge). The old
-                    // `srcX = (c % xCells) * T` sampler walked the strip
-                    // column-by-column, exposing seams whenever the source
-                    // had non-tileable detail. New approach: hash (r, c) to
-                    // pick a non-edge sample column from the strip. Skipping
-                    // the outer ~2 tiles on each side avoids the seam zone
-                    // entirely. Same hash within a frame = no flicker.
-                    ctx.imageSmoothingEnabled = false;
-                    const xCells = Math.max(1, Math.floor(platImg.width / T));
-                    // Reserve ~12% margin on each side as "seam zone" we never
-                    // sample from. Minimum margin of 1 tile.
-                    const margin = Math.max(1, Math.floor(xCells * 0.12));
-                    const usableCols = Math.max(1, xCells - margin * 2);
-                    // Deterministic hash on (c, r). Same approach as R324
-                    // ground tiles.
-                    const h = ((c * 2654435761) ^ (r * 374761393)) >>> 0;
-                    const srcX = (margin + (h % usableCols)) * T;
-                    const srcSampleH = Math.min(platImg.height, Math.max(12, Math.floor(platImg.height * 0.55)));
-                    const dstH = 6;
-                    ctx.drawImage(platImg, srcX, 0, T, srcSampleH, x, y, T, dstH);
-                    // R404: hanging platform decor — theme-appropriate art
-                    // drops BELOW the 6px playable top to visually extend
-                    // the platform into the empty space. Sells depth +
-                    // breaks the "floating brown rectangle" silhouette.
-                    // Drawn at sub-tile width with deterministic hash so
-                    // not every tile shows decor (sparse look).
-                    this._drawPlatformDecor(ctx, x, y, c, r, h);
+                    const row = this.tiles[r];
+                    let at = 0, left = 1;             // tiles before this one, tiles from here on
+                    while (row[c - at - 1] === TILE.PLATFORM) at++;
+                    while (row[c + left] === TILE.PLATFORM) left++;
+                    // Not every plank starts at the same spot of the painting.
+                    const from = (((c - at) * 5 + r * 3) % Math.max(1, 9 - at - left) + at) * T;
+                    ctx.drawImage(platImg, at ? from : 128, 0, 8, platImg.height, x, y - 4, 8, platImg.height);
+                    ctx.drawImage(platImg, left > 1 ? from + 8 : 136, 0, 8, platImg.height, x + 8, y - 4, 8, platImg.height);
                 } else {
                     // R310: per-theme painted platform — procedural fallback.
                     ctx.fillStyle = pal.platform;
@@ -4049,34 +3802,26 @@ export class Level {
                 break;
             }
             case TILE.LADDER:
-                // r108: prefer painted ladder sprite when loaded. Falls back
-                // to the procedural fillRect rails+rung when the asset is
-                // missing so the game stays playable in any boot state.
-                if (sprites.has('tile_ladder')) {
-                    sprites.draw(ctx, 'tile_ladder', x, y, false, T / 16);
+                // Wood where wood belongs, steel among machines and lava.
+                if (sprites.has(this._ladderKey())) {
+                    sprites.draw(ctx, this._ladderKey(), x, y);
                 } else {
                     ctx.fillStyle = pal.accent;
                     ctx.fillRect(x + 1, y, 2, T);
                     ctx.fillRect(x + T - 3, y, 2, T);
                     ctx.fillRect(x + 1, y + 4 + (this.tileAnimTick % 8), T - 2, 1);
                 }
-                // R405: theme-appropriate decor at the TOP and BOTTOM of
-                // each ladder run — frayed rope wraps, vine curls, cable
-                // hitches — so the ladder doesn't look like 3 stacked
-                // identical tiles ending in mid-air. Only fires on the
-                // FIRST tile (r-1 != ladder) and LAST tile (r+1 != ladder)
-                // of a vertical ladder column.
-                {
-                    const topOfRun = (r === 0) || (this.tiles[r - 1] && this.tiles[r - 1][c] !== TILE.LADDER);
-                    const botOfRun = (r === this.tiles.length - 1) || (this.tiles[r + 1] && this.tiles[r + 1][c] !== TILE.LADDER);
-                    if (topOfRun) this._drawLadderEndcap(ctx, x, y, c, r, 'top');
-                    if (botOfRun) this._drawLadderEndcap(ctx, x, y, c, r, 'bot');
-                }
                 break;
             case TILE.SPIKE:
                 // r108: prefer painted spike sprite when loaded.
                 if (sprites.has('tile_spike')) {
-                    sprites.draw(ctx, 'tile_spike', x, y, false, T / 16);
+                    const spikes = sprites.images.get('tile_spike');
+                    if (!this._spikesHang(r, c)) { ctx.drawImage(spikes, x, y); break; }
+                    ctx.save();
+                    ctx.translate(x, y + T);
+                    ctx.scale(1, -1);
+                    ctx.drawImage(spikes, 0, 0);
+                    ctx.restore();
                 } else {
                     ctx.fillStyle = '#404040';
                     for (let i = 0; i < 4; i++) {
@@ -4088,111 +3833,41 @@ export class Level {
                 }
                 break;
             case TILE.WATER: {
-                // Murky swamp water with animated ripple highlights.
-                // Bulk fill — deep green-black
+                // R729: painted swamp, looped at 80px, four moments that go to and
+                // fro so the lily pads drift instead of jumping back. The surface
+                // lies on the tile's upper edge: wading is drawn against that line.
+                const swamp = sprites.images.get('water');
+                if (swamp) {
+                    const moment = [0, 1, 2, 3, 2, 1][Math.floor(this.frame / 14) % 6], sx = (c * T) % swamp.width;
+                    if (this.tiles[r - 1]?.[c] !== TILE.WATER) ctx.drawImage(swamp, sx, moment * T, T, T, x, y, T, T);
+                    else for (const half of [0, 8]) ctx.drawImage(swamp, sx, moment * T + 8, T, 8, x, y + half, T, 8);
+                    break;
+                }
                 ctx.fillStyle = '#0a1810';
                 ctx.fillRect(x, y, T, T);
-                // Mid-band ripples
-                ctx.fillStyle = '#16321e';
-                for (let i = 0; i < T; i++) {
-                    if (((i + c * 3 + this.tileAnimTick) % 5) === 0) {
-                        ctx.fillRect(x + i, y + 6 + ((i + this.tileAnimTick) & 3), 1, 1);
-                    }
-                }
-                // Lily-pad / scum specks
-                ctx.fillStyle = '#243a18';
-                for (let i = 0; i < 2; i++) {
-                    const sx = (c * 11 + i * 7 + r * 3) % T;
-                    const sy = (r * 5 + i * 4) % (T - 2);
-                    ctx.fillRect(x + sx, y + sy + 2, 2, 1);
-                }
-                // Animated water surface highlight on top
-                const topIsAir = r === 0 || this.tiles[r - 1][c] !== TILE.WATER;
-                if (topIsAir) {
-                    ctx.fillStyle = '#2c4a30';
-                    ctx.fillRect(x, y, T, 1);
-                    // Shimmer: alternating bright dots that move
-                    ctx.fillStyle = '#7af0bf';
-                    const shift = (this.tileAnimTick + c) & 7;
-                    for (let i = 0; i < T; i += 4) {
-                        if (((i + shift) & 7) < 2) ctx.fillRect(x + i, y, 1, 1);
-                    }
-                    // Slow-traveling specular stripe — a brighter glint that
-                    // crawls along the surface at ~1px every other frame. Long
-                    // wavelength so it reads as a single moving reflection
-                    // instead of static dotted shimmer.
-                    const SPEC_WAVE = 40;
-                    const specPhase = (this.tileAnimTick >> 1) % SPEC_WAVE;
-                    const colWorldX = c * T;
-                    const localPhase = ((colWorldX + x) - specPhase) % SPEC_WAVE;
-                    for (let i = 0; i < T; i++) {
-                        const p = (localPhase + i + SPEC_WAVE) % SPEC_WAVE;
-                        if (p < 3) {
-                            ctx.fillStyle = p === 1 ? '#d8fff0' : '#a0f0c8';
-                            ctx.fillRect(x + i, y, 1, 1);
-                        }
-                    }
-                }
+                ctx.fillStyle = '#2c4a30';
+                ctx.fillRect(x, y, T, 1);
                 break;
             }
             case TILE.BREAKABLE: {
-                // Crumble tile — drawn like a SOLID but with rivet corners and
-                // crack overlay scaling with crackProg. Broken tiles show a faint
-                // outline so the player can read where it'll respawn.
-                const key = c + ',' + r;
-                const isBroken = this._broken.has(key);
-                if (isBroken) {
-                    // Ghost outline + respawn countdown ring
-                    const respawn = this._broken.get(key) || 0;
-                    ctx.strokeStyle = '#ffa040';
-                    ctx.globalAlpha = 0.35 + 0.25 * this._frameSinSlow;
-                    ctx.setLineDash([2, 2]);
-                    ctx.lineWidth = 1;
-                    ctx.strokeRect(x + 1, y + 1, T - 2, T - 2);
-                    ctx.setLineDash([]);
-                    ctx.globalAlpha = 1;
-                    break;
+                // R729: a ledge that gives way under the player: rusty grating, stage
+                // boards or basalt, painted whole, cracked and about to fall. Each
+                // tile falls by itself, so each has closed sides, unlike the ground.
+                // While it is gone the whole one shows faintly where it comes back.
+                const key = c + ',' + r, gone = this._broken.get(key) || 0;
+                const worn = (this._cracks.get(key) || 0) / 30;
+                const ledge = sprites.images.get(CRUMBLE_BITMAP_KEY[this.data.theme]);
+                if (gone) ctx.globalAlpha = gone < 60 ? 0.5 + 0.15 * this._frameSinSlow : 0.35;
+                if (ledge) {
+                    const shake = worn > 0.7 && this.frame % 4 < 2 ? 1 : 0;
+                    ctx.drawImage(ledge, worn > 0.6 ? 2 * T : worn > 0 ? T : 0, 0, T, T, x + shake, y, T, T);
+                } else {
+                    ctx.fillStyle = '#5a3826';
+                    ctx.fillRect(x, y, T, T);
+                    ctx.fillStyle = worn > 0 ? '#1a0808' : '#7a5036';
+                    ctx.fillRect(x + 1, y + 1, T - 2, 2);
                 }
-                // Solid block — slightly warmer/brick-toned so it reads as DIFFERENT
-                // from regular SOLID.
-                ctx.fillStyle = '#5a3826';
-                ctx.fillRect(x, y, T, T);
-                ctx.fillStyle = '#7a5036';
-                ctx.fillRect(x + 1, y + 1, T - 2, 2);
-                ctx.fillStyle = '#3a2014';
-                ctx.fillRect(x + 1, y + T - 3, T - 2, 2);
-                // Rivets
-                ctx.fillStyle = '#2a1408';
-                ctx.fillRect(x + 2, y + 2, 1, 1);
-                ctx.fillRect(x + T - 3, y + 2, 1, 1);
-                ctx.fillRect(x + 2, y + T - 3, 1, 1);
-                ctx.fillRect(x + T - 3, y + T - 3, 1, 1);
-                // Crack overlay
-                const prog = this._cracks.get(key) || 0;
-                if (prog > 0) {
-                    const stage = prog / 30; // 0..1
-                    ctx.strokeStyle = '#1a0808';
-                    ctx.lineWidth = 1;
-                    ctx.globalAlpha = 0.5 + 0.5 * stage;
-                    // First crack appears immediately, secondary at 0.5+
-                    ctx.beginPath();
-                    ctx.moveTo(x + 2, y + 4);
-                    ctx.lineTo(x + T / 2, y + T / 2);
-                    ctx.lineTo(x + T - 3, y + T - 4);
-                    if (stage > 0.5) {
-                        ctx.moveTo(x + T - 4, y + 3);
-                        ctx.lineTo(x + T / 2 + 1, y + T / 2 + 1);
-                        ctx.lineTo(x + 3, y + T - 3);
-                    }
-                    ctx.stroke();
-                    ctx.globalAlpha = 1;
-                    // Late-stage shake — subtle 1px wobble on the rivets to
-                    // sell the imminent collapse.
-                    if (stage > 0.7 && this.frame % 4 === 0) {
-                        ctx.fillStyle = '#ff8040';
-                        ctx.fillRect(x + T / 2 - 1, y + T / 2 - 1, 2, 2);
-                    }
-                }
+                ctx.globalAlpha = 1;
                 break;
             }
             case TILE.EXIT: {
@@ -4209,37 +3884,24 @@ export class Level {
                     // Base-anchor: door's bottom sits at the tile's bottom edge.
                     const dx = x + T / 2 - dw / 2;
                     const dy = (y + T) - dh;
-                    // Glow halo behind the doorway.
-                    ctx.save();
-                    ctx.globalAlpha = 0.25 + 0.25 * exitGlow;
-                    ctx.fillStyle = pal.accent || '#7af0ff';
-                    ctx.fillRect(x + T / 2 - dw / 2 - 1, dy + 1, dw + 2, dh);
-                    ctx.restore();
-                    sprites.draw(ctx, 'tile_exit', dx, dy, false);
-                    // R655: locked-EXIT padlock badge. When the stage gates its
-                    // exit behind the EXIT KEY and the player hasn't grabbed it
-                    // yet, stamp a gold padlock over the door so the lock reads
-                    // visually (the painted door stays; the badge is a status
-                    // overlay, cleared the instant the key is collected).
-                    if (this._exitLocked) {
-                        const lx = x + T / 2;       // door center x
-                        const ly = dy + dh / 2;     // door center y
+                    // Its light on the wall behind, then the door. Until the player
+                    // has the EXIT KEY it stands dark, with the key it asks for.
+                    const locked = this._exitLocked, light = sprites.glow(110, 225, 240, 34);
+                    if (!locked) {
                         ctx.save();
-                        // shackle
-                        ctx.strokeStyle = '#3a2a08';
-                        ctx.lineWidth = 2;
-                        ctx.beginPath();
-                        ctx.arc(lx, ly - 3, 3, Math.PI, 0);
-                        ctx.stroke();
-                        // body
-                        ctx.fillStyle = '#3a2a08';
-                        ctx.fillRect(lx - 4, ly - 1, 8, 7);
-                        ctx.fillStyle = '#ffd040';
-                        ctx.fillRect(lx - 3, ly, 6, 5);
-                        // keyhole
-                        ctx.fillStyle = '#3a2a08';
-                        ctx.fillRect(lx - 1, ly + 1, 2, 3);
+                        ctx.globalCompositeOperation = 'lighter';
+                        ctx.globalAlpha = 0.35 + 0.25 * exitGlow;
+                        ctx.drawImage(light, Math.round(dx + dw / 2) - 34, Math.round(dy + dh / 2) - 34);
                         ctx.restore();
+                    }
+                    sprites.draw(ctx, 'tile_exit', dx, dy, false);
+                    if (locked) {
+                        ctx.save();
+                        ctx.globalAlpha = 0.62;
+                        sprites.drawSilhouette(ctx, 'tile_exit', '#05060c', dx, dy);
+                        ctx.restore();
+                        const key = sprites.images.get('pickup_key');
+                        if (key) ctx.drawImage(key, Math.round(dx + (dw - key.width) / 2), Math.round(dy + dh * 0.42));
                     }
                     break;
                 }
@@ -4262,89 +3924,51 @@ export class Level {
                 }
                 break;
             case TILE.ARC: {
-                // R625: pulsing electric arc. Two emitter nodes (top + bottom of
-                // the tile) with a vertical bolt that crackles between them. The
-                // node always renders so the hazard's location reads even when
-                // off; the bolt's intensity tracks arcPhase (off/warn/live).
-                // R626: phase is offset per-column so a corridor ripples; the
-                // bolt animation reads the same offset so each tile's zap is in
-                // sync with its own live window.
+                // R625: pulsing electric arc. The insulator always stands there, so the
+                // danger can be read while it is off: then its copper tip only glows.
+                // WARN: sparks jump from the tip. LIVE: the full bolt, in blue light.
+                // R626: phase is offset per-column so a corridor ripples; the picture
+                // reads the same offset, so each zap is in sync with its live window.
                 const arcOff = this.arcOffsetForTile(c);
                 const af = this.frame + arcOff;
                 const phase = this.arcPhase(arcOff);
-                const cx = x + T / 2;
-                // Emitter nodes — chunky metal caps top and bottom.
-                ctx.fillStyle = '#4a4a58';
-                ctx.fillRect(x + 3, y, T - 6, 3);
-                ctx.fillRect(x + 3, y + T - 3, T - 6, 3);
-                ctx.fillStyle = '#7a7a8a';
-                ctx.fillRect(x + 5, y + 1, T - 10, 1);
-                ctx.fillRect(x + 5, y + T - 2, T - 10, 1);
-                if (phase !== 'off') {
-                    // Jagged bolt down the middle. WARN = thin dim sputter,
-                    // LIVE = bright thick zap. Deterministic zigzag keyed off
-                    // frame so it animates but stays reproducible.
-                    const live = phase === 'live';
-                    const seg = 3;
-                    ctx.fillStyle = live ? '#ffffff' : '#5a6a9a';
-                    for (let yy = 3; yy < T - 3; yy += seg) {
-                        const wob = ((af + yy * 3) % 5) - 2; // -2..2
-                        const bx = cx + (live ? wob : (wob >> 1));
-                        const bw = live ? 2 : 1;
-                        ctx.fillRect(bx, y + yy, bw, seg);
-                    }
-                    if (live) {
-                        // Cyan glow halo + node flare on the live frames.
-                        ctx.fillStyle = '#80e0ff';
-                        for (let yy = 4; yy < T - 4; yy += 4) {
-                            const wob = ((af + yy) % 5) - 2;
-                            ctx.fillRect(cx + wob - 2, y + yy, 1, 1);
-                            ctx.fillRect(cx + wob + 2, y + yy, 1, 1);
-                        }
-                        ctx.fillStyle = '#d8f4ff';
-                        ctx.fillRect(cx - 1, y + 1, 2, 1);
-                        ctx.fillRect(cx - 1, y + T - 2, 2, 1);
-                    }
+                const foot = sprites.images.get('arc_emitter'), bolts = sprites.images.get('arc_bolt');
+                if (!foot || !bolts) {
+                    ctx.fillStyle = phase === 'live' ? '#ffffff' : phase === 'warn' ? '#5a6a9a' : '#4a4a58';
+                    ctx.fillRect(x + T / 2 - 1, phase === 'off' ? y + T - 4 : y, 2, phase === 'off' ? 4 : T);
+                    break;
                 }
+                const live = phase === 'live', tip = y + T - foot.height;
+                const flicker = (af >> 1) % 2;
+                ctx.save();
+                ctx.globalCompositeOperation = 'lighter';
+                ctx.globalAlpha = this.arcDisabled ? 0 : live ? 0.85 - 0.2 * flicker : phase === 'warn' ? 0.35 + 0.3 * flicker : 0.3;
+                const halo = live ? 20 : 9, light = live || phase === 'warn' ? sprites.glow(70, 150, 255, halo) : sprites.glow(255, 130, 50, halo);
+                ctx.drawImage(light, x + T / 2 - halo, (live ? y + 4 : tip + 1) - halo);
+                ctx.restore();
+                ctx.drawImage(foot, x + (T - foot.width) / 2, tip);
+                if (live) ctx.drawImage(bolts, ((af >> 2) % 3) * 9, 0, 9, 13, x + 4, y - 6, 9, 13);
+                else if (phase === 'warn' && flicker) ctx.drawImage(bolts, ((af >> 2) % 3) * 9, 8, 9, 5, x + 4, tip - 3, 9, 5);
                 break;
             }
             case TILE.ARCSWITCH: {
-                // R628: wall-mounted emitter kill-switch. ARMED = amber housing,
-                // upright red lever, blinking warn light (shoot me). SPENT (arcs
-                // disabled) = dark housing, dropped lever, steady green "safe"
-                // light. The state is read straight off this.arcDisabled so the
-                // panel and the corridor it controls can never visually disagree.
-                const spent = this.arcDisabled;
-                // Recessed steel housing.
-                ctx.fillStyle = '#26262e';
-                ctx.fillRect(x + 1, y + 1, T - 2, T - 2);
-                ctx.fillStyle = spent ? '#3a3a44' : '#5a4a26';
-                ctx.fillRect(x + 2, y + 2, T - 4, T - 4);
-                ctx.fillStyle = spent ? '#26262e' : '#7a6230';
-                ctx.fillRect(x + 3, y + 3, T - 6, 1);
-                // Lever — upright when armed, dropped to the side when spent.
-                const lx = x + T / 2;
-                ctx.fillStyle = '#1a1a20';
-                ctx.fillRect(lx - 1, y + T - 6, 2, 4);    // pivot base
-                ctx.strokeStyle = spent ? '#707078' : '#d04030';
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                ctx.moveTo(lx, y + T - 5);
-                if (spent) ctx.lineTo(lx + 4, y + T - 4);  // flopped down/right
-                else ctx.lineTo(lx, y + 4);                // standing up
-                ctx.stroke();
-                ctx.lineWidth = 1;
-                // Lever knob.
-                ctx.fillStyle = spent ? '#909098' : '#ff7060';
-                if (spent) ctx.fillRect(lx + 3, y + T - 6, 3, 3);
-                else ctx.fillRect(lx - 2, y + 2, 4, 3);
-                // Status light — armed blinks amber/red, spent holds green.
-                const blink = (this.frame % 40) < 20;
-                ctx.fillStyle = spent ? '#40e060' : (blink ? '#ff4030' : '#803020');
-                ctx.fillRect(x + T - 5, y + 3, 3, 3);
-                if (!spent && blink) {
-                    ctx.fillStyle = '#ffd0a0';
-                    ctx.fillRect(x + T - 4, y + 4, 1, 1);
+                // R628: emitter kill-switch. ARMED = lever up, blinking red lamp (shoot
+                // me). SPENT (arcs disabled) = lever down, steady green lamp. The state
+                // is read straight off this.arcDisabled so the panel and the corridor it
+                // controls can never visually disagree. R729: painted, on a post that
+                // reaches down to the floor; only the panel itself is solid.
+                const spent = this.arcDisabled, panel = sprites.images.get('arc_switch');
+                if (panel) {
+                    ctx.drawImage(panel, spent ? T : 0, 0, T, 2 * T, x, y, T, 2 * T);
+                    if (spent || (this.frame % 40) < 20) {
+                        ctx.save();
+                        ctx.globalCompositeOperation = 'lighter';
+                        ctx.drawImage(spent ? sprites.glow(60, 220, 90, 8) : sprites.glow(255, 60, 40, 10), x + 7 - (spent ? 8 : 10), y + 3 - (spent ? 8 : 10));
+                        ctx.restore();
+                    }
+                } else {
+                    ctx.fillStyle = spent ? '#40e060' : '#ff4030';
+                    ctx.fillRect(x + 1, y + 1, T - 2, T - 2);
                 }
                 break;
             }
@@ -4376,55 +4000,25 @@ export class Level {
                         [THEME.JUNGLE]:     'cover_jungle',
                         [THEME.BREAKROOM]:  'cover_breakroom',
                         [THEME.SERVERROOM]: 'cover_serverroom',
+                        [THEME.BOARDROOM]:  'cover_boardroom',
                         [THEME.KEYNOTE]:    'cover_keynote',
                         [THEME.FOUNDER]:    'cover_founder',
                         [THEME.SEWER]:      'cover_sewer',
                         [THEME.CLOUD]:      'cover_cloud',
-                        // R345 note: BOARDROOM + REALITY intentionally fall
-                        // through to the procedural branch below, which
-                        // draws the painted tile_door at correct full size.
-                        // Mapping them here would render tile_door at the
-                        // 30-40px cover-sprite scale, which is too tall.
+                        [THEME.REALITY]:    'cover_reality',
                     }[theme];
                 }
                 if (coverKey && sprites.has(coverKey)) {
                     const img = sprites.images.get(coverKey);
-                    const drawW = img.width;
-                    const drawH = img.height;
-                    const dx = x + (T - drawW) / 2;
-                    const dy = y + T - drawH;
-                    ctx.imageSmoothingEnabled = false;
-                    // R391: painted covers were drawing flat against busy
-                    // painted bgs and reading as featureless black blobs.
-                    // User screenshot of stage 1 showed cover_jungle as a
-                    // "black vector stand." Add a soft amber rim-light
-                    // baked into the sprite via lighter-comp pass + a
-                    // gentle bottom-shadow base. Reads as an interactable
-                    // object instead of background noise.
-                    // Bottom shadow ellipse for grounding
-                    ctx.save();
-                    ctx.globalAlpha = 0.35;
-                    ctx.fillStyle = '#000';
-                    ctx.beginPath();
-                    ctx.ellipse(
-                        Math.round(dx + drawW / 2),
-                        Math.round(dy + drawH),
-                        drawW / 2 + 2, 3, 0, 0, Math.PI * 2,
-                    );
-                    ctx.fill();
-                    ctx.restore();
-                    // Base sprite
-                    ctx.drawImage(img, Math.round(dx), Math.round(dy));
-                    // Subtle rim light — paint the silhouette in warm
-                    // amber with low alpha and source-atop so only the
-                    // sprite's pixels lift, not the surrounding rect.
-                    ctx.save();
-                    ctx.globalAlpha = 0.18;
-                    ctx.globalCompositeOperation = 'lighter';
-                    sprites.drawSilhouette(ctx, coverKey, '#a08050', Math.round(dx) - 1, Math.round(dy), false);
-                    sprites.drawSilhouette(ctx, coverKey, '#a08050', Math.round(dx) + 1, Math.round(dy), false);
-                    sprites.drawSilhouette(ctx, coverKey, '#a08050', Math.round(dx), Math.round(dy) - 1, false);
-                    ctx.restore();
+                    const dx = Math.round(x + (T - img.width) / 2);
+                    const dy = y + T - img.height + 1;
+                    // Its shadow on the ground, then the picture in its own colours.
+                    // (R391 washed it with amber to lift it off the backdrop; the
+                    // light on its edges is painted in now.)
+                    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+                    ctx.fillRect(dx - 1, y + T, img.width + 2, 2);
+                    ctx.fillRect(dx + 1, y + T + 2, img.width - 2, 1);
+                    ctx.drawImage(img, dx, dy);
                     break;
                 }
                 // R353: removed the rim-glow fillRect — see painted-path
@@ -4572,7 +4166,7 @@ export class Level {
                 // Drawn behind the player here, with a separate foreground pass
                 // (drawGrassForeground) painting the tips OVER the player so
                 // they read as truly hidden when crouched.
-                this._drawGrassBlades(ctx, x, y, c, false);
+                this._drawGrassBlades(ctx, x, y, r, c, false);
                 break;
             }
         }
@@ -4591,26 +4185,32 @@ export class Level {
                 if (this.tiles[r][c] !== TILE.GRASS) continue;
                 const x = c * T - camera.viewX;
                 const y = r * T - camera.viewY;
-                this._drawGrassBlades(ctx, x, y, c, true);
+                this._drawGrassBlades(ctx, x, y, r, c, true);
             }
         }
     }
 
-    // GRASS tile is shorthand for "passive hide spot." Each theme draws it
-    // as a different element: jungle blades, breakroom tablecloth, server
-    // floor grate, boardroom curtain, keynote audience row, etc. Same
-    // gameplay (player walks in → grassHidden = true → AI loses lock).
-    _drawGrassBlades(ctx, x, y, c, foreground) {
-        switch (this.data.theme) {
-            case THEME.JUNGLE:     return this._drawHideJungle(ctx, x, y, c, foreground);
-            case THEME.BREAKROOM:  return this._drawHideBreakroom(ctx, x, y, c, foreground);
-            case THEME.SERVERROOM: return this._drawHideServerroom(ctx, x, y, c, foreground);
-            case THEME.BOARDROOM:  return this._drawHideBoardroom(ctx, x, y, c, foreground);
-            case THEME.KEYNOTE:    return this._drawHideKeynote(ctx, x, y, c, foreground);
-            case THEME.FOUNDER:    return this._drawHideFounder(ctx, x, y, c, foreground);
-            case THEME.CLOUD:      return this._drawHideCloud(ctx, x, y, c, foreground);
-            default:               return this._drawHideJungle(ctx, x, y, c, foreground);
-        }
+    // GRASS tile is shorthand for "passive hide spot": the player walks in, the
+    // AI loses its lock. Each theme has a painting of its own for it: ferns, a
+    // lunch table, a cable cabinet, a curtain, theatre seats, a thorn bush behind
+    // a fence, data blocks. It is drawn whole behind the player and again in front
+    // of him, there only up to HIDE_FRONT rows, so he stands in it, not on it.
+    _drawGrassBlades(ctx, x, y, r, c, foreground) {
+        const T = GAME.TILE, img = sprites.images.get(HIDE_BITMAP_KEY[this.data.theme]);
+        if (!img) { this._drawHideJungle(ctx, x, y, c, foreground); return; }
+        const row = this.tiles[r];
+        let at = 0, left = 1;
+        while (row[c - at - 1] === TILE.GRASS) at++;
+        while (row[c + left] === TILE.GRASS) left++;
+        // The sheet holds it 2 tiles wide, 3 wide and, for the ferns, 5 wide. Any
+        // other width takes the ends of the second one and repeats its middle.
+        const wide = at + left;
+        const sx = wide === 2 ? at * T
+            : wide === 5 && img.width >= 160 ? 80 + at * T
+            : 32 + (at === 0 ? 0 : left === 1 ? 2 * T : T);
+        const h = foreground ? Math.min(img.height, HIDE_FRONT[this.data.theme] || img.height) : img.height;
+        // One row into the lit edge of the floor, as all figures stand.
+        ctx.drawImage(img, sx, img.height - h, T, h, x, y + T - h + 1, T, h);
     }
 
     // Jungle: tall grass — baked sprite, 4 sway frames cycled by tileAnimTick.
@@ -4628,168 +4228,5 @@ export class Level {
         // upward into the air above.
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(img, x, y + T - GRASS_FRAME_H);
-    }
-
-    // Breakroom: low table with hanging tablecloth — duck under to hide.
-    // Background = the legs + skirt, foreground = the table top edge.
-    _drawHideBreakroom(ctx, x, y, c, foreground) {
-        const T = GAME.TILE;
-        if (!foreground) {
-            // Tablecloth body — hangs from table edge to floor
-            ctx.fillStyle = '#9a3030';
-            ctx.fillRect(x, y - 2, T, T + 2);
-            // Cloth shadow on right edge
-            ctx.fillStyle = '#601818';
-            ctx.fillRect(x + T - 2, y - 2, 2, T + 2);
-            // Cloth fold highlight
-            ctx.fillStyle = '#c04848';
-            ctx.fillRect(x + 2, y - 2, 1, T);
-            // Floor shadow
-            ctx.fillStyle = 'rgba(0,0,0,0.35)';
-            ctx.fillRect(x - 1, y + T - 2, T + 2, 2);
-        } else {
-            // Table top — flat dark wood plate sitting just above tile origin
-            ctx.fillStyle = '#3a1a08';
-            ctx.fillRect(x - 1, y - 8, T + 2, 4);
-            ctx.fillStyle = '#5a2a18';
-            ctx.fillRect(x - 1, y - 8, T + 2, 1);
-            ctx.fillStyle = '#1a0a04';
-            ctx.fillRect(x - 1, y - 5, T + 2, 1);
-        }
-    }
-
-    // Serverroom: raised floor grate — drop down through metal slats.
-    // Bg = the cavity shadow + grate base, fg = grate slats over the player.
-    _drawHideServerroom(ctx, x, y, c, foreground) {
-        const T = GAME.TILE;
-        const t2 = this.tileAnimTick;
-        if (!foreground) {
-            // Cavity beneath the grate — black void with subtle blue rim
-            ctx.fillStyle = '#080814';
-            ctx.fillRect(x, y, T, T);
-            // Bottom highlight (cables crossing in the dark)
-            ctx.fillStyle = '#1a3050';
-            ctx.fillRect(x + 2, y + T - 3, T - 4, 1);
-            // Occasional spark in the cavity
-            if ((t2 + c) & 7) { } else {
-                ctx.fillStyle = '#5cf0ff';
-                ctx.fillRect(x + 4 + (c & 7), y + 6, 1, 1);
-            }
-        } else {
-            // Grate slats — horizontal metal bars OVER the player
-            ctx.fillStyle = '#404858';
-            ctx.fillRect(x, y - 2, T, 2);          // top rim
-            ctx.fillStyle = '#606878';
-            ctx.fillRect(x, y - 2, T, 1);          // top highlight
-            // Three slats spanning the tile, with gaps showing the void
-            for (let i = 0; i < 3; i++) {
-                const sy = y + 2 + i * 4;
-                ctx.fillStyle = '#383c48';
-                ctx.fillRect(x + 1, sy, T - 2, 2);
-                ctx.fillStyle = '#585c68';
-                ctx.fillRect(x + 1, sy, T - 2, 1);
-            }
-            // Side rails — metallic edges
-            ctx.fillStyle = '#202430';
-            ctx.fillRect(x, y - 2, 1, T);
-            ctx.fillRect(x + T - 1, y - 2, 1, T);
-        }
-    }
-
-    // Boardroom: heavy red curtain — slip behind, only the bottom shows.
-    _drawHideBoardroom(ctx, x, y, c, foreground) {
-        const T = GAME.TILE;
-        if (!foreground) {
-            // Wall behind — dark wood paneling
-            ctx.fillStyle = '#180a04';
-            ctx.fillRect(x, y - 2, T, T + 2);
-        } else {
-            // Curtain — deep crimson with vertical fold highlights
-            ctx.fillStyle = '#601018';
-            ctx.fillRect(x, y - 14, T, T + 12);
-            ctx.fillStyle = '#a01828';
-            // Fold ridges every ~5px
-            for (let i = 0; i < 3; i++) {
-                ctx.fillRect(x + 1 + i * 5, y - 14, 1, T + 12);
-            }
-            ctx.fillStyle = '#2a0408';
-            for (let i = 0; i < 3; i++) {
-                ctx.fillRect(x + 3 + i * 5, y - 14, 1, T + 12);
-            }
-            // Curtain rod
-            ctx.fillStyle = '#806040';
-            ctx.fillRect(x - 1, y - 16, T + 2, 2);
-            // Bottom hem ripples (sway)
-            ctx.fillStyle = '#400810';
-            ctx.fillRect(x, y - 2, T, 2);
-        }
-    }
-
-    // Keynote: theater audience row — duck into the seats.
-    _drawHideKeynote(ctx, x, y, c, foreground) {
-        const T = GAME.TILE;
-        if (!foreground) {
-            // Floor riser shadow
-            ctx.fillStyle = 'rgba(0,0,0,0.45)';
-            ctx.fillRect(x, y + T - 3, T, 3);
-        } else {
-            // Seat backs — three plush velvet chairs
-            for (let i = 0; i < 3; i++) {
-                const bx = x + i * 5 + 1;
-                ctx.fillStyle = '#3a1830';
-                ctx.fillRect(bx, y - 12, 4, 14);
-                ctx.fillStyle = '#5a2848';
-                ctx.fillRect(bx, y - 12, 4, 1);
-                ctx.fillRect(bx, y - 12, 1, 14);
-                // Headrest dot — gold stud
-                ctx.fillStyle = '#c0a040';
-                ctx.fillRect(bx + 1, y - 10, 1, 1);
-            }
-        }
-    }
-
-    // Founder's Lair: tall lab curtain / drape with electric trim.
-    _drawHideFounder(ctx, x, y, c, foreground) {
-        const T = GAME.TILE;
-        const t2 = this.tileAnimTick;
-        if (!foreground) {
-            ctx.fillStyle = '#100820';
-            ctx.fillRect(x, y - 2, T, T + 2);
-        } else {
-            // Velvet drape with arcane purple/teal piping
-            ctx.fillStyle = '#1a0a30';
-            ctx.fillRect(x, y - 14, T, T + 12);
-            ctx.fillStyle = '#382060';
-            ctx.fillRect(x + 1, y - 14, 1, T + 12);
-            ctx.fillRect(x + 6, y - 14, 1, T + 12);
-            ctx.fillRect(x + 11, y - 14, 1, T + 12);
-            // Animated arcane spark traveling down a fold
-            const sparkY = (t2 + c * 4) % 16;
-            ctx.fillStyle = '#80f0ff';
-            ctx.fillRect(x + 3 + (c & 3), y - 14 + sparkY, 1, 1);
-        }
-    }
-
-    // Cloud: dense cumulus puff — duck inside the mist.
-    _drawHideCloud(ctx, x, y, c, foreground) {
-        const T = GAME.TILE;
-        const t2 = this.tileAnimTick;
-        if (!foreground) {
-            // Soft halo underneath, draws BEHIND player
-            ctx.fillStyle = 'rgba(220, 230, 250, 0.55)';
-            ctx.fillRect(x - 1, y - 4, T + 2, T + 4);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.30)';
-            ctx.fillRect(x + 2, y - 2, T - 4, T);
-        } else {
-            // Bright puff lobes OVER the player
-            ctx.fillStyle = '#e8ecf8';
-            ctx.fillRect(x + 1, y - 12, T - 2, 8);
-            ctx.fillRect(x + 3, y - 14, T - 6, 6);
-            // Highlight crests + drifting wisp
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(x + 3, y - 13, T - 6, 1);
-            const drift = (t2 >> 1) % 8;
-            ctx.fillRect(x + 1 + drift, y - 10, 2, 1);
-        }
     }
 }

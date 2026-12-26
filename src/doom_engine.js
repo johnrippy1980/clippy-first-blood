@@ -17,6 +17,7 @@ import { achievements } from './achievements.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { doomProjectileAlive, drawDoomProjectile } from './r724-doom-projectiles.js';
 import { DoomDefeats, DoomHitMasks, drawDoomDefeat } from './r725-doom-defeats.js';
+import { drawHurtEdge } from './combat_cues.js';
 
 const W = GAME.W;
 const H = GAME.H;
@@ -66,7 +67,12 @@ const WALL_LIGHT = {
     20: { ns: '#4060c0', ew: '#283c80', kind: 'switch' },
     30: { ns: '#50ff70', ew: '#208040', kind: 'exit', soft: true },
 };
-const USABLE_FACE = { door: 'doom_wall_2', doorKey: 'doom_wall_15', switch: 'doom_wall_9' };
+const USABLE_FACE = { door: 'doom_wall_2', doorKey: 'doom_blast_door', switch: 'doom_switch_up', switchUsed: 'doom_switch_down' };
+// The lamp over a keyed door, lit in the key's colour: its place in the painting
+// (columns, rows, of 128).
+const DOOR_LAMP = { x0: 15, x1: 113, y0: 3, y1: 12, red: '#ff3a30', yellow: '#ffd51e', blue: '#3a8cff' };
+// Height of the things on the floor, as a part of the wall's.
+const ITEM_HEIGHT = { barrel: 0.68, health: 0.4, ammo: 0.42, shells: 0.32, key: 0.44, weapon: 0.27, blast: 0.95 };
 // Soft = walk-through (non-solid). Exit pad qualifies; doors don't.
 function isSolidTile(id, openedDoors) {
     if (!id) return false;
@@ -166,7 +172,7 @@ export class DoomEngine {
         this.entities = [];
         this.bullets = [];
         this.defeats = new DoomDefeats();
-        this.hitMasks = new DoomHitMasks(sprites.images);
+        this.hitMasks = new DoomHitMasks(sprites);
         // Spawn entities from stage data (clones, keys, pickups, boss).
         const spawns = stageData.doomEntities || [];
         for (const s of spawns) {
@@ -232,7 +238,7 @@ export class DoomEngine {
         }
         this.t++;
         if (this._toasts) this._toasts = this._toasts.filter(m => --m.life > 0);
-        this.hitMasks.prepare(sprites.images);
+        this.hitMasks.prepare(sprites);
         // R530: tick deferred floaters (replaces setTimeout from R437)
         if (this._deferredFloats && this._deferredFloats.length) {
             for (let i = this._deferredFloats.length - 1; i >= 0; i--) {
@@ -487,7 +493,7 @@ export class DoomEngine {
             }
             // R432: corpse puddle expires after its life ticks. Doesn't block
             // player movement (kind isn't 'clone' so not solid).
-            if (e.kind === 'puddle') {
+            if (e.kind === 'puddle' || e.kind === 'blast') {
                 e.life--;
                 if (e.life <= 0) e.alive = false;
                 continue;
@@ -982,10 +988,8 @@ export class DoomEngine {
         const game = (typeof window !== 'undefined') ? window.__game : null;
         game?.triggerScreenFlash?.(8, '#ff8030', 0.4);
         game?.camera?.shake?.(4);
-        // Spawn 16 fire particles
-        if (game?._particles?.explosion) {
-            game._particles.explosion(b.x * 16, b.y * 16, '#ff8030', 16);
-        }
+        // The painted fireball, where the barrel stood
+        this.entities.push({ alive: true, kind: 'blast', x: b.x, y: b.y, life: 20, maxLife: 20 });
         // Splash damage
         const R = 1.5;
         for (const e of this.entities) {
@@ -1006,7 +1010,7 @@ export class DoomEngine {
         // Splash on player too
         const dp = Math.hypot(this.player.x - b.x, this.player.y - b.y);
         if (dp < R && this.player.iframes <= 0) {
-            this._lastHitAngle = Math.atan2(this.player.y - b.y, this.player.x - b.x);
+            this._lastHitAngle = Math.atan2(b.y - this.player.y, b.x - this.player.x);
             this._damagePlayer(2);
         }
     }
@@ -1379,8 +1383,8 @@ export class DoomEngine {
         const ceilKey  = (theme === 'sewer') ? 'doom_ceiling_sewer'  : 'doom_ceiling_office';
         const floorTex = sprites.images?.get(floorKey);
         const ceilTex  = sprites.images?.get(ceilKey);
-        if (floorTex?.complete && floorTex.naturalWidth > 0 &&
-            ceilTex?.complete && ceilTex.naturalWidth > 0) {
+        if (floorTex?.complete && floorTex.naturalWidth > 0 && !sprites.blank(floorKey) &&
+            ceilTex?.complete && ceilTex.naturalWidth > 0 && !sprites.blank(ceilKey)) {
             this._drawFloorCeiling(floorTex, ceilTex);
         } else {
             // Fallback flat fills
@@ -1543,27 +1547,14 @@ export class DoomEngine {
             this._damageIndicatorT--;
             const ctx = this.ctx;
             const t = this._damageIndicatorT / 30;
-            // Convert world hit angle to view-relative bearing
-            const viewAngle = (this._lastHitAngle || 0) - this.player.angle;
-            // Position arc at one of 8 octants on the screen edge
-            const cx = W / 2, cy = VIEW_H / 2;
-            const radius = Math.min(W, VIEW_H) * 0.45;
-            const ax = cx + Math.cos(viewAngle) * radius;
-            const ay = cy + Math.sin(viewAngle) * radius;
+            // Convert world hit angle to a side of the screen: what is ahead is up
+            const side = (this._lastHitAngle || 0) - this.player.angle - Math.PI / 2;
+            const edge = drawHurtEdge(ctx, side, t, W, VIEW_H);
+            // Hard arrowhead on that edge, pointing at the source
             ctx.save();
             ctx.globalAlpha = t * 0.85;
-            // Red wedge — gradient circle at the bearing
-            const grad = ctx.createRadialGradient(ax, ay, 0, ax, ay, 60);
-            grad.addColorStop(0, '#ff3030');
-            grad.addColorStop(0.5, '#c01010');
-            grad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(ax, ay, 60, 0, Math.PI * 2);
-            ctx.fill();
-            // Hard chevron arrowhead pointing FROM screen edge INTO center
-            ctx.translate(ax, ay);
-            ctx.rotate(viewAngle + Math.PI);
+            ctx.translate(edge.x - Math.cos(side) * 14, edge.y - Math.sin(side) * 14);
+            ctx.rotate(side);
             ctx.fillStyle = '#ff5050';
             ctx.beginPath();
             ctx.moveTo(0, -8);
@@ -1666,9 +1657,13 @@ export class DoomEngine {
         // ends the intro spin facing a health pack 1 tile away, the green
         // plus filled the entire screen). Clamp to 1.4× viewport so a
         // close sprite is still chunky but stays in-frame.
-        const spriteH = Math.min(VIEW_H * 1.4, VIEW_H / tx);
-        const spriteW = spriteH;
-        const drawY = (VIEW_H - spriteH) / 2;
+        // R729: things to pick up and barrels stand on the floor at their own size.
+        const size = ITEM_HEIGHT[e.kind === 'ammo' && e.weapon !== 'mg' ? 'shells' : e.kind];
+        const thing = size ? this._getSpriteFor(e) : null, placed = size && this._fadeReady(thing);
+        const wallH = VIEW_H / tx;
+        const spriteH = placed ? wallH * size : Math.min(VIEW_H * 1.4, wallH);
+        const spriteW = placed ? spriteH * thing.width / thing.height : spriteH;
+        const drawY = placed ? (VIEW_H + wallH) / 2 - spriteH : (VIEW_H - spriteH) / 2;
         const drawX = screenX - spriteW / 2;
         // Per-column z-buffer occlusion
         const startX = Math.max(0, drawX | 0);
@@ -1700,6 +1695,8 @@ export class DoomEngine {
             // R451: red barrel — flash white when hit, dark band on top
             baseColor = e.hitFlash > 0 ? '#ffffff' : '#c04030';
             accentColor = e.hitFlash > 0 ? '#ffffff' : '#ffe070';
+        } else if (e.kind === 'blast') {
+            if (!placed) return;
         } else if (e.kind === 'decal') {
             // R452: dark bullet hole — small 3x3 dark pixel that fades over life
             const ageT = e.life / e.maxLife;
@@ -1755,19 +1752,23 @@ export class DoomEngine {
         const spriteImg = this._getSpriteFor(e);
         if (spriteImg && this._fadeReady(spriteImg)) {
             // R460: enemy bob — alive enemies sway up/down on world-time so
-            // they don't look frozen. Boss bobs slower + larger. Charging
-            // boss vibrates instead of bobs (more menacing).
+            // they don't look frozen. The boss only breathes: his feet or wheels
+            // are on the floor. Charging he vibrates instead (more menacing).
             let bob = 0;
             if (e.kind === 'clone') bob = Math.sin(this.t * 0.18 + (e.x + e.y)) * (spriteH * 0.04);
             else if (e.kind === 'boss' && !options.get('reducedMotion')) {
                 // Simulation-time vibration stays still while paused and
                 // never consumes the RNG used by the wheelchair's rush.
                 if (e._charging) bob = Math.sin(this.t * 2.4 + e.x * 3 + e.y) * (spriteH * 0.03);
-                else bob = Math.sin(this.t * 0.10 + e.x) * (spriteH * 0.05);
+                else bob = (Math.sin(this.t * 0.10 + e.x) - 1) * (spriteH * 0.008);
             }
             const adjY = drawY + bob;
             // Draw painted sprite column-by-column, respecting zbuffer
             const iw = spriteImg.width;
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            // Walking right through a barrel, it fades instead of filling the view
+            if (placed) ctx.globalAlpha = Math.max(0, Math.min(1, (tx - 0.2) / 0.3));
             for (let sx = startX; sx <= endX; sx++) {
                 if (this.zbuffer[sx] < tx) continue;
                 const u = ((sx - drawX) / spriteW) * iw | 0;
@@ -1778,6 +1779,7 @@ export class DoomEngine {
                     sx, adjY, 1, spriteH,
                 );
             }
+            ctx.restore();
             // Hit-flash overlay
             if (e.hitFlash > 0) {
                 const silhouette = this.hitMasks.get(spriteImg);
@@ -1858,10 +1860,10 @@ export class DoomEngine {
         }
         if (e.kind === 'key') return sprites.images.get(`doom_key_${e.color}`);
         if (e.kind === 'health') return sprites.images.get('doom_health');
-        if (e.kind === 'ammo') return sprites.images.get('doom_ammo');
-        // This stage's own weapon icons are plain colored squares. Use the painted
-        // ones from the platform stages where there is one (all but the BFG).
-        if (e.kind === 'weapon') return sprites.images.get(`pickup_${e.weapon}`) || sprites.images.get(`doom_pickup_${e.weapon}`);
+        if (e.kind === 'ammo') return sprites.images.get(e.weapon === 'mg' ? 'doom_ammo' : 'doom_shells');
+        if (e.kind === 'weapon') return sprites.images.get(`doom_pickup_${e.weapon}`) || sprites.images.get(`pickup_${e.weapon}`);
+        if (e.kind === 'barrel') return sprites.images.get('doom_barrel');
+        if (e.kind === 'blast') return sprites.images.get(`ambient_explosion_${Math.min(4, 1 + Math.floor((e.maxLife - e.life) / 5))}`);
         return null;
     }
 
@@ -1918,10 +1920,9 @@ export class DoomEngine {
         const baseY = VIEW_H - 4;
         // R586: lower-ready rest pose. The weapon sat too high (barrel tip
         // dead-center, blocking the corridor). Push it down + bias right so it
-        // reads as a held weapon. These also shift the muzzle-flash anchor so
-        // the burst still lands at the (now lower) barrel tip.
-        const restY = 28;
-        const restX = 14;
+        // reads as a held weapon.
+        const restY = 48;
+        const restX = 20;
         // R459/R463: BEEFIER RECOIL — bigger dip + horizontal shake on fire.
         // muzzleFlash now 12f (R463), so scale to 24px peak.
         const mf = p.muzzleFlash || 0;
@@ -1952,18 +1953,14 @@ export class DoomEngine {
         }
         if (img && img.complete && img.naturalWidth > 0) {
             // R586: hold the weapon at lower-ready so the barrel doesn't jut up
-            // dead-center and block the corridor. Smaller draw height + a rest
-            // push-down keep the muzzle in the lower third of the viewport, and
-            // a slight rightward bias reads as a held weapon rather than a
-            // centered periscope. recoil/bob still ride on top.
-            const hudH = Math.min(112, VIEW_H);
-            const hudW = (img.width / img.height) * hudH;
+            // dead-center and block the corridor. R729: the three pictures of a gun
+            // share their width and stand on the same edge, one painted pixel to one
+            // on screen, so the gun stays put and only the flame above it comes and goes.
             ctx.save();
             ctx.imageSmoothingEnabled = false;
             ctx.drawImage(img,
-                ((W - hudW) / 2 + restX + xShake + bobX) | 0,
-                (baseY - hudH + restY + recoil + bobY + swapOffset) | 0,
-                hudW | 0, hudH | 0);
+                ((W - img.width) >> 1) + restX + xShake + bobX,
+                (baseY + restY + recoil + bobY + swapOffset) - img.height);
             ctx.restore();
         } else {
             // Vector fallback
@@ -2004,11 +2001,9 @@ export class DoomEngine {
         if (this._bfgChargeT > 0 && w === p.weapons.bfg) {
             const cT = this._bfgChargeT / 30;
             const cR = 8 + cT * 28;
-            const fx = W / 2;
-            // Position above gun in the viewport, where the projectile spawns
-            // baseY is at viewport bottom; gun sprite extends ~120px up.
-            // Float orb well above gun top (~y=40 in 256x180 viewport).
-            const fy = 50 + recoil + bobY + swapOffset;
+            // At the muzzle, 98 px above the lower edge of the picture
+            const fx = W / 2 + restX + bobX;
+            const fy = baseY + restY - 112 + recoil + bobY + swapOffset;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
             // Strong alpha that pulses
@@ -2046,30 +2041,6 @@ export class DoomEngine {
             vg.addColorStop(1, '#40ff40');
             ctx.fillStyle = vg;
             ctx.fillRect(0, 0, W, VIEW_H);
-            ctx.restore();
-        }
-        // Muzzle flash — radial white-yellow burst at barrel tip. R586: the
-        // gun now rests ~restY lower and ~restX right, so the flash follows
-        // (per-weapon offsets keep their relative tuning).
-        if (p.muzzleFlash > 0) {
-            const fT = p.muzzleFlash / 5;
-            const fx = W / 2 + restX;
-            const fy = restY + ((w === p.weapons.bfg) ? baseY - 36 :
-                       (w === p.weapons.shotgun) ? baseY - 30 :
-                       (w === p.weapons.chainsaw) ? baseY - 50 :
-                       baseY - 24);
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.globalAlpha = 0.85 * fT;
-            const r = 18 * fT + 4;
-            const grad = ctx.createRadialGradient(fx, fy, 0, fx, fy, r);
-            grad.addColorStop(0, w === p.weapons.bfg ? '#a0ff80' : '#ffffff');
-            grad.addColorStop(0.4, w === p.weapons.bfg ? '#50d040' : '#ffd060');
-            grad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(fx, fy, r, 0, Math.PI * 2);
-            ctx.fill();
             ctx.restore();
         }
     }
@@ -2219,10 +2190,12 @@ export class DoomEngine {
     _raycast() {
         const ctx = this.ctx;
         const p = this.player;
+        const halfPlane = Math.tan(FOV / 2);
         for (let col = 0; col < NUM_COLS; col++) {
-            // Map column to camera plane x in [-1, 1]
+            // Map column to camera plane x in [-1, 1], evenly spaced on the picture
+            // plane like the floor and everything standing on it
             const cameraX = 2 * col / NUM_COLS - 1;
-            const rayAngle = p.angle + cameraX * (FOV / 2);
+            const rayAngle = p.angle + Math.atan(cameraX * halfPlane);
             const rayDirX = Math.cos(rayAngle);
             const rayDirY = Math.sin(rayAngle);
             // DDA setup
@@ -2248,26 +2221,30 @@ export class DoomEngine {
                 if (cell > 0 && !WALL_LIGHT[cell]?.soft && !this.doorsOpened.has(`${mapX},${mapY}`)) { hit = 1; break; }
             }
             if (!hit) { this.zbuffer[col] = 999; continue; }
-            // Perpendicular distance (avoids fisheye)
-            const dist = (side === 0)
+            // How far the ray went, for the spot it hits, and how far straight ahead
+            // that is, for height, depth and fog (avoids fisheye)
+            const reach = (side === 0)
                 ? (sideX - deltaX)
                 : (sideY - deltaY);
+            const dist = reach * Math.cos(rayAngle - p.angle);
             this.zbuffer[col] = dist;
-            // R566: clamp raised VIEW_H*4 → VIEW_H*8. Combined with the
-            // PAD=0.32 collision bump in _moveBy, players can no longer get
-            // close enough to a wall to trigger the column-clamp pinch.
-            const lineH = Math.min(VIEW_H * 8, Math.abs(VIEW_H / Math.max(0.0001, dist)));
-            const drawStart = Math.max(0, (VIEW_H - lineH) / 2 | 0);
-            const drawEnd = Math.min(VIEW_H - 1, (VIEW_H + lineH) / 2 | 0);
+            const lineH = VIEW_H / Math.max(0.0001, dist);
+            const top = (VIEW_H - lineH) / 2;
+            const drawStart = Math.max(0, Math.round(top));
+            const drawEnd = Math.min(VIEW_H, Math.round(top + lineH));
+            // Of a wall higher than the view only the middle is seen
+            const hidden = Math.max(0, -top / lineH);
             // R423e: try painted texture first. Each wall id 1..5 has a
             // doom_wall_N.png; if loaded, sample the column from it.
             // Doors share ids with wall faces added later, so the things a player
             // can use name their own painting: wood for a plain door, steel in the
             // key's color for a locked one, a blue-lit rack for the switch.
             let tex = null;
+            let effectiveCell = cell;
             const usable = USABLE_FACE[WALL_LIGHT[cell]?.kind] ? WALL_LIGHT[cell] : null;
             if (usable) {
-                tex = sprites.images?.get(USABLE_FACE[usable.kind]);
+                const used = usable.kind === 'switch' && this.doorsOpened.has(`switch_${mapX},${mapY}`);
+                tex = sprites.images?.get(USABLE_FACE[used ? 'switchUsed' : usable.kind]);
                 if (tex && (!tex.complete || tex.naturalWidth === 0)) tex = null;
             } else if (cell >= 1 && cell <= 15) {
                 // R537/R538b: procedural wall-texture variation. Map data
@@ -2276,7 +2253,6 @@ export class DoomEngine {
                 // 11 distinct wall faces mixed by deterministic hash so
                 // the same tile always looks the same but adjacent walls
                 // vary — eliminating the "TEAMWORK on repeat" feel.
-                let effectiveCell = cell;
                 if (cell === 1) {
                     const phash = ((mapX * 2654435761) ^ (mapY * 40503) ^ 0xDEADBEEF) >>> 0;
                     const r = phash % 100;
@@ -2319,8 +2295,8 @@ export class DoomEngine {
             if (tex) {
                 // Compute the hit position along the wall (0..1) for the U coord
                 let wallX;
-                if (side === 0) wallX = p.y + dist * rayDirY;
-                else            wallX = p.x + dist * rayDirX;
+                if (side === 0) wallX = p.y + reach * rayDirY;
+                else            wallX = p.x + reach * rayDirX;
                 wallX -= Math.floor(wallX);
                 let texX = (wallX * tex.width) | 0;
                 // Mirror to match how DDA hits the wall on the back side.
@@ -2331,9 +2307,10 @@ export class DoomEngine {
                 // R461: per-cell variation — hash (mapX, mapY) to permute the
                 // texture so identical adjacent tiles don't read as one
                 // repeated poster wall. Three permutations: identity,
-                // horizontal mirror, half-width offset.
+                // horizontal mirror, half-width offset. Only for the bare tiles:
+                // writing would read backwards and machines be cut in half.
                 const hash = ((mapX * 73856093) ^ (mapY * 19349663)) >>> 0;
-                const variant = usable ? 0 : hash % 3;   // a door keeps its shape
+                const variant = effectiveCell === 4 ? hash % 3 : 0;
                 if (variant === 1) texX = tex.width - texX - 1;          // mirror
                 else if (variant === 2) texX = (texX + (tex.width / 2)) % tex.width | 0;   // offset
                 // Distance fade: darken further-away walls by clipping alpha
@@ -2342,13 +2319,8 @@ export class DoomEngine {
                 ctx.imageSmoothingEnabled = false;
                 ctx.globalAlpha = 1;
                 ctx.drawImage(tex,
-                    texX, 0, 1, tex.height,
+                    texX, hidden * tex.height, 1, (1 - 2 * hidden) * tex.height,
                     col, drawStart, 1, drawEnd - drawStart);
-                if (usable && usable.kind !== 'door') {
-                    ctx.globalAlpha = 0.55;
-                    ctx.fillStyle = usable.ns;
-                    ctx.fillRect(col, drawStart, 1, drawEnd - drawStart);
-                }
                 // N/S walls slightly darker via overlay (Doom side shading)
                 if (side === 1) {
                     ctx.globalAlpha = 0.35;
@@ -2360,6 +2332,14 @@ export class DoomEngine {
                     ctx.globalAlpha = (1 - fade) * 0.8;
                     ctx.fillStyle = '#0a0a14';
                     ctx.fillRect(col, drawStart, 1, drawEnd - drawStart);
+                }
+                // The lamp shines through dark and distance: which key fits is seen from afar
+                const lampX = texX / tex.width * 128;
+                if (usable?.key && lampX >= DOOR_LAMP.x0 && lampX < DOOR_LAMP.x1) {
+                    const y0 = Math.round(top + lineH * DOOR_LAMP.y0 / 128), y1 = Math.max(y0 + 2, Math.round(top + lineH * DOOR_LAMP.y1 / 128));
+                    ctx.globalAlpha = 0.8;
+                    ctx.fillStyle = DOOR_LAMP[usable.key];
+                    ctx.fillRect(col, y0, 1, y1 - y0);
                 }
                 ctx.restore();
                 continue;
@@ -2415,6 +2395,9 @@ export class DoomEngine {
         ctx.fillStyle = '#404048';
         ctx.fillRect(leftX + leftW - 1, y + 2, 1, HUD_H - 4);
         ctx.fillRect(centerX + centerW - 1, y + 2, 1, HUD_H - 4);
+        // The results stand alone, over an empty bar: without one the room was cut off
+        // there and the gun hung down into the black.
+        if (this.game?.scene === 'stageClear') return;
 
         // --- LEFT PANEL: HP bar + ammo numeric ---
         // "HEALTH" label
@@ -2447,21 +2430,25 @@ export class DoomEngine {
         // Ammo readout for active weapon
         const w = this._activeWeapon();
         const ammoStr = w.ammo === Infinity ? '--' : String(w.ammo);
-        drawText(ctx, 'AMMO', leftX + 50, y + 4, '#a0a0b0', 1, 'left');
-        drawText(ctx, ammoStr, leftX + 50, y + 13, '#ffe070', 1, 'left');
-        drawText(ctx, w.name, leftX + 50, y + 27, '#80a0c0', 1, 'left');
+        drawText(ctx, 'AMMO', leftX + 55, y + 4, '#a0a0b0', 1, 'left');
+        drawText(ctx, ammoStr, leftX + 55, y + 13, '#ffe070', 1, 'left');
+        // Up to the divider; beside a two-digit health there is room for SAW only
+        drawText(ctx, w.name === 'CHAINSAW' && p.maxHp > 9 ? 'SAW' : w.name, leftX + 84, y + 27, '#80a0c0', 1, 'right');
 
         // --- CENTER PANEL: bloody Clippy face ---
         // R492: HP-tier face escalation. Uses extended bloody frames when
         // they're loaded; falls back to original 5-frame set otherwise.
+        // R729: by the share of his health, on every difficulty, and only ever worse.
+        const share = p.hp / p.maxHp;
         let faceKey = 'doom_face_full';
         if (p.rageFrames > 0 && p.hp <= 1) faceKey = 'doom_face_berserk'; // R492 new
         else if (p.rageFrames > 0) faceKey = 'doom_face_rage';
-        else if (p.hp <= 1) faceKey = 'doom_face_hurt3';
-        else if (p.hp <= 2) faceKey = 'doom_face_bloody_heavy'; // R492 new
-        else if (p.hp <= 3) faceKey = 'doom_face_hurt2';
-        else if (p.hp <= 4) faceKey = 'doom_face_bloody_med'; // R492 new
-        else if (p.hp <= 5) faceKey = 'doom_face_hurt1';
+        else if (share <= 2 / 6) faceKey = 'doom_face_bloody_heavy'; // R492 new
+        else if (share <= 3 / 6) faceKey = 'doom_face_bloody_med'; // R492 new
+        else if (share <= 4 / 6) faceKey = 'doom_face_hurt2';
+        else if (share <= 5 / 6) faceKey = 'doom_face_hurt1';
+        // Unhurt, he keeps an eye on both sides.
+        else if (!options.get('reducedMotion')) faceKey = { 2: 'doom_face_left', 5: 'doom_face_right' }[(this.t / 45 | 0) % 9] || faceKey;
         // Fallback chain if the new bloody frames aren't loaded yet
         const faceFallbacks = {
             doom_face_bloody_med:   'doom_face_hurt1',
@@ -2473,23 +2460,26 @@ export class DoomEngine {
             const fallback = faceFallbacks[faceKey] || 'doom_face_full';
             faceImg = sprites.images?.get(fallback);
         }
-        // Face well — slight inset panel
+        // Face well — slight inset panel, above the line of the score
         ctx.fillStyle = '#0a0612';
-        ctx.fillRect(centerX + 18, y + 2, 48, 36);
+        ctx.fillRect(centerX + 18, y + 2, 48, 31);
         ctx.fillStyle = '#403040';
         ctx.fillRect(centerX + 18, y + 2, 48, 1);
-        ctx.fillRect(centerX + 18, y + 37, 48, 1);
-        ctx.fillRect(centerX + 18, y + 2, 1, 36);
-        ctx.fillRect(centerX + 65, y + 2, 1, 36);
+        ctx.fillRect(centerX + 18, y + 32, 48, 1);
+        ctx.fillRect(centerX + 18, y + 2, 1, 31);
+        ctx.fillRect(centerX + 65, y + 2, 1, 31);
         if (faceImg?.complete && faceImg.naturalWidth > 0) {
             ctx.save();
+            ctx.beginPath();
+            ctx.rect(centerX + 19, y + 3, 46, 29);
+            ctx.clip();
             ctx.imageSmoothingEnabled = false;
-            const faceSize = 32;
-            const fx = (centerX + (centerW - faceSize) / 2) | 0;
-            const fy = y + (HUD_H - faceSize) / 2 | 0;
+            // Each face at its own size (28 or 32), its middle in the middle
+            const fx = centerX + ((centerW - faceImg.width) >> 1);
+            const fy = y + 17 - (faceImg.height >> 1);
             // R667: face-panel hurt jitter respects reduced-motion.
             const shake = (p.iframes > 50 && !options.get('reducedMotion')) ? ((Math.random() - 0.5) * 2) | 0 : 0;
-            ctx.drawImage(faceImg, fx + shake, fy + shake, faceSize, faceSize);
+            ctx.drawImage(faceImg, fx + shake, fy + shake);
             // R496: white hit-flash overlay during first 8 frames of iframes
             // so each damage event visibly pops on the face panel.
             const flashFrames = 8;
@@ -2497,7 +2487,7 @@ export class DoomEngine {
                 const t = (p.iframes - (60 - flashFrames)) / flashFrames;
                 ctx.globalAlpha = t * 0.6;
                 ctx.fillStyle = '#ffffff';
-                ctx.fillRect(fx + shake, fy + shake, faceSize, faceSize);
+                ctx.fillRect(centerX + 19, y + 3, 46, 29);
                 ctx.globalAlpha = 1;
             }
             ctx.restore();
@@ -2519,7 +2509,7 @@ export class DoomEngine {
         // Score readout — pulses yellow→white when actively counting up
         const counting = this._hudScore < realScore;
         const scoreCol = counting ? '#ffffff' : '#ffe070';
-        drawText(ctx, `${this._hudScore | 0}`, centerX + centerW / 2, y + HUD_H - 4, scoreCol, 1, 'center');
+        drawText(ctx, `${this._hudScore | 0}`, centerX + centerW / 2, y + 33, scoreCol, 1, 'center');
 
         // --- RIGHT PANEL: keycards (top row) + weapon slots (bottom row) ---
         drawText(ctx, 'KEYS', rightX + 4, y + 4, '#a0a0b0', 1, 'left');
@@ -2592,8 +2582,14 @@ export class DoomEngine {
                 ctx.restore();
             }
         }
-        // Stage name — top edge of HUD strip, full width centered
-        drawTextOutlined(ctx, this.data.name || 'FLOOR 11', W / 2, y - 8, '#ffe070', '#000000', 1, 'center');
+        // Stage name — top edge of HUD strip, full width centered, for the first
+        // three seconds after the opening shot (90 frames). Then the gun has the place.
+        if (this.t < 270 && this._introT <= 0) {
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, (270 - this.t) / 60);
+            drawTextOutlined(ctx, this.data.name || 'FLOOR 11', W / 2, y - 8, '#ffe070', '#000000', 1, 'center');
+            ctx.restore();
+        }
     }
 
     // R498: tiny corner radar — shows walls + entities within RADAR_TILES
@@ -2732,7 +2728,7 @@ export class DoomEngine {
         ctx.fillRect(0, 0, W, H);
         // Fit map to viewport (leave 16px padding all sides; HUD strip stays
         // exposed at bottom so weapon row + HP read while map is open)
-        const padT = 18, padL = 8, padR = 8, padB = HUD_H + 4;
+        const padT = 24, padL = 8, padR = 8, padB = HUD_H + 8;
         const availW = W - padL - padR;
         const availH = H - padT - padB;
         const SIZE = Math.max(2, Math.min((availW / this.mapW) | 0, (availH / this.mapH) | 0));
@@ -2741,7 +2737,7 @@ export class DoomEngine {
         const ox = padL + (availW - mapPxW) / 2 | 0;
         const oy = padT + (availH - mapPxH) / 2 | 0;
         // Title
-        drawText(ctx, 'AUTOMAP', W / 2, 4, '#ffe070', 1, 'center');
+        drawText(ctx, 'AUTOMAP', W / 2, 3, '#ffe070', 1, 'center');
         drawText(ctx, `${prompt('shield')} TO CLOSE`, W / 2, H - HUD_H - 6, '#a0a0b0', 1, 'center');
         // Walls — DOOM-style outlines instead of fill blocks so adjacent
         // walls don't merge into a solid blob. Draw each wall tile's
@@ -2824,8 +2820,8 @@ export class DoomEngine {
         ctx.moveTo(ppx, ppy);
         ctx.lineTo(ppx + Math.cos(p.angle) * 10, ppy + Math.sin(p.angle) * 10);
         ctx.stroke();
-        // Legend
-        let lx = 6, ly = H - HUD_H - 24;
+        // Legend, on its own line under the title and clear of the maze
+        let lx = 26, ly = 14;
         const swatch = (label, color) => {
             ctx.fillStyle = color;
             ctx.fillRect(lx, ly, 4, 4);
@@ -2835,5 +2831,7 @@ export class DoomEngine {
         swatch('YOU', '#ffe070');
         swatch('BOSS', '#ff80ff');
         swatch('KEY', '#4080ff');
+        swatch('ENEMY', '#ff4040');
+        swatch('ITEM', '#40c050');
     }
 }

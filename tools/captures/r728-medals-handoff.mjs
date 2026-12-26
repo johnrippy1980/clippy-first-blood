@@ -23,7 +23,7 @@ await page.route('**/api/runs**', (route) => route.fulfill({ json: { ok: true, v
 // Keep a copy of every string the game draws, to read the panels as a player does.
 await page.route('**/src/pixelfont.js', async (route) => {
     const r = await route.fetch();
-    const log = "\n if (globalThis.__text && ctx.canvas.id === 'screen') globalThis.__text.push({ s: String(s).toUpperCase(), x });";
+    const log = "\n if (globalThis.__text && ctx.canvas.id === 'screen') globalThis.__text.push({ s: String(s).toUpperCase(), x, y });";
     await route.fulfill({ response: r, body: (await r.text()).replace(/(export function drawText(?:Outlined)?\([^{]*\{)/g, `$1${log}`) });
 });
 const setup = () => page.evaluate(async () => {
@@ -124,17 +124,16 @@ const fewer = { 10: 'NO DMG', 18: 'NO DMG+ALL FOES', 23: 'NO DMG', 16: 'NO DMG+S
 const wrong = Object.keys(secret.offers).filter((n) => secret.offers[n] !== (fewer[n] || 'NO DMG+ALL FOES+SECRET'));
 check('a stage only shows medals it can give', !wrong.length, wrong.map((n) => `stage ${n}: ${secret.offers[n]}`).join('; ') || 'all 11 panels');
 
-// A first clear without damage: GHOST and BLOCK CLEARED unlock together, and
-// their strip of icons is drawn over the middle of the medal row.
-const strip = await page.evaluate(async () => {
-    const { textWidth } = await import('/src/pixelfont.js');
-    const g = window.__game;
+// A first clear without damage: GHOST and BLOCK CLEARED unlock together. Until R729
+// their strip of icons was drawn over the middle of the medal row; now they take
+// turns in the box below it.
+const strip = await page.evaluate(() => {
     newRun(); enter(23); window.__achievements.unlocked.clear();
     const { row } = clearAndRead(), t = readScreen();
-    const medal = t.find((e) => e.s === 'NO DMG'), news = t.find((e) => /^\+\d+ UNLOCKED$/.test(e.s));
-    return { row: row['NO DMG'], news: news?.s, gap: medal && news ? Math.abs(medal.x - news.x) - (textWidth(medal.s) + textWidth(news.s)) / 2 : null };
+    const medal = t.find((e) => e.s === 'NO DMG'), news = t.find((e) => /^NEW: .+\/\d$/.test(e.s));
+    return { row: row['NO DMG'], news: news?.s, gap: medal && news ? news.y - (medal.y + 7) : null };
 });
-check('an earned medal is not hidden by the new trophies', strip.row === 'earned' && strip.gap >= 0, JSON.stringify(strip));
+check('an earned medal is not hidden by the new trophies', strip.row === 'earned' && strip.gap > 0, JSON.stringify(strip));
 
 await boot();
 check('the SECRET medal survives a reload', await page.evaluate(() => window.__achievements.stats.stageMedals[2]?.secret === true));
@@ -225,7 +224,8 @@ const others = await page.evaluate(() => {
 check('BEAT THE CLOCK and GAUNTLET RIDER unlock', others.time_trial && others.boss_rush_mode, JSON.stringify(others));
 check('UNTOUCHABLE and SPEEDRUNNER need a run from the start', others.warped === 'true,false,false' && others.real === 'true,true', `picked: ${others.warped}; full run: ${others.real}`);
 
-// Stage Select draws the same medals: three slots, two or one.
+// Stage Select draws the same medals: three slots, two or one. Since R729 they are
+// pips in the top right corner of a tile, an empty one a small grey frame.
 const tiles = await page.evaluate(() => {
     const g = window.__game;
     newRun(); window.__achievements.unlocked.add('clear_game');
@@ -233,8 +233,8 @@ const tiles = await page.evaluate(() => {
     const ids = g._stageSelectList(), out = {};
     for (const n of [1, 6, 10, 13, 16]) {
         g.scene = 'stageSelect'; g.stageSelectIndex = ids.indexOf(n); g.stageSelectScroll = 0; step(1); g.render();
-        const i = g.stageSelectIndex, tx = Math.round((256 - 4 * 58 - 12) / 2 + (i % 4) * 62), ty = 30 + (Math.floor(i / 4) - g.stageSelectScroll) * 56;
-        out[n] = [0, 1, 2].filter((s) => { const [r, gr, b] = g.ctx.getImageData(tx + 6 + s * 14 + 4, ty + 50 - 8, 1, 1).data; return r === 0x3a && gr === 0x2a && b === 0x3a; }).length;
+        const i = g.stageSelectIndex, tx = Math.round((256 - 4 * 58 - 12) / 2 + (i % 4) * 62), ty = 26 + (Math.floor(i / 4) - g.stageSelectScroll) * 54;
+        out[n] = [0, 1, 2].filter((s) => { const [r, gr, b] = g.ctx.getImageData(tx + 58 - 8 - s * 7, ty + 4, 1, 1).data; return r === 0x4a && gr === 0x3a && b === 0x54; }).length;
     }
     return out;
 });

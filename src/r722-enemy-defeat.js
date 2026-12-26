@@ -35,6 +35,7 @@ export class EnemyDefeatSprites {
             cx: enemy.x + enemy.w / 2,
             groundY: enemy.y + enemy.h,
             facing: enemy.facing,
+            front: !!enemy._inFront,        // of the hiding spot it fell in, as it was drawn alive
             age: 0,
         });
         return true;
@@ -46,8 +47,9 @@ export class EnemyDefeatSprites {
         }
     }
 
-    draw(ctx, camera, registry, reducedMotion = false) {
+    draw(ctx, camera, registry, reducedMotion = false, front = false) {
         for (const entry of this.entries) {
+            if (entry.front !== front) continue;
             // Reduced motion uses one still wreck with the same short lifetime.
             const frame = !reducedMotion && entry.age < 8 ? 1 : 2;
             const key = `defeat_${entry.type}_${frame}`;

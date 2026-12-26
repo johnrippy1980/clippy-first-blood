@@ -14,6 +14,7 @@ import { R724_PROJECTILE_MANIFEST } from './r724-projectile-data.js';
 import { R725_HAZARD_MANIFEST } from './r725-hazard-art.js';
 import { R725_DOOM_DEFEAT_MANIFEST } from './r725-doom-defeat-data.js';
 import { R722_ENEMY_DEFEAT_MANIFEST } from './r722-enemy-defeat.js';
+import { addressOf } from './version.js';
 
 // How pictures download. Enough lanes to fill a fast connection, few enough
 // that one file is never stuck behind a hundred others on a slow one. Art that
@@ -25,6 +26,14 @@ const ATTEMPTS = 4;
 const STALL_MS = 25000;
 
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// Pictures being unpacked at this moment; SpriteSet.blank() says why that matters.
+const unpacking = new WeakSet();
+function unpack(img) {
+    unpacking.add(img);
+    const over = () => { unpacking.delete(img); };
+    return img.decode().then(over, over);
+}
 
 // One try at one picture. Resolves to a decoded image, or null.
 function fetchImage(url, { idle = false, later = false } = {}) {
@@ -45,7 +54,7 @@ function fetchImage(url, { idle = false, later = false } = {}) {
             clearTimeout(timer);
             if (later || !img.decode || document.hidden) { finish(true); return; }
             timer = setTimeout(() => finish(true), 2000);
-            img.decode().then(() => finish(true), () => finish(true));
+            unpack(img).then(() => finish(true));
         };
         img.onerror = () => finish(false);
         if (idle) img.fetchPriority = 'low';
@@ -128,6 +137,18 @@ class SpriteSet {
         return off;
     }
 
+    // Safari draws nothing from a picture while it is unpacking it, and what is made out
+    // of one in that moment comes out empty. Whoever keeps a copy asks here first.
+    blank(name) {
+        const img = this.images.loaded(name) ? this.images.get(name) : null;
+        if (!img || !unpacking.has(img)) return false;
+        const c = (this._probe ||= document.createElement('canvas'));
+        c.width = c.height = 16;      // this also wipes it
+        const g = c.getContext('2d', { willReadFrequently: true });
+        g.drawImage(img, 0, 0, 16, 16);
+        return g.getImageData(0, 0, 16, 16).data.every((v) => !v);
+    }
+
     // Get-or-bake. Returns null if the source sprite isn't loaded.
     silhouette(name, color) {
         if (!this.images.has(name)) return null;
@@ -135,9 +156,57 @@ class SpriteSet {
         let canv = this._silhouettes.get(key);
         if (!canv) {
             canv = this._bakeSilhouette(name, color);
-            if (canv) this._silhouettes.set(key, canv);
+            if (canv && !this.blank(name)) this._silhouettes.set(key, canv);
         }
         return canv;
+    }
+
+    // Only the outline of a sprite, one pixel wide and in one colour, on the sides named
+    // in `sides` ('l', 'r', 't', 'b', as painted). For light that catches an edge without
+    // washing over the picture; gaps inside the figure stay dark. Cached like silhouettes.
+    edge(name, color, sides) {
+        const key = `${name}::edge ${sides} ${color}`;
+        let canv = this._silhouettes.get(key);
+        const img = canv ? null : this.images.get(name);
+        if (canv || !img) return canv || null;
+        const w = img.width, h = img.height;
+        canv = document.createElement('canvas');
+        canv.width = w; canv.height = h;
+        const c = canv.getContext('2d', { willReadFrequently: true });
+        c.drawImage(img, 0, 0);
+        let px;
+        try { px = c.getImageData(0, 0, w, h).data; } catch { return null; }   // Safari, short of memory: no light this time
+        const solid = (x, y) => x >= 0 && y >= 0 && x < w && y < h && px[(y * w + x) * 4 + 3] > 110;
+        // Outside is what can be reached from the border without crossing the figure.
+        const outside = new Uint8Array((w + 2) * (h + 2)), walk = [[-1, -1]];
+        while (walk.length) {
+            const [x, y] = walk.pop(), at = (y + 1) * (w + 2) + x + 1;
+            if (x < -1 || y < -1 || x > w || y > h || outside[at] || solid(x, y)) continue;
+            outside[at] = 1;
+            walk.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+        }
+        const step = { l: -1, r: 1, t: -(w + 2), b: w + 2 };
+        c.clearRect(0, 0, w, h);
+        c.fillStyle = color;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const at = (y + 1) * (w + 2) + x + 1;
+            if (solid(x, y) && [...sides].some((s) => outside[at + step[s]])) c.fillRect(x, y, 1, 1);
+        }
+        if (!this.blank(name)) this._silhouettes.set(key, canv);
+        return canv;
+    }
+
+    // `sides` as seen on screen; a mirrored sprite swaps left and right by itself.
+    drawEdge(ctx, name, color, sides, x, y, flipH = false) {
+        const canv = this.edge(name, color, flipH ? sides.replace(/[lr]/g, (s) => (s === 'l' ? 'r' : 'l')) : sides);
+        if (!canv) return false;
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(Math.round(x) + (flipH ? canv.width : 0), Math.round(y));
+        if (flipH) ctx.scale(-1, 1);
+        ctx.drawImage(canv, 0, 0);
+        ctx.restore();
+        return true;
     }
 
     // Draw a pre-baked silhouette at (x, y). Mirrors the public `draw`
@@ -159,9 +228,28 @@ class SpriteSet {
         return true;
     }
 
+    // A soft round light to be drawn with 'lighter': `color` in the middle, nothing at
+    // the rim. The canvas is 2r x 2r.
+    halo(color, r) {
+        const key = `halo ${color} ${r}`;
+        let canv = this._silhouettes.get(key);
+        if (!canv) {
+            canv = document.createElement('canvas');
+            canv.width = canv.height = r * 2;
+            const c = canv.getContext('2d'), grad = c.createRadialGradient(r, r, 0, r, r, r);
+            for (const [at, a] of [[0, 1], [0.35, 0.62], [0.7, 0.18], [1, 0]]) {
+                grad.addColorStop(at, color + Math.round(a * 255).toString(16).padStart(2, '0'));
+            }
+            c.fillStyle = grad;
+            c.fillRect(0, 0, r * 2, r * 2);
+            this._silhouettes.set(key, canv);
+        }
+        return canv;
+    }
+
     // Make pictures known without downloading them.
     register(manifest, basePath) {
-        for (const [name, file] of Object.entries(manifest)) this._files.set(name, `${basePath}/${file}`);
+        for (const [name, file] of Object.entries(manifest)) this._files.set(name, addressOf(`${basePath}/${file}`));
     }
 
     get names() { return [...this._files.keys()]; }
@@ -169,11 +257,15 @@ class SpriteSet {
     // Fetch pictures by name; already loaded ones cost nothing. Resolves when
     // each has loaded or used up its attempts. `idle` marks art that is only
     // being fetched ahead of time, `later` art that is not needed for a while.
-    load(names, { idle = false, later = false } = {}) {
-        return Promise.all([...new Set(names)].map((name) => {
+    load(names, { idle = false, later = false, first = false } = {}) {
+        const wanted = new Set(names);
+        const all = Promise.all([...wanted].map((name) => {
             this._failed.delete(name);       // asking again is a fresh start
             return this._fetch(name, idle || later, later);
         }));
+        // What a chosen stage waits for goes before what the title still asks for.
+        if (first) this._queue.sort((a, b) => wanted.has(b.name) - wanted.has(a.name));
+        return all;
     }
 
     loadAll(manifest, basePath) {
@@ -201,7 +293,7 @@ class SpriteSet {
     _fetch(name, idle = false, later = false) {
         if (this.images.loaded(name)) {
             // Fetched long ago and needed now: unpack it before it is drawn.
-            if (!idle) this.images.get(name).decode?.().catch(() => {});
+            if (!idle && this.images.get(name).decode) unpack(this.images.get(name));
             return Promise.resolve(true);
         }
         const src = this._files.get(name);
@@ -338,13 +430,13 @@ class SpriteSet {
     // cost half a second on a fast machine, nearly all of it on backdrops that
     // never use the answer.
     anchorOf(name) {
-        if (!this.anchorX.has(name) && this.images.loaded(name)) this.anchorX.set(name, this._computeAnchorX(this.images.get(name), name));
+        if (!this.anchorX.has(name) && this.images.loaded(name) && !this.blank(name)) this.anchorX.set(name, this._computeAnchorX(this.images.get(name), name));
         return this.anchorX.get(name) || 0;
     }
 
     // The painted part of a sprite, or null if it is not loaded.
     boundsOf(name) {
-        if (!this.bounds.has(name) && this.images.loaded(name)) this._computeAnchorX(this.images.get(name), name);
+        if (!this.bounds.has(name) && this.images.loaded(name) && !this.blank(name)) this._computeAnchorX(this.images.get(name), name);
         return this.bounds.get(name) || null;
     }
 
@@ -356,17 +448,70 @@ class SpriteSet {
         const small = `${name}@${factor}`;
         if (!this.images.loaded(small)) {
             const img = this.images.get(name);
-            if (!img) return name;
+            if (!img || this.blank(name)) return name;
             const copy = document.createElement('canvas');
             copy.width = Math.round(img.width * factor);
             copy.height = Math.round(img.height * factor);
             const c = copy.getContext('2d');
             c.imageSmoothingQuality = 'high';
             c.drawImage(img, 0, 0, copy.width, copy.height);
+            // Solid or clear, like the art itself: half-clear edges look blurred.
+            try {
+                const px = c.getImageData(0, 0, copy.width, copy.height);
+                for (let i = 3; i < px.data.length; i += 4) px.data[i] = px.data[i] > 120 ? 255 : 0;
+                c.putImageData(px, 0, 0);
+            } catch { /* unreadable canvas: keep the soft edge */ }
             this.images.set(small, copy);
             this.dims.set(small, { w: copy.width, h: copy.height });
         }
         return small;
+    }
+
+    // A large painting reduced once to the size it is shown at, to be drawn 1:1.
+    // Every step halves the picture, so each painted pixel counts: shrinking a
+    // 1536 px painting to 256 px in one go only looks at a few of them and turns
+    // fine paintwork into sand. `crop` ({x,y,w,h}, in painting pixels) takes a
+    // part of it. Returns null until the painting has arrived.
+    fitted(name, w, h, crop = null) {
+        w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
+        const key = `${name}@${w}x${h}${crop ? `:${crop.x},${crop.y},${crop.w},${crop.h}` : ''}`;
+        if (this.images.loaded(key)) return this.images.get(key);
+        const img = this.images.get(name);
+        if (!img) return null;
+        const c = crop || { x: 0, y: 0, w: img.width, h: img.height };
+        let from = img, sx = c.x, sy = c.y, sw = c.w, sh = c.h;
+        for (;;) {
+            const tw = Math.max(w, Math.ceil(sw / 2)), th = Math.max(h, Math.ceil(sh / 2));
+            const step = document.createElement('canvas');
+            step.width = tw; step.height = th;
+            const g = step.getContext('2d');
+            g.imageSmoothingEnabled = true;
+            g.imageSmoothingQuality = 'high';
+            g.drawImage(from, sx, sy, sw, sh, 0, 0, tw, th);
+            from = step; sx = 0; sy = 0; sw = tw; sh = th;
+            if (tw === w && th === h) break;
+        }
+        if (this.blank(name)) return from;
+        this.images.set(key, from);
+        this.dims.set(key, { w, h });
+        return from;
+    }
+
+    // A soft round light, baked once per colour and size: strongest in the middle,
+    // nothing at its rim. Meant to be added on top ('lighter').
+    glow(r, g, b, radius) {
+        const key = `glow@${r},${g},${b},${radius}`;
+        if (this.images.loaded(key)) return this.images.get(key);
+        const c = document.createElement('canvas');
+        c.width = c.height = radius * 2;
+        const x = c.getContext('2d'), light = x.createRadialGradient(radius, radius, 0, radius, radius, radius);
+        light.addColorStop(0, `rgba(${r},${g},${b},0.6)`);
+        light.addColorStop(0.45, `rgba(${r},${g},${b},0.2)`);
+        light.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        x.fillStyle = light;
+        x.fillRect(0, 0, radius * 2, radius * 2);
+        this.images.set(key, c);
+        return c;
     }
 
     has(name) { return this.images.has(name); }
@@ -403,6 +548,25 @@ export const sprites = new SpriteSet();
 // and story pages. Loaded lazily, drawn full-width with letterboxing.
 export const SCENE_MANIFEST = {
     'title_bg':     'scene_title.webp',
+    // R729: the painted name of the game, and a small one for the main menu.
+    'title_logo':       'title_logo.webp',
+    'title_logo_small': 'title_logo_small.webp',
+    // R729: Clippy on his reply card before every boss, with the gun he carries.
+    'clippy_card_MG':       'clippy_card_mg.webp',
+    'clippy_card_SHOTGUN':  'clippy_card_shotgun.webp',
+    'clippy_card_SPREAD':   'clippy_card_spread.webp',
+    'clippy_card_LASER':    'clippy_card_laser.webp',
+    'clippy_card_FLAME':    'clippy_card_flame.webp',
+    'clippy_card_HOMING':   'clippy_card_homing.webp',
+    'clippy_card_THUNDER':  'clippy_card_thunder.webp',
+    'clippy_card_CHAINSAW': 'clippy_card_chainsaw.webp',
+    // R729: the six relics, for the choice between stages.
+    'relic_glassEdge':   'relic_glass_edge.webp',
+    'relic_hairTrigger': 'relic_hair_trigger.webp',
+    'relic_adrenaline':  'relic_adrenaline.webp',
+    'relic_juggernaut':  'relic_juggernaut.webp',
+    'relic_berserker':   'relic_berserker.webp',
+    'relic_featherfoot': 'relic_featherfoot.webp',
     'story_fired':  'scene_story_fired.webp',
     'story_home':   'scene_story_1_home.webp',
     'story_bomb':   'scene_story_2_bomb.webp',
@@ -584,36 +748,40 @@ export const BG_MANIFEST = {
     'bg_sewer_lab':  'bg_sewer_lab.webp',
     // R472: FPS-stage 19 segment-3/4 backdrop — deep clone-grow corridor
     'bg_spindler_core_lab': 'bg_spindler_core_lab.webp',
+    // R729: stage 6, third room: part of card_doom_floor11 with nobody in the lift
+    'bg_office_lift': 'bg_office_lift.webp',
     // Ground tile bitmaps — used by level.js to texture solid blocks. Sampled.
-    'ground_jungle':     'ground_jungle.webp',
-    'ground_breakroom':  'ground_breakroom.webp',
-    'ground_serverroom': 'ground_serverroom.webp',
-    'ground_boardroom':  'ground_boardroom.webp',
-    'ground_keynote':    'ground_keynote.webp',
-    'ground_founder':    'ground_founder.webp',
-    'ground_cloud':      'ground_cloud.webp',
+    'ground_jungle':     'stage/ground_jungle.webp',
+    'ground_breakroom':  'stage/ground_breakroom.webp',
+    'ground_serverroom': 'stage/ground_serverroom.webp',
+    'ground_boardroom':  'stage/ground_boardroom.webp',
+    'ground_keynote':    'stage/ground_keynote.webp',
+    'ground_founder':    'stage/ground_founder.webp',
+    'ground_cloud':      'stage/ground_cloud.webp',
     // R311: painted ground tilesets for previously-procedural themes
-    'ground_sewer':      'ground_sewer.webp',
-    'ground_reality':    'ground_reality.webp',
-    'ground_apocalypse': 'ground_apocalypse.webp',
+    'ground_sewer':      'stage/ground_sewer.webp',
+    'ground_reality':    'stage/ground_reality.webp',
+    'ground_apocalypse': 'stage/ground_apocalypse.webp',
     // R311: painted platform tile strips (top-of-strip = playable surface)
-    'plat_jungle':       'plat_jungle.webp',
-    'plat_sewer':        'plat_sewer.webp',
-    'plat_founder':      'plat_founder.webp',
-    'plat_keynote':      'plat_keynote.webp',
+    'plat_jungle':       'stage/plat_jungle.webp',
+    'plat_sewer':        'stage/plat_sewer.webp',
+    'plat_founder':      'stage/plat_founder.webp',
+    'plat_keynote':      'stage/plat_keynote.webp',
     // R320: remaining platform strips. Every theme now painted.
-    'plat_breakroom':    'plat_breakroom.webp',
-    'plat_serverroom':   'plat_serverroom.webp',
-    'plat_boardroom':    'plat_boardroom.webp',
-    'plat_cloud':        'plat_cloud.webp',
-    'plat_reality':      'plat_reality.webp',
+    'plat_breakroom':    'stage/plat_breakroom.webp',
+    'plat_serverroom':   'stage/plat_serverroom.webp',
+    'plat_boardroom':    'stage/plat_boardroom.webp',
+    'plat_cloud':        'stage/plat_cloud.webp',
+    'plat_reality':      'stage/plat_reality.webp',
+    'plat_apocalypse':   'stage/plat_apocalypse.webp',
     // r108 universal tile sprites — painted via Local Howl, processed
     // through process-v2-sprites.py. Render branches in level.js prefer
     // these when loaded and fall back to the procedural fillRect path
     // otherwise, so missing assets are non-fatal during boot.
-    'tile_ladder':       'tile_ladder.webp',
-    'tile_spike':        'tile_spike.webp',
-    'tile_crate':        'tile_crate.webp',
+    'tile_ladder':       'stage/tile_ladder.png',
+    'tile_ladder_steel': 'stage/tile_ladder_steel.png',
+    'tile_spike':        'stage/tile_spike.png',
+    'tile_crate':        'stage/tile_crate.png',
     'tile_door':         'tile_door.webp',
     // R652: auto-lower lift — the moving deck car + the tileable shaft rail it
     // descends along. Painted via Local Howl (Lift-STL), keyed white→alpha by
@@ -625,8 +793,22 @@ export const BG_MANIFEST = {
     // render so the way to the next stage reads as a real door/portal, not a
     // glowing spot. Painted via Local Howl (Lift-STL), keyed white→alpha by
     // tools/process-r653-exit.py. level.js base-anchors it on the EXIT tile.
-    'tile_exit':         'tile_exit.webp',
+    'tile_exit':         'stage/tile_exit.png',
 };
+
+// R729: the backdrops as the stages show them: joined so that they repeat without
+// a cut, 224px high, made by tools/process-r729-stages.py. The paintings above are
+// still there for cards, corridors and intros. `loopOf` gives the name to draw.
+const LOOPS = ['bg_jungle', 'bg_breakroom', 'bg_serverroom', 'bg_boardroom', 'bg_keynote', 'bg_founder', 'bg_cloud',
+    'bg_sewer', 'bg_sewer_lab', 'bg_apocalypse', 'bg_apocalypse_street', 'bg_apocalypse_crater', 'bg_arena_copier',
+    'bg_arena_shredder', 'bg_arena_cad', 'bg_arena_boardroom', 'bg_arena_keynote', 'bg_arena_founder',
+    'bg_arena_spindler', 'bg_arena_algorithm', 'bg_arena_jobs'];
+const DARK_LOOPS = ['bg_jungle', 'bg_breakroom', 'bg_serverroom', 'bg_boardroom', 'bg_keynote', 'bg_founder',
+    'bg_apocalypse', 'bg_apocalypse_street'];
+for (const n of [...LOOPS, ...DARK_LOOPS.map((n) => `${n}_dark`)]) BG_MANIFEST[`${n}_loop`] = `loop/${n}.webp`;
+BG_MANIFEST.bg_reality_loop = 'loop/bg_reality_distortion.webp';
+BG_MANIFEST.boss_intro_GAUNTLET_loop = 'loop/boss_intro_bossrush.webp';
+export const loopOf = (name) => (BG_MANIFEST[`${name}_loop`] ? `${name}_loop` : name);
 
 // Manifest: what we expect on disk. Missing files are non-fatal.
 // v2_*.png frames come from the new title-art-quality batch generated via
@@ -673,16 +855,29 @@ export const CLIPPY_MANIFEST = {
     'clippy_back_run_2': 'clippy_back_run_2.png',
     'clippy_back_run_3': 'clippy_back_run_3.png',
     'clippy_back_run_4': 'clippy_back_run_4.png',
+    // R729: the heroes from behind in the corridors, cut at the platform stages' size
+    // with the body in the middle of every picture (tools/process-r729-corridor.py).
+    'r729_back_clippy_idle':  'r729/corridor/clippy_idle.png',
+    'r729_back_clippy_run_1': 'r729/corridor/clippy_run_1.png',
+    'r729_back_clippy_run_2': 'r729/corridor/clippy_run_2.png',
+    'r729_back_clippy_run_3': 'r729/corridor/clippy_run_3.png',
+    'r729_back_clippy_run_4': 'r729/corridor/clippy_run_4.png',
+    'r729_back_clippy_jump':  'r729/corridor/clippy_jump.png',
+    'r729_back_clippy_hurt':  'r729/corridor/clippy_hurt.png',
+    'r729_back_clippy_down':  'r729/corridor/clippy_down.png',
+    'r729_back_bonzi_idle':   'r729/corridor/bonzi_idle.png',
+    'r729_back_bonzi_run_1':  'r729/corridor/bonzi_run_1.png',
+    'r729_back_bonzi_run_2':  'r729/corridor/bonzi_run_2.png',
     // R711: Clippy victory pose — game-complete cameo (see _drawGameComplete).
     'clippy_victory':    'clippy_victory.png',
     // R264: FPS-arena enemy sprites — Dr. Spindler's lab theme.
     'lab_turret':        'lab_turret.png',
-    'lab_grunt':         'lab_grunt.png',
+    'lab_grunt':         'r729/corridor/lab_runner.png',       // strip: 14 to 34 px tall, see _drawGrunts
     'lab_shield':        'lab_shield.png',
     'lab_core':          'lab_core.png',
     // R268: FPS-arena enemy sprites + backdrop — Ballmer office theme.
     'office_turret':     'office_turret.png',     // wall-mounted fax machine
-    'office_grunt':      'office_grunt.png',      // suit grunt w/ floppy disk
+    'office_grunt':      'r729/corridor/office_runner.png',    // suit with a monitor to throw, strip
     'office_drone':      'office_drone.png',      // desk-lamp shield drone
     'boss_ballmer_fps':  'boss_ballmer_fps.png',  // Ballmer w/ chair (core boss)
     'bg_office':         'bg_office.webp',         // corridor backdrop
@@ -694,7 +889,7 @@ export const CLIPPY_MANIFEST = {
     // R472: FPS-stage 9 segment-3 backdrop — backstage dark theater
     'bg_keynote_backstage':     'bg_keynote_backstage.webp',
     'keynote_turret':      'keynote_turret.png',
-    'keynote_grunt':       'keynote_grunt.png',
+    'keynote_grunt':       'r729/corridor/keynote_runner.png', // strip
     'keynote_drone':       'keynote_drone.png',
     'boss_gates_fps':      'boss_gates_fps.png',
     // R301: super-secret Mecha-Gates stage — post-apocalypse final boss.
@@ -702,13 +897,38 @@ export const CLIPPY_MANIFEST = {
     // R362: dark companion for the apocalypse rubble bg (stage 21
     // helicopter chase). Same cross-fade model as bg_apocalypse_street.
     'bg_apocalypse_dark':       'bg_apocalypse_dark.webp',
-    'boss_mecha_gates':    'boss_mecha_gates.png',
+    // R729: the brawls (tools/process-r729-brawler.py), every figure at the one size it
+    // is drawn at: how scavengers, bruisers and drones go down, what is left of a
+    // machine, the helicopter, Ballmer in his suit and the pilot of MECHA-GATES. Pictures
+    // that replace older ones have new file names: browsers keep the old files for a day.
+    'r729_scavenger_fall':  'r729_scavenger_fall.png',
+    'r729_scavenger_down':  'r729_scavenger_down.png',
+    'r729_brawler_fall':    'r729_brawler_fall.png',
+    'r729_brawler_down':    'r729_brawler_down.png',
+    'r729_drone_down':      'r729_drone_down.png',
+    'r729_scrap':           'r729_scrap.png',
+    'r729_chopper_1':       'r729_chopper_1.png',
+    'r729_chopper_2':       'r729_chopper_2.png',
+    'r729_ballmer':         'r729_ballmer.png',
+    'r729_ballmer_step':    'r729_ballmer_step.png',
+    'r729_ballmer_fire':    'r729_ballmer_fire.png',
+    'r729_ballmer_hurt':    'r729_ballmer_hurt.png',
+    'r729_pilot':           'r729_pilot.png',
+    'r729_pilot_step':      'r729_pilot_step.png',
+    'r729_pilot_fire':      'r729_pilot_fire.png',
+    'r729_pilot_hurt':      'r729_pilot_hurt.png',
+    'r729_pilot_death':     'r729_pilot_death.png',
+    // The wreck at the very front of the burning street, laid over the fighters
+    'r729_street_front':      'r729_street_front.png',
+    'r729_street_front_dark': 'r729_street_front_dark.png',
+    'r729_brawl_bits':      'r729_brawl_bits.png',      // hit stars, enemy shot, disc, rubble, the new gun
+    'boss_mecha_gates':    'r729_mecha_gates_1.png',
     // R366: painted multi-frame sprite sheets for beat-em-up enemies.
     // Generated via Local Howl gpt-image-2 + sliced to individual
     // frames. Renderer cycles 1→2(→3) based on enemy._animT.
-    'boss_mecha_gates_1':  'boss_mecha_gates_1.png',
-    'boss_mecha_gates_2':  'boss_mecha_gates_2.png',
-    'boss_mecha_gates_3':  'boss_mecha_gates_3.png',
+    'boss_mecha_gates_1':  'r729_mecha_gates_1.png',
+    'boss_mecha_gates_2':  'r729_mecha_gates_2.png',
+    'boss_mecha_gates_3':  'r729_mecha_gates_3.png',
     // R306: beat-em-up Mecha Approach enemy sprites + street backdrop.
     'bg_apocalypse_street':      'bg_apocalypse_street.webp',
     // R362: dark-variant — same composition, lit windows dimmed + fires
@@ -716,18 +936,18 @@ export const CLIPPY_MANIFEST = {
     // renderer so windows flicker + fires pulse on the ACTUAL painted
     // pixel positions (not random vector overlays).
     'bg_apocalypse_street_dark': 'bg_apocalypse_street_dark.webp',
-    'scavenger':            'scavenger.png',
-    'scavenger_1':          'scavenger_1.png',
-    'scavenger_2':          'scavenger_2.png',
-    'scavenger_3':          'scavenger_3.png',
-    'drone':                'drone.png',
-    'drone_1':              'drone_1.png',
-    'drone_2':              'drone_2.png',
-    'helicopter':           'helicopter.png',
-    'brawler':              'brawler.png',
-    'brawler_1':            'brawler_1.png',
-    'brawler_2':            'brawler_2.png',
-    'brawler_3':            'brawler_3.png',
+    'scavenger':            'r729_scavenger_1.png',
+    'scavenger_1':          'r729_scavenger_1.png',
+    'scavenger_2':          'r729_scavenger_2.png',
+    'scavenger_3':          'r729_scavenger_3.png',
+    'drone':                'r729_drone_1.png',
+    'drone_1':              'r729_drone_1.png',
+    'drone_2':              'r729_drone_2.png',
+    'helicopter':           'r729/bosses/chopper.png',
+    'brawler':              'r729_brawler_1.png',
+    'brawler_1':            'r729_brawler_1.png',
+    'brawler_2':            'r729_brawler_2.png',
+    'brawler_3':            'r729_brawler_3.png',
     // R269: FPS-arena electric barrier hazard — 4-frame pulse cycle
     // (full-on → crackling → off → powering up). Tiled across the corridor
     // at mid-depth when segment 3 is active.
@@ -901,13 +1121,16 @@ export const CLIPPY_MANIFEST = {
 // When v5 lands with armless bodies AND a proper Clippy face, re-add
 // 'weapon_mg': 'arm_mg.png' to wire the overlay back in.
 export const WEAPON_MANIFEST = {
-    'weapon_shotgun':   'weapon_shotgun.png',
-    'weapon_spread':    'weapon_spread.png',
-    'weapon_laser':     'weapon_laser.png',
-    'weapon_flame':     'weapon_flame.png',
-    'weapon_homing':    'weapon_homing.png',
-    'weapon_thunder':   'weapon_thunder.png',
-    'weapon_chainsaw':  'weapon_chainsaw.png',
+    'weapon_shotgun':   'r729/player/weapon_shotgun.png',
+    'weapon_spread':    'r729/player/weapon_spread.png',
+    'weapon_laser':     'r729/player/weapon_laser.png',
+    'weapon_flame':     'r729/player/weapon_flame.png',
+    'weapon_homing':    'r729/player/weapon_homing.png',
+    'weapon_thunder':   'r729/player/weapon_thunder.png',
+    'weapon_chainsaw':  'r729/player/weapon_chainsaw.png',
+    // R729: 14x8 icons of the same paintings, for the HUD.
+    ...Object.fromEntries(['mg', 'shotgun', 'spread', 'laser', 'flame', 'homing', 'thunder', 'chainsaw', 'banana']
+        .map((gun) => [`weapon_icon_${gun}`, `r729/player/weapon_icon_${gun}.png`])),
 };
 
 // R646: painted projectile/effect sprites that REPLACE the procedural
@@ -923,7 +1146,9 @@ export const WEAPON_MANIFEST = {
 //   proj_laser       — cyan dart (~5-8px). _2 = optional flicker frame.
 //   proj_missile_1/2 — homing RPG missile w/ exhaust flicker (~12-16px).
 //   fx_explosion_1..4 — homing impact burst (~24-32px), played in sequence.
-//   fx_flame_1..4    — flamethrower puff loop (~8-12px), played by puff age.
+//   fx_flames        — the flamethrower: 20px cells, a row for each age from jet to smoke,
+//                      four different flames in each (see Player._drawFlame).
+//   fx_spark_1..3    — star where a shot lands; fx_spark_cold_* for laser and thunder.
 //   fx_muzzle_1..3   — generic muzzle flash at barrel (~8-14px).
 //   fx_muzzle_shotgun_1..3 — fatter orange shotgun flash (optional override).
 // Only the DELIVERED sprites belong here — loadAll() fetches every entry, so a
@@ -941,14 +1166,17 @@ export const WEAPON_MANIFEST = {
 export const PROJECTILE_MANIFEST = {
     'proj_bullet':           'proj_bullet.png',
     'proj_bullet_2':         'proj_bullet_2.png',
-    'fx_flame_1':            'fx_flame_1.png',
-    'fx_flame_2':            'fx_flame_2.png',
-    'fx_flame_3':            'fx_flame_3.png',
-    'fx_flame_4':            'fx_flame_4.png',
-    'proj_laser':            'proj_laser.png',
-    'proj_laser_2':          'proj_laser_2.png',
-    'proj_missile_1':        'proj_missile_1.png',
-    'proj_missile_2':        'proj_missile_2.png',
+    'fx_flames':             'r729/player/fx_flames.png',
+    'fx_spark_1':            'r729/player/fx_spark_1.png',
+    'fx_spark_2':            'r729/player/fx_spark_2.png',
+    'fx_spark_3':            'r729/player/fx_spark_3.png',
+    'fx_spark_cold_1':       'r729/player/fx_spark_cold_1.png',
+    'fx_spark_cold_2':       'r729/player/fx_spark_cold_2.png',
+    'fx_spark_cold_3':       'r729/player/fx_spark_cold_3.png',
+    'proj_laser':            'r729/player/proj_laser.png',
+    'proj_laser_2':          'r729/player/proj_laser_2.png',
+    'proj_missile_1':        'r729/player/proj_missile_1.png',
+    'proj_missile_2':        'r729/player/proj_missile_2.png',
     'fx_explosion_1':        'fx_explosion_1.png',
     'fx_explosion_2':        'fx_explosion_2.png',
     'fx_explosion_3':        'fx_explosion_3.png',
@@ -957,6 +1185,17 @@ export const PROJECTILE_MANIFEST = {
     'fx_muzzle_2':           'fx_muzzle_2.png',
     'fx_muzzle_shotgun_1':   'fx_muzzle_shotgun_1.png',
     'fx_muzzle_shotgun_2':   'fx_muzzle_shotgun_2.png',
+};
+
+// R729: the small pictures of the HUD (tools/process-r729-hud.py): icons for the bars at
+// the top, and the head of whoever is playing for when it gets dangerous. The weapon
+// icons are 14x8 cuts of the same paintings as the guns in his hands.
+export const HUD_MANIFEST = {
+    ...Object.fromEntries(['grenade', 'tag', 'key', 'life', 'chair', 'rubble'].map((n) => [`hud_${n}`, `r729/hud/${n}.png`])),
+    ...Object.fromEntries(['clippy_hurt', 'clippy_low', 'clippy_rage', 'bonzi_hurt', 'bonzi_low', 'bonzi_rage']
+        .map((n) => [`face_${n}`, `r729/hud/face_${n}.png`])),
+    ...Object.fromEntries(['mg', 'shotgun', 'spread', 'laser', 'flame', 'homing', 'thunder', 'chainsaw', 'banana']
+        .map((n) => [`weapon_icon_${n}`, `r729/player/weapon_icon_${n}.png`])),
 };
 
 // R568c (slice 3): Bonzi Buddy sprites for co-op P2. Generated via Local Howl
@@ -1005,25 +1244,24 @@ export const BONZI_MANIFEST = {
     // 19 sprites covering banana goo states, GAZE reticule, POPUP STORM
     // window variants, DIAL-UP SCREAM expanding rings, CRYING TANTRUM tear
     // animation, and the boss-form Bonzi sprite (red-eyed antagonist pose).
-    'banana_flight':     'banana_flight.png',
+    'banana_flight':     'r729/player/banana_flight.png',
     'banana_stuck':      'banana_stuck.png',
     'banana_pulse':      'banana_pulse.png',
     'banana_detonate':   'banana_detonate.png',
     'gaze_reticule':     'gaze_reticule.png',
-    'popup_warning':     'popup_warning.png',
-    'popup_visitor':     'popup_visitor.png',
-    'popup_virus':       'popup_virus.png',
-    'popup_singles':     'popup_singles.png',
-    'scream_ring_1':     'scream_ring_1.png',
-    'scream_ring_2':     'scream_ring_2.png',
-    'scream_ring_3':     'scream_ring_3.png',
-    'scream_ring_4':     'scream_ring_4.png',
+    'popup_warning':     'r729/player/popup_warning.png',
+    'popup_visitor':     'r729/player/popup_visitor.png',
+    'popup_virus':       'r729/player/popup_virus.png',
+    'popup_singles':     'r729/player/popup_singles.png',
+    'scream_ring_1':     'r729/player/scream_ring_1.png',
+    'scream_ring_2':     'r729/player/scream_ring_2.png',
+    'scream_ring_3':     'r729/player/scream_ring_3.png',
+    'scream_ring_4':     'r729/player/scream_ring_4.png',
     'tear_1':            'tear_1.png',
     'tear_2':            'tear_2.png',
     'tear_3':            'tear_3.png',
     'tear_4':            'tear_4.png',
-    'boss_bonzi_idle':   'boss_bonzi_idle.png',
-    'boss_bonzi_windup': 'boss_bonzi_windup.png',
+    'boss_bonzi_idle':   'r729/bosses/bonzi.png',
 };
 
 export const ENEMY_MANIFEST = {
@@ -1036,22 +1274,26 @@ export const ENEMY_MANIFEST = {
     // have full walk/attack/hurt/death animation sets — each enemy reads
     // visibly different in each gameplay action (jaws wide on attack,
     // crumpled on hurt, shredded on death) instead of one static pose.
-    'folder':           'v2_folder.png',
-    'folder_walk':      'v2_folder_walk.png',
-    'folder_attack':    'v2_folder_attack.png',
-    'folder_hurt':      'v2_folder_hurt.png',
-    'folder_death':     'v2_folder_death.png',
-    'stapler':          'v2_stapler.png',
-    'stapler_walk':     'v2_stapler_walk.png',
-    'stapler_attack':   'v2_stapler_attack.png',
-    'stapler_hurt':     'v2_stapler_hurt.png',
-    'stapler_death':    'v2_stapler_death.png',
-    'cabinet':          'v2_cabinet.png',
-    'cabinet_walk':     'v2_cabinet_walk.png',
-    'cabinet_attack':   'v2_cabinet_attack.png',
-    'cabinet_hurt':     'v2_cabinet_hurt.png',
-    'cabinet_death':    'v2_cabinet_death.png',
-    'holepunch':        'v2_holepunch.png',
+    // R729: each of the four is one painting, taken apart at its joints and cut
+    // once (tools/process-r729-enemies.py), so every pose is the same creature.
+    'folder':           'r729/enemies/folder.png',
+    'folder_walk_2':    'r729/enemies/folder_walk_2.png',
+    'folder_walk_3':    'r729/enemies/folder_walk_3.png',
+    'folder_attack':    'r729/enemies/folder_attack.png',
+    'folder_hurt':      'r729/enemies/folder_hurt.png',
+    'stapler':          'r729/enemies/stapler.png',
+    'stapler_walk_1':   'r729/enemies/stapler_walk_1.png',
+    'stapler_walk_2':   'r729/enemies/stapler_walk_2.png',
+    'stapler_attack':   'r729/enemies/stapler_attack.png',
+    'stapler_hurt':     'r729/enemies/stapler_hurt.png',
+    'cabinet':          'r729/enemies/cabinet.png',
+    'cabinet_walk_1':   'r729/enemies/cabinet_walk_1.png',
+    'cabinet_walk_2':   'r729/enemies/cabinet_walk_2.png',
+    'cabinet_walk_3':   'r729/enemies/cabinet_walk_3.png',
+    'cabinet_walk_4':   'r729/enemies/cabinet_walk_4.png',
+    'cabinet_attack':   'r729/enemies/cabinet_attack.png',
+    'cabinet_hurt':     'r729/enemies/cabinet_hurt.png',
+    'holepunch':        'r729/enemies/holepunch.png',
     // R346: painted sprites for the 3 R325 grunt-behaviors. Previously
     // these enemies reused folder/holepunch/cabinet art, so they looked
     // identical to existing grunts despite having different attack patterns.
@@ -1096,6 +1338,10 @@ export const ENEMY_MANIFEST = {
     'doom_wall_13': 'doom_wall_13.png', // window blinds w/ sickly dusk glow
     'doom_wall_14': 'doom_wall_14.png', // cork bulletin board (memos + polaroid)
     'doom_wall_15': 'doom_wall_15.png', // brushed-steel elevator doors (FLOOR 11)
+    // R729: what a player can use. Rows 3 to 11 of the door are its lamp, lit in the key's colour.
+    'doom_blast_door':  'doom_blast_door.png',
+    'doom_switch_up':   'doom_switch_up.png',
+    'doom_switch_down': 'doom_switch_down.png',
     // Enemy + boss billboards
     'doom_clone': 'doom_clone.png',
     'doom_boss_spindler_uzis': 'r723/doom-spindler/uzis_idle.png',
@@ -1123,7 +1369,9 @@ export const ENEMY_MANIFEST = {
     'doom_clone_hurt': 'doom_clone_hurt.png',
     'doom_boss_spindler_uzis_fire': 'doom_boss_spindler_uzis_fire.png',
     'doom_boss_spindler_wheelchair_fire': 'doom_boss_spindler_wheelchair_fire.png',
-    // Pickup icons (procedural — keys, health, ammo, weapon pickups)
+    // R729: things on the floor, painted (keys, health, ammo, weapon pickups, barrel)
+    'doom_barrel': 'doom_barrel.png',
+    'doom_shells': 'doom_shells.png',
     'doom_key_red': 'doom_key_red.png',
     'doom_key_yellow': 'doom_key_yellow.png',
     'doom_key_blue': 'doom_key_blue.png',
@@ -1137,20 +1385,13 @@ export const ENEMY_MANIFEST = {
     'doom_floor_concrete':  'doom_floor_concrete.png',
     'doom_ceiling_office':  'doom_ceiling_office.png',
     'doom_ceiling_sewer':   'doom_ceiling_sewer.png',
-    // R435: HUD face portraits — HP-state and rage variants
-    'doom_face_full':       'doom_face_full.png',
-    'doom_face_hurt1':      'doom_face_hurt1.png',
-    'doom_face_hurt2':      'doom_face_hurt2.png',
-    'doom_face_hurt3':      'doom_face_hurt3.png',
-    'doom_face_rage':       'doom_face_rage.png',
-    // R492: extra bloody intermediate states + berserk mode (rage + low HP)
-    'doom_face_bloody_med':   'doom_face_bloody_med.png',
-    'doom_face_bloody_heavy': 'doom_face_bloody_heavy.png',
-    'doom_face_berserk':      'doom_face_berserk.png',
-    'holepunch_walk':   'v2_holepunch_walk.png',
-    'holepunch_attack': 'v2_holepunch_attack.png',
-    'holepunch_hurt':   'v2_holepunch_hurt.png',
-    'holepunch_death':  'v2_holepunch_death.png',
+    // His face in the status bar: fresh (he glances left and right), worse with every
+    // heart, furious, and berserk (rage at the last heart).
+    ...Object.fromEntries(['full', 'left', 'right', 'hurt1', 'hurt2', 'bloody_med', 'bloody_heavy', 'rage', 'berserk']
+        .map((n) => [`doom_face_${n}`, `r729/hud/status_${n}.png`])),
+    'holepunch_walk_2': 'r729/enemies/holepunch_walk_2.png',
+    'holepunch_attack': 'r729/enemies/holepunch_attack.png',
+    'holepunch_hurt':   'r729/enemies/holepunch_hurt.png',
     // Bosses (painted PNGs already in place)
     // r99: painted bosses re-integrated through process-v2-sprites.py
     // (white-bg corners auto-detected and knocked out, crop tight, downscale
@@ -1159,42 +1400,50 @@ export const ENEMY_MANIFEST = {
     // _painted base key below; fire/hurt/death land on the variant keys the
     // boss draw auto-appends (enemies.js: _fireFlash -> _fire, hitFlash ->
     // _hurt, dyingShortly -> _death). Previously only Spindler had the set.
-    'boss_COPIER_3000': 'boss_copier_painted.png',
-    'boss_COPIER_3000_fire':  'boss_copier_fire.png',
-    'boss_COPIER_3000_hurt':  'boss_copier_hurt.png',
-    'boss_COPIER_3000_death': 'boss_copier_death.png',
-    'boss_SHREDDER':    'boss_shredder_painted.png',
-    'boss_SHREDDER_fire':  'boss_shredder_fire.png',
-    'boss_SHREDDER_hurt':  'boss_shredder_hurt.png',
-    'boss_SHREDDER_death': 'boss_shredder_death.png',
-    'boss_CTRL_ALT_DEL':'boss_bsod_painted.png',
-    'boss_CTRL_ALT_DEL_fire':  'boss_bsod_fire.png',
-    'boss_CTRL_ALT_DEL_hurt':  'boss_bsod_hurt.png',
-    'boss_CTRL_ALT_DEL_death': 'boss_bsod_death.png',
-    'boss_BALLMER':     'boss_ballmer_painted.png',
-    'boss_BALLMER_fire':  'boss_ballmer_fire.png',
-    'boss_BALLMER_hurt':  'boss_ballmer_hurt.png',
-    'boss_BALLMER_death': 'boss_ballmer_death.png',
-    'boss_GATES':       'boss_founder_painted.png',
-    'boss_GATES_fire':  'boss_founder_fire.png',
-    'boss_GATES_hurt':  'boss_founder_hurt.png',
-    'boss_GATES_death': 'boss_founder_death.png',
-    'boss_CLIPPY_2':    'boss_clippy2_painted.png',
-    'boss_CLIPPY_2_fire':  'boss_clippy2_fire.png',
-    'boss_CLIPPY_2_hurt':  'boss_clippy2_hurt.png',
-    'boss_CLIPPY_2_death': 'boss_clippy2_death.png',
-    'boss_ALGORITHM':   'boss_algorithm_painted.png',
-    'boss_ALGORITHM_fire':  'boss_algorithm_fire.png',
-    'boss_ALGORITHM_hurt':  'boss_algorithm_hurt.png',
-    'boss_ALGORITHM_death': 'boss_algorithm_death.png',
+    // R729: all of them cut again on the paintings' own pixel grid, one scale per
+    // boss, looking right, the body on the middle column. Ballmer and Gates have no
+    // _death: they get away (_run, _run_2), and Ballmer leaves his chair behind, or
+    // they are gone in a flash of light, as Jobs is (EnemyManager.tickFallen).
+    'boss_COPIER_3000':       'r729/bosses/copier_idle.png',
+    'boss_COPIER_3000_fire':  'r729/bosses/copier_fire.png',
+    'boss_COPIER_3000_hurt':  'r729/bosses/copier_hurt.png',
+    'boss_COPIER_3000_death': 'r729/bosses/copier_death.png',
+    'boss_SHREDDER':          'r729/bosses/shredder_idle.png',
+    'boss_SHREDDER_fire':     'r729/bosses/shredder_fire.png',
+    'boss_SHREDDER_hurt':     'r729/bosses/shredder_hurt.png',
+    'boss_SHREDDER_death':    'r729/bosses/shredder_death.png',
+    'boss_CTRL_ALT_DEL':      'r729/bosses/cad_idle.png',
+    'boss_CTRL_ALT_DEL_fire':  'r729/bosses/cad_fire.png',
+    'boss_CTRL_ALT_DEL_hurt':  'r729/bosses/cad_hurt.png',
+    'boss_CTRL_ALT_DEL_death': 'r729/bosses/cad_death.png',
+    'boss_BALLMER':           'r729/bosses/ballmer_idle.png',
+    'boss_BALLMER_fire':      'r729/bosses/ballmer_fire.png',
+    'boss_BALLMER_hurt':      'r729/bosses/ballmer_hurt.png',
+    'boss_BALLMER_run':       'r729/bosses/ballmer_run.png',
+    'boss_BALLMER_run_2':     'r729/bosses/ballmer_run_2.png',
+    'boss_BALLMER_left':      'r729/bosses/ballmer_chair.png',
+    'boss_GATES':             'r729/bosses/gates_idle.png',
+    'boss_GATES_fire':        'r729/bosses/gates_fire.png',
+    'boss_GATES_hurt':        'r729/bosses/gates_hurt.png',
+    'boss_GATES_run':         'r729/bosses/gates_run.png',
+    'boss_GATES_run_2':       'r729/bosses/gates_run_2.png',
+    'boss_GATES_left':        'r729/shots/disc_1.png',
+    'boss_CLIPPY_2':          'r729/bosses/clippy2_idle.png',
+    'boss_CLIPPY_2_fire':     'r729/bosses/clippy2_fire.png',
+    'boss_CLIPPY_2_hurt':     'r729/bosses/clippy2_hurt.png',
+    'boss_CLIPPY_2_death':    'r729/bosses/clippy2_death.png',
+    'boss_ALGORITHM':         'r729/bosses/algorithm_idle.png',
+    'boss_ALGORITHM_fire':    'r729/bosses/algorithm_fire.png',
+    'boss_ALGORITHM_hurt':    'r729/bosses/algorithm_hurt.png',
+    'boss_ALGORITHM_death':   'r729/bosses/algorithm_death.png',
     // R199: real painted Jobs sprites. Two distinct assets:
-    //   - `enemy_jobs.png` (27×44) — in-game side-view character, used
-    //     by the boss draw at the gameplay hitbox scale.
+    //   - `enemy_jobs` — in-game side-view character, as tall as the other
+    //     bosses since R729. No hurt or defeat picture of him, on purpose.
     //   - `boss_jobs_portrait.png` (88×88) — boss-intro card portrait,
     //     chest-up with the keynote backdrop baked in. Drops into the
     //     intro renderer's 88×88 slot. Stops the red-rectangle fallback
     //     that fired when boss_JOBS was unmapped.
-    'enemy_jobs':       'enemy_jobs.png',
+    'enemy_jobs':       'r729/bosses/jobs.png',
     'boss_JOBS':        'boss_jobs_portrait.png',
     // R334: chase-helicopter boss sprite (gemini-pro). 56x20 AH-1-style
     // attack chopper with motion-blurred rotor baked into the sprite.
@@ -1209,65 +1458,91 @@ export const ENEMY_MANIFEST = {
     'lair_gate_data':   'lair_gate_data.png',
     // R226: Dr. Spindler — stage 4 lab boss. Multi-frame sheet sliced into
     // separate state PNGs so the boss draw can pick by phase.
-    'boss_SPINDLER':         'boss_spindler.png',
-    'boss_SPINDLER_fire':    'boss_spindler_fire.png',
-    'boss_SPINDLER_hurt':    'boss_spindler_hurt.png',
-    'boss_SPINDLER_death':   'boss_spindler_death.png',
+    'boss_SPINDLER':         'r729/bosses/spindler_idle.png',
+    'boss_SPINDLER_fire':    'r729/bosses/spindler_fire.png',
+    'boss_SPINDLER_hurt':    'r729/bosses/spindler_hurt.png',
+    'boss_SPINDLER_death':   'r729/bosses/spindler_death.png',
     'boss_SPINDLER_portrait':'boss_spindler_portrait.webp',
     // R312: painted cover-tile props per theme (tree / vending machine /
     // server rack / podium / lava boulder / sewer pipe junction). Loaded
     // alongside enemies because they live in assets/sprites/. level.js
     // _drawTile branches on `sprites.has('cover_<theme>')` and falls back
     // to the procedural render when missing.
-    'cover_jungle':     'cover_jungle.png',
-    'cover_breakroom':  'cover_breakroom.png',
-    'cover_serverroom': 'cover_serverroom.png',
-    'cover_keynote':    'cover_keynote.png',
-    'cover_founder':    'cover_founder.png',
-    'cover_sewer':      'cover_sewer.png',
+    'cover_jungle':     'stage/cover_jungle.png',
+    'cover_breakroom':  'stage/cover_breakroom.png',
+    'cover_serverroom': 'stage/cover_serverroom.png',
+    'cover_keynote':    'stage/cover_keynote.png',
+    'cover_founder':    'stage/cover_founder.png',
+    'cover_sewer':      'stage/cover_sewer.png',
     // R344: outdoor-stage covers are CAVES / ROCK ALCOVES (no doors).
     // cover_jungle + cover_founder were re-painted as caves; cloud and
     // apocalypse are new — for stages that didn't have COVER tiles
     // placed before R344.
-    'cover_cloud':      'cover_cloud.png',
-    'cover_apocalypse': 'cover_apocalypse.png',
+    'cover_cloud':      'stage/cover_cloud.png',
+    'cover_apocalypse': 'stage/cover_apocalypse.png',
+    'cover_boardroom':  'stage/cover_boardroom.png',
+    'cover_reality':    'stage/cover_reality.png',
+    // R729: walk-in hiding spots, painted 2, 3 (and 5) tiles wide in one sheet.
+    'hide_jungle':      'stage/hide_jungle.png',
+    'hide_breakroom':   'stage/hide_breakroom.png',
+    'hide_serverroom':  'stage/hide_serverroom.png',
+    'hide_boardroom':   'stage/hide_boardroom.png',
+    'hide_keynote':     'stage/hide_keynote.png',
+    'hide_founder':     'stage/hide_founder.png',
+    'hide_cloud':       'stage/hide_cloud.png',
+    // R729: ledges that crumble (whole, cracked, about to fall, chunks), blocks to
+    // shoot open (a row per theme, a column per damage), the swamp in four moments,
+    // and the arcs with the switch that turns them off.
+    'crumble_serverroom': 'stage/crumble_serverroom.png',
+    'crumble_keynote':    'stage/crumble_keynote.png',
+    'crumble_founder':    'stage/crumble_founder.png',
+    'wall_break':       'stage/wall_break.png',
+    'water':            'stage/water.png',
+    'arc_emitter':      'stage/arc_emitter.png',
+    'arc_bolt':         'stage/arc_bolt.png',
+    'arc_switch':       'stage/arc_switch.png',
+    // R729: fallen Clippies as scenery, and bolts for the stormy skies.
+    'fallen_buckle':    'stage/fallen_buckle.png',
+    'fallen_collapse':  'stage/fallen_collapse.png',
+    'fallen_dead':      'stage/fallen_dead.png',
+    'sky_bolt':         'stage/sky_bolt.png',
     // R317: painted pickup icons (gemini-pro). pickups.js draw() prefers
     // these when available + falls back to the R318 painted-crate render
     // (gradient body + letter glyph) when the icon for a type is missing.
     'pickup_life':      'pickup_life.png',
-    'pickup_grenade':   'pickup_grenade.png',
+    'pickup_grenade':   'r729/player/pickup_grenade.png',
     'pickup_1up':       'pickup_1up.png',
-    'pickup_chainsaw':  'pickup_chainsaw.png',
+    'pickup_tag':       'r729/player/pickup_tag.png',
+    'pickup_chainsaw':  'r729/player/pickup_chainsaw.png',
     // R319: painted weapon-pickup icons.
-    'pickup_mg':        'pickup_mg.png',
-    'pickup_spread':    'pickup_spread.png',
-    'pickup_laser':     'pickup_laser.png',
-    'pickup_flame':     'pickup_flame.png',
-    'pickup_homing':    'pickup_homing.png',
-    'pickup_thunder':   'pickup_thunder.png',
-    'pickup_shotgun':   'pickup_shotgun.png',
+    'pickup_mg':        'r729/player/pickup_mg.png',
+    'pickup_spread':    'r729/player/pickup_spread.png',
+    'pickup_laser':     'r729/player/pickup_laser.png',
+    'pickup_flame':     'r729/player/pickup_flame.png',
+    'pickup_homing':    'r729/player/pickup_homing.png',
+    'pickup_thunder':   'r729/player/pickup_thunder.png',
+    'pickup_shotgun':   'r729/player/pickup_shotgun.png',
     // R655: painted golden EXIT KEY pickup — unlocks a stage's gated EXIT door.
     // Lives here in ENEMY_MANIFEST (loads from assets/sprites) alongside every
     // other pickup_* icon, NOT in BG_MANIFEST (assets/bg).
     'pickup_key':       'pickup_key.png',
-    // R566b: stage 25 HOLD THE LINE (turret arena) painted assets.
-    // Generated via Local Howl image-gen, downscaled to native pixel size.
-    'turret_crosshair':  'turret_crosshair.png',     // 32x32 tactical bracket reticle
-    'turret_crt_face':   'turret_crt_face.png',      // 64x64 enemy screen content (legacy angry green face)
-    'turret_arena_bg':   'turret_arena_bg.png',      // 256x96 datacenter backdrop
-    // R567: mounted turret + per-monster screen variants + walk cycle.
-    'turret_mount':      'turret_mount.png',          // 64x72 painted MG turret + sandbags + tripod
-    // R567b: split into base (static) + barrel (rotates to follow crosshair)
-    'turret_base':       'turret_base.png',           // 64x72 sandbags + tripod, barrel area transparent
-    'turret_barrel':     'turret_barrel.png',         // 16x32 painted barrel + receiver, rotates around pivot at bottom-center
-    'turret_crt_face_bsod':     'turret_crt_face_bsod.png',     // 64x64 BSOD with angry eyes
-    'turret_crt_face_error':    'turret_crt_face_error.png',    // 64x64 fatal error dialog + skull + teeth
-    'turret_crt_face_terminal': 'turret_crt_face_terminal.png', // 64x64 green phosphor angry face
-    'turret_crt_face_virus':    'turret_crt_face_virus.png',    // 64x64 biohazard virus warning
-    'turret_crt_walk_1': 'turret_crt_walk_1.png',     // 32x48 monster walk cycle frame 1
-    'turret_crt_walk_2': 'turret_crt_walk_2.png',     // 32x48 monster walk cycle frame 2
-    'turret_crt_walk_3': 'turret_crt_walk_3.png',     // 32x48 monster walk cycle frame 3
-    'turret_crt_walk_4': 'turret_crt_walk_4.png',     // 32x48 monster walk cycle frame 4
+    // R729: stage 25 HOLD THE LINE, cut from the stage's own card and CRTRON's card
+    // (tools/process-r729-brawler.py; the layout of the sheets is described there).
+    'turret_arena_bg':   'r729_turret_hall.png',      // the hall, with a margin for screen shake
+    'turret_crosshair':  'r729_crosshair.png',        // 24x24, the size it is shown at
+    'r729_turret_nest':  'r729_turret_nest.png',      // sandbags and ammunition box
+    'r729_turret_gun':   'r729_turret_gun.png',       // Clippy at the gun, 21 turns, barrel apart
+    'r729_turret_gun_bonzi': 'r729_turret_gun_bonzi.png',
+    'r729_turret_bits':  'r729_turret_bits.png',      // thrown monitor, grenade, brass, sparks, smoke
+    'r729_crt_walk':     'r729_crt_walk.png',         // walking monitors: 13 sizes, 4 screens, 2 steps, wreck
+    'r729_crtron_idle':   'r729_crtron_idle.png',
+    'r729_crtron_step_1': 'r729_crtron_step_1.png',
+    'r729_crtron_step_2': 'r729_crtron_step_2.png',
+    'r729_crtron_throw':  'r729_crtron_throw.png',    // a monitor in his raised hand
+    'r729_crtron_open':   'r729_crtron_open.png',     // the same hand empty
+    'r729_crtron_charge': 'r729_crtron_charge.png',
+    'r729_crtron_hurt':   'r729_crtron_hurt.png',
+    'r729_crtron_down':   'r729_crtron_down.png',
     ...R720_ENEMY_MANIFEST,
     ...R723_BOSS_MANIFEST,
     ...R724_DOOM_PROJECTILE_MANIFEST,
@@ -1571,7 +1846,7 @@ export function drawClippyFrame(ctx, frameName, x, y, flipH = false, scale = 1, 
         // against the painted bg, the halo is just enough edge contrast for
         // the silhouette to read. Half the alpha + dark color = no more
         // photoshop-cutout feel.
-        ctx.globalAlpha = 0.35;
+        ctx.globalAlpha *= 0.35;        // a figure that fades takes its halo with it
         sprites.drawSilhouette(ctx, frameName, '#0a0a18', x - 1, y, flipH, scale);
         sprites.drawSilhouette(ctx, frameName, '#0a0a18', x + 1, y, flipH, scale);
         sprites.drawSilhouette(ctx, frameName, '#0a0a18', x, y - 1, flipH, scale);

@@ -1,9 +1,9 @@
 // Enemies. Grunts (4 types) + bosses (7). Behaviors are state machines
 // driven by a per-frame update with the level and the player as inputs.
 
-import { GAME, STATE } from './constants.js';
+import { GAME, STATE, TILE } from './constants.js';
 import { audio } from './audio.js';
-import { particles } from './particles.js';
+import { particles, pixelRing } from './particles.js';
 import { drawEnemyFrame, sprites, getSpriteDims } from './sprites.js';
 import { drawText } from './pixelfont.js';
 import { options } from './options.js';
@@ -33,10 +33,53 @@ const LOST_TARGET_LINES = [
     'WEIRD',
 ];
 
-// Grunt templates.
+// R729: these bosses are painted looking to the right, so they are mirrored while
+// Clippy is on their left. THE ALGORITHM has no front, the chopper always flies right.
+export const FACES_RIGHT = new Set(['COPIER_3000', 'SHREDDER', 'CTRL_ALT_DEL', 'SPINDLER', 'BALLMER', 'GATES', 'CLIPPY_2', 'JOBS']);
+
+// No body is left of these three: beaten, they are gone in a burst of light and paper.
+// Where the story lets Ballmer and Gates get away (STAGES[n].bossEscapes), they run.
+const VANISHES = new Set(['JOBS', 'BALLMER', 'GATES']);
+
+// How a boss runs off: a leap with his legs apart, then they pass each other on the ground.
+const LEAP = 7, STRIDE = 12;
+
+// Where a machine burns once half its health is gone, and again at a quarter: px to
+// the right of its middle and px above its feet, in the painting's own direction.
+// The living show it in their stance instead (see Boss.draw).
+const BURNS = {
+    COPIER_3000: [[-26, 66], [14, 76]],
+    SHREDDER: [[-16, 72], [22, 46]],
+    CTRL_ALT_DEL: [[6, 82], [-14, 60]],
+    CLIPPY_2: [[-12, 46], [4, 80]],
+    HELICOPTER: [[-14, 82], [-74, 70]],
+};
+
+// Where a boss's shots leave the painting: his hand, mouth or barrel, measured the
+// same way. The flight itself starts at the middle of his body box, as it always
+// has; for its first ten ticks only the picture swings over from here.
+const MUZZLES = {
+    COPIER_3000: [36, 42], SHREDDER: [12, 36], CTRL_ALT_DEL: [38, 42], BALLMER: [6, 74], GATES: [22, 36],
+    CLIPPY_2: [52, 44], ALGORITHM: [0, 50], JOBS: [38, 74],
+};
+
+// 0 to 1: how brightly his last hits light a boss up, CRTRON too. The first one is a
+// flash, but held fire only keeps him a little lighter, or a machine gun would make a
+// strobe of him. With reduced motion there is no flash at all.
+export function hitLight(now, hitAt, flashAt) {
+    const since = now - hitAt;
+    if (!(since < 24)) return 0;
+    const flash = options.get('reducedMotion') ? 0 : 1 - (now - flashAt) / 8;
+    return Math.max(0.45, flash) * Math.min(1, (24 - since) / 12);
+}
+
+// Is there something to stand on right under this point?
+const standsOn = (level, x, y) => level.isSolid(x, y) || level.tileAt(x, y) === TILE.PLATFORM;
+
+// Grunt templates. `gait` is what they show while they move, `gaitEach` ticks a picture.
 const TYPES = {
     folder: {
-        sprite: 'folder',
+        sprite: 'folder', gait: ['folder', 'folder_walk_2', 'folder_walk_3', 'folder_walk_2'], gaitEach: 5,
         w: 14, h: 12,
         hp: 2, contactDmg: 1, score: 100,
         speed: 0.9, behavior: 'fly_sine',
@@ -45,7 +88,7 @@ const TYPES = {
         gibPalette: ['#c0a060', '#806030', '#403018'],  // manila folder shreds
     },
     stapler: {
-        sprite: 'stapler',
+        sprite: 'stapler', gait: ['stapler_walk_1', 'stapler_walk_2'], gaitEach: 9,
         w: 14, h: 8,
         hp: 1, contactDmg: 1, score: 80,
         speed: 0.9, behavior: 'hop',
@@ -54,7 +97,7 @@ const TYPES = {
         gibPalette: ['#b8b8c0', '#808088', '#404048'],  // chrome / steel
     },
     cabinet: {
-        sprite: 'cabinet',
+        sprite: 'cabinet', gait: ['cabinet_walk_1', 'cabinet_walk_2', 'cabinet_walk_3', 'cabinet_walk_4'], gaitEach: 8,
         w: 18, h: 22,
         hp: 6, contactDmg: 2, score: 250,
         speed: 0.55, behavior: 'charge',
@@ -63,7 +106,7 @@ const TYPES = {
         gibPalette: ['#807068', '#504840', '#302820'],  // dark grey metal
     },
     holepunch: {
-        sprite: 'holepunch',
+        sprite: 'holepunch', gait: ['holepunch', 'holepunch_walk_2'], gaitEach: 3,
         w: 14, h: 14,
         hp: 3, contactDmg: 1, score: 150,
         speed: 0, behavior: 'hover_sniper',
@@ -400,6 +443,7 @@ class Bullet {
             const b = new Bullet(cx, cy - 2, Math.cos(ang) * sp, Math.sin(ang) * sp,
                 this._splashDmg || 1);
             b.color = vsEnemies ? '#80e0ff' : '#ffb060';
+            b._art = 'round';
             b.life = Math.round(r / sp) + 6;   // short range — it's a ground splash
             b._gravity = 0.14;                 // shrapnel arcs back down
             b._splashChild = true;             // tag so children never re-splash
@@ -625,6 +669,19 @@ class Enemy {
         this._breathPhase = Math.random() * Math.PI * 2;
     }
 
+    // What stands on the ground but never walks or falls starts on it, whatever
+    // row the level gives it. Everyone else lands or hovers by himself.
+    settle(level) {
+        if (this.behavior !== 'summon' && this.behavior !== 'mortar' && this.behavior !== 'turret') return this;
+        for (let drop = 0; drop < 48; drop++) {
+            if (!standsOn(level, this.x + this.w / 2, this.y + this.h + drop)) continue;
+            this.y += drop;
+            this.spawnY = this.y;
+            break;
+        }
+        return this;
+    }
+
     // What a player's shot can hit. The painted art outgrew the small box that
     // movement and touch damage use (a 96px boss on a 40px box), so shots at a
     // boss's head or a cabinet's top drawer used to pass straight through. This
@@ -764,7 +821,9 @@ class Enemy {
             if (this._fireWindup > 0) return;
             const vx = this._preFireDx * tpl.projectileSpeed;
             const vy = this._preFireDy * tpl.projectileSpeed;
-            globalEnemyBullets.push(new Bullet(this.x + this.w / 2, this.y + this.h / 2, vx, vy));
+            const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2, vx, vy);
+            b._art = 'paper';
+            globalEnemyBullets.push(b);
             this._artAction = 8;
             this._preFire = 0;
             this._shotCooldown = Math.max(1, fireRate - windupFrames);
@@ -903,6 +962,7 @@ class Enemy {
                 const vy = ty / d * tpl.projectileSpeed;
                 const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2, vx, vy);
                 b.color = '#ff5050';
+                b._art = 'round';
                 globalEnemyBullets.push(b);
                 audio.sfx?.('shoot');
             }
@@ -982,6 +1042,7 @@ class Enemy {
                 const b = new Bullet(cx, cy,
                     tx / d * tpl.projectileSpeed, ty / d * tpl.projectileSpeed);
                 b.color = '#ff7040';
+                b._art = 'round';
                 globalEnemyBullets.push(b);
                 audio.sfx?.('shoot');
                 this._burstLeft--;
@@ -1383,8 +1444,9 @@ class Enemy {
             this._clearAttackArt?.();
             const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
             // Keep the authored breaking body visible under a small impact.
-            // Bosses and missing assets retain the established explosion.
-            const paintedDefeat = this._defeatVisuals?.add(this, sprites);
+            // Bosses and missing assets retain the established explosion,
+            // except those who are only beaten and run for it.
+            const paintedDefeat = this._defeatVisuals?.add(this, sprites) || this.escapes;
             if (paintedDefeat) particles.hitSpark(cx, cy, '#ffe090');
             else particles.explosion(cx, cy);
             // A shorter, lighter dust ring leaves the painted wreck readable.
@@ -1418,14 +1480,37 @@ class Enemy {
     // corpse where it died. No-op for everything else.
     _leaveBossCorpse() {
         if (this.behavior !== 'boss') return;
-        const key = 'boss_' + this.kind + '_death';
-        if (!sprites.has(key)) return;
-        bossCorpses.push({
-            key: sprites.shrunk(key, this.artScale),
-            cx: this.x + this.w / 2,
-            groundY: this.y + this.h,
-            t: 120,
-        });
+        const picture = (part) => {
+            const key = `boss_${this.kind}_${part}`;
+            return sprites.has(key) && sprites.shrunk(key, this.artScale);
+        };
+        const leave = (part, extra) => {
+            const key = picture(part);
+            if (key) bossCorpses.push({
+                key,
+                cx: this.x + this.w / 2,
+                groundY: this.y + this.h,
+                t: 120,
+                flipH: FACES_RIGHT.has(this.kind) && this.facing < 0,
+                falls: !!BOSS_TEMPLATES[this.kind].grounded,
+                ...extra,
+            });
+            return !!key;
+        };
+        if (this.escapes) {
+            // He drops what he holds and makes for the right edge, in the
+            // direction his hurt picture already looks.
+            leave('left', { cx: this.x + this.w / 2 + (this.facing < 0 ? -26 : 26) * this.artScale, wide: 8 });
+            leave('run', { t: 260, flipH: false, runs: 0, passing: picture('run_2') });
+        } else if (VANISHES.has(this.kind)) {
+            // The last hit is still seen on him, then he is gone (tickFallen). There
+            // is no such picture of Steve Jobs: he goes at once.
+            if (!leave('hurt', { t: 26, vanishes: true })) goUp(this.x + this.w / 2, this.y + this.h);
+        } else leave('death');
+        // The chopper goes down burning, nose first, under its own explosions.
+        if (this.kind === 'HELICOPTER' && sprites.has('helicopter')) {
+            bossCorpses.push({ key: 'helicopter', cx: this.x + this.w / 2, groundY: this.y + this.h, t: 150, dives: 0 });
+        }
     }
 
     _tickStatus() {
@@ -1446,7 +1531,7 @@ class Enemy {
                 this.alive = false;
                 this._clearAttackArt?.();
                 const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
-                const paintedDefeat = this._defeatVisuals?.add(this, sprites);
+                const paintedDefeat = this._defeatVisuals?.add(this, sprites) || this.escapes;
                 if (paintedDefeat) particles.hitSpark(cx, cy, '#ff8050');
                 else particles.explosion(cx, cy);
                 if (!paintedDefeat && this.gibPalette) particles.gibChunks(cx, cy, this.gibPalette);
@@ -1468,11 +1553,11 @@ class Enemy {
     }
 
     draw(ctx, camera) {
-        if (!this.alive) return;
+        if (!this.alive || this._later) return;     // _later: see EnemyManager.drawInFront
         // Ground-contact drop shadow under non-flying grunts. Skipped for
-        // hover_sniper since they float. Same trick as the player — anchors
+        // those that fly. Same trick as the player — anchors
         // the sprite to the painted floor instead of floating on top.
-        if (this.behavior !== 'hover_sniper') {
+        if (this.behavior !== 'hover_sniper' && this.behavior !== 'fly_sine' && this.behavior !== 'dive_bomb') {
             const shY = Math.round(this.y + this.h - 1 - camera.viewY);
             const shCX = Math.round(this.x + this.w / 2 - camera.viewX);
             ctx.save();
@@ -1506,15 +1591,14 @@ class Enemy {
         } else if (attackPose) {
             const v = this.sprite + '_attack';
             if (sprites.has(v)) useSprite = v;
-        } else if (this.behavior === 'charge'
-                || this.behavior === 'fly_sine'
+        } else if (this.tpl.gait && (this.behavior === 'fly_sine'
                 || this.behavior === 'hover_sniper'
-                || (this.behavior === 'hop' && Math.abs(this.vx) > 0.1)
-                || (this.behavior === 'patrol' && Math.abs(this.vx) > 0.1)) {
-            // _walk sprite plays during any locomotion state. hover_sniper
-            // is always in flight; hop/patrol read as walking only while
-            // actually moving (a paused stapler is "idle", not "walking").
-            const v = this.sprite + '_walk';
+                || Math.abs(this.vx) > 0.1)) {
+            // The gait plays during any locomotion state. Flyers are always in
+            // flight; the others walk only while actually moving (a paused
+            // stapler is "idle", not "walking"). A charging cabinet runs.
+            const { gait, gaitEach } = this.tpl;
+            const v = gait[Math.floor(this.timer / (this.subState === 2 ? gaitEach / 2 : gaitEach)) % gait.length];
             if (sprites.has(v)) useSprite = v;
         }
         // Authored action poses preserve each enemy's body and ground anchor.
@@ -1524,6 +1608,10 @@ class Enemy {
         const dims = getSpriteDims(useSprite);
         const dx = Math.round(this.x + this.w / 2 - dims.w / 2 - camera.viewX);
         let dy = Math.round(this.y + this.h - dims.h - camera.viewY);
+        // Marks over the head sit above the middle of the body and the painted
+        // top of the resting figure, not above the corner of a roomy canvas.
+        const midX = Math.round(this.x + this.w / 2 - camera.viewX);
+        const top = dy + (sprites.boundsOf(this.sprite)?.y || 0);
         // Idle-breath bob — sub-pixel sine that resolves to a 0/-1 step so
         // the silhouette isn't pixel-locked between behavior beats. Skip
         // while hurt/charging/attacking (those states have their own motion)
@@ -1555,7 +1643,8 @@ class Enemy {
         // continuously visible against painted bgs (the old alternate-
         // frame skip read as a broken sprite). Add a 'lighter' white wash
         // on top while hitFlash is active for a steady "took damage" flash.
-        drawEnemyFrame(ctx, useSprite, dx + shakeDX, dy + shakeDY, this.facing > 0);
+        // The four with a gait bring their own closed outline.
+        drawEnemyFrame(ctx, useSprite, dx + shakeDX, dy + shakeDY, this.facing > 0, !this.tpl.gait);
         // Tints are stamped as silhouettes. source-atop cannot confine a fill to
         // the sprite here: the canvas behind it is already opaque, so it paints
         // the whole rectangle (the player's rim light had the same bug, R178).
@@ -1599,16 +1688,16 @@ class Enemy {
         }
         // Owl-pause cue: small "!" floating above enemy head — distracted
         if (this.owlPause > 0) {
-            const px = dx + this.w / 2;
-            const py = dy - 6 + Math.sin(this.timer * 0.3) * 1;
+            const px = midX;
+            const py = top - 6 + Math.sin(this.timer * 0.3) * 1;
             ctx.fillStyle = '#ffe070';
             ctx.fillRect(Math.round(px), Math.round(py), 1, 3);
             ctx.fillRect(Math.round(px), Math.round(py + 4), 1, 1);
         }
         // Knock-stun cue: tiny stars circle the head
         if (this.knockStun > 0) {
-            const px = dx + this.w / 2;
-            const py = dy - 2;
+            const px = midX;
+            const py = top - 2;
             ctx.fillStyle = '#fff';
             for (let i = 0; i < 3; i++) {
                 const a = this.timer * 0.2 + i * (Math.PI * 2 / 3);
@@ -1621,18 +1710,18 @@ class Enemy {
             const cx = Math.round(this.x + this.w / 2 - camera.viewX);
             const fill = Math.max(1, Math.ceil(14 * this.subTimer / this.tpl.chargeWindup));
             ctx.fillStyle = '#1a0810';
-            ctx.fillRect(cx - 8, dy - 5, 16, 4);
+            ctx.fillRect(cx - 8, top - 5, 16, 4);
             ctx.fillStyle = '#ffad70';
-            ctx.fillRect(cx - 7, dy - 4, fill, 2);
+            ctx.fillRect(cx - 7, top - 4, fill, 2);
             const tip = cx + this.facing * 12;
-            ctx.fillRect(tip, dy - 4, 1, 2);
-            ctx.fillRect(tip - this.facing, dy - 5, 1, 4);
+            ctx.fillRect(tip, top - 4, 1, 2);
+            ctx.fillRect(tip - this.facing, top - 5, 1, 4);
         }
         // Stunned visual — 3 yellow stars orbiting above the enemy's head.
         // Reads from across the screen as "this one is helpless, finish it".
         if ((this._stunTimer || 0) > 0) {
-            const cx = dx + this.w / 2;
-            const cy = dy - 4;
+            const cx = midX;
+            const cy = top - 4;
             const t = this.timer * 0.18;
             for (let i = 0; i < 3; i++) {
                 const a = t + (i / 3) * Math.PI * 2;
@@ -1680,8 +1769,8 @@ class Enemy {
         // Alert "!" bubble — fires on first activation. Telegraphs that this
         // enemy has spotted the player so off-camera threats don't surprise.
         if (this._alertBubble && this._alertBubble > 0) {
-            const bx = dx + this.w / 2;
-            const by = dy - 12;
+            const bx = midX;
+            const by = top - 6;
             const t = this._alertBubble;
             // First 8 frames pop in, last 8 frames fade out
             const popIn = Math.min(1, (40 - t) / 8);
@@ -1701,35 +1790,10 @@ class Enemy {
         }
         // Thought bubble — "where did he go?" when the player is hidden.
         // _lostBubble is set by _noticeTargetLost(); fades over 120 frames so
-        // a brief hide-and-pop doesn't leave the bubble stuck on screen.
+        // a brief hide-and-pop doesn't leave the bubble stuck on screen. Drawn
+        // after all enemies (drawLostBubbles), or one covers the other's words.
         if (this._lostBubble && this._lostBubble.life > 0) {
-            let bx = dx + this.w / 2;
-            const by = dy - 14;
-            const fade = Math.min(1, this._lostBubble.life / 30);
-            ctx.globalAlpha = fade;
-            const text = this._lostBubble.text;
-            // Pixel font: each char advances (CHAR_W=5)+(SPACING=1)=6px, last
-            // char has no trailing spacing → text width = len*6 - 1. Add 6px
-            // horizontal padding so the text doesn't touch the bubble edge.
-            const textW = Math.max(0, text.length * 6 - 1);
-            const w = Math.max(24, textW + 6);
-            // Clamp bubble center so it doesn't clip past the canvas edges.
-            // Speech-bubble tail still anchors to the enemy when possible.
-            const halfW = w / 2;
-            const clampedBx = Math.max(halfW + 2, Math.min(GAME.W - halfW - 2, bx));
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-            ctx.fillRect(clampedBx - halfW, by - 3, w, 9);
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-            ctx.fillRect(clampedBx - halfW, by - 3, w, 1);
-            ctx.fillRect(clampedBx - halfW, by + 5, w, 1);
-            // Speech-bubble tail — point toward the enemy x even if bubble
-            // was nudged inward to fit. Tail x is clamped to bubble bounds.
-            const tailX = Math.max(clampedBx - halfW + 2, Math.min(clampedBx + halfW - 2, bx));
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-            ctx.fillRect(tailX - 1, by + 6, 2, 1);
-            ctx.fillRect(tailX, by + 7, 1, 1);
-            drawText(ctx, text, clampedBx, by - 1, '#1a0820', 1, 'center');
-            ctx.globalAlpha = 1;
+            Object.assign(this._lostBubble, { x: midX, y: top, feet: this.y + this.h - camera.viewY, seen: true });
             this._lostBubble.life--;
         }
         // Shared committed aim cue for snipers and turrets. Its origin uses
@@ -1794,9 +1858,9 @@ class Enemy {
             const cy = this.y + this.h / 2 - camera.viewY;
             const progress = 1 - this._diveWindup / this.tpl.diveWindup;
             ctx.fillStyle = '#1a0810';
-            ctx.fillRect(Math.round(cx) - 8, dy - 5, 16, 4);
+            ctx.fillRect(Math.round(cx) - 8, top - 5, 16, 4);
             ctx.fillStyle = '#ffad70';
-            ctx.fillRect(Math.round(cx) - 7, dy - 4, Math.max(1, Math.ceil(progress * 14)), 2);
+            ctx.fillRect(Math.round(cx) - 7, top - 4, Math.max(1, Math.ceil(progress * 14)), 2);
             const ux = this._diveVx / this.tpl.diveSpeed;
             const uy = this._diveVy / this.tpl.diveSpeed;
             for (let i = 10; i <= 16; i += 3) {
@@ -1825,6 +1889,7 @@ class Boss extends Enemy {
         this.name = tpl.name;
         this.color = tpl.color;
         this.sprite = tpl.sprite || 'cabinet';
+        if (VANISHES.has(kind)) this.gibPalette = null;   // no splinters of steel from them
         this.behavior = 'boss';
         this.attackIndex = 0;
         this.attackTimer = 120; // brief intro before first attack
@@ -1873,9 +1938,15 @@ class Boss extends Enemy {
         this._spindlerTarget = null;
     }
 
+    _litUp() { return hitLight(this.timer, this._hitAt, this._flashAt); }
+
     update(level, player) {
         if (!this.alive) return;
         this.timer++;
+        if (this.hitFlash >= 6) {
+            if (!(this.timer - this._hitAt < 24)) this._flashAt = this.timer;
+            this._hitAt = this.timer;
+        }
         if (this.hitFlash > 0) this.hitFlash--;
         // R662: fire-pose window — set when a pattern actually fires so the
         // boss_<KIND>_fire frame (if painted) shows for a beat.
@@ -1995,8 +2066,9 @@ class Boss extends Enemy {
             this.x = xRes.x;
             if (xRes.hit) this.vx = 0;
         }
-        // Update facing so the sprite + attacks aim at the player.
-        if (player) this.facing = playerCX < cx ? -1 : 1;
+        // Update facing so the sprite + attacks aim at the player. Not while
+        // Clippy runs through him, or he would flicker from side to side.
+        if (player && Math.abs(playerCX - cx) > 12) this.facing = playerCX < cx ? -1 : 1;
         // Phase 2 at half hp — boss enrages: explosion FX, brief invuln-ish
         // pause, screen shake, "RAGE" floating label, and an extended hitFlash
         // so the player can read the threshold beat clearly.
@@ -2028,12 +2100,7 @@ class Boss extends Enemy {
             audio.sfx('explode');
             audio.sfx('bossHit');
             particles.explosion(this.x + this.w / 2, this.y + this.h / 2);
-            particles.floatingText(
-                this.x + this.w / 2,
-                this.y - 4,
-                'RAGE',
-                '#ff5050', 70, -0.5, 2
-            );
+            particles.shout(this, 17, 'RAGE', '#ff5050', 70, -0.5, 2);
             // Phase-2 bark — boss-specific catchphrase, slightly delayed so it
             // doesn't overlap the RAGE label.
             const barks = BOSS_TEMPLATES[this.kind].barks;
@@ -2047,11 +2114,7 @@ class Boss extends Enemy {
         if (this._pendingBark) {
             this._pendingBark.delay--;
             if (this._pendingBark.delay <= 0) {
-                particles.floatingText(
-                    this.x + this.w / 2, this.y - 14,
-                    this._pendingBark.text, this._pendingBark.color,
-                    90, -0.35, 1,
-                );
+                particles.shout(this, 9, this._pendingBark.text, this._pendingBark.color, 90, -0.35);
                 this._pendingBark = null;
             }
         }
@@ -2062,21 +2125,14 @@ class Boss extends Enemy {
         if (tpl.barks?.taunt && this.timer > 90 && this.timer % 300 === 0) {
             const lines = tpl.barks.taunt;
             const line = lines[(this.timer / 300 | 0) % lines.length];
-            particles.floatingText(
-                this.x + this.w / 2, this.y - 8,
-                line, this.phase === 2 ? '#ff8060' : '#e0e0ff',
-                75, -0.3, 1,
-            );
+            particles.shout(this, 9, line, this.phase === 2 ? '#ff8060' : '#e0e0ff', 75, -0.3);
         }
         // R220: contextual barks. lowHp fires ONCE when the boss drops
         // below 30% — a "you're winning, I notice" beat. Tinted red and
         // brighter than the periodic taunts so it lands as different.
         if (tpl.barks?.lowHp && !this._lowHpBarkFired && this.hp <= this.maxHp * 0.3) {
             this._lowHpBarkFired = true;
-            particles.floatingText(
-                this.x + this.w / 2, this.y - 8,
-                tpl.barks.lowHp, '#ff5050', 110, -0.4, 1,
-            );
+            particles.shout(this, 9, tpl.barks.lowHp, '#ff5050', 110, -0.4);
         }
         // Pattern execution + telegraph. Last 8 frames before the pattern
         // fires, ramp _telegraph from 0 → 1 so the draw can paint a brief
@@ -2110,9 +2166,12 @@ class Boss extends Enemy {
         // a contracting ring that follows the boss. Player reads the
         // shrinking ring as "incoming." Phase-2 gets a tighter red ring.
         if (this.attackTimer === 30) {
-            const cx = this.x + this.w / 2;
-            const cy = this.y + this.h / 2;
-            const startR = Math.max(this.w, this.h) * 0.9 + 8;
+            // Round the painted body, and never so wide that it leaves the
+            // screen: the chopper's box is as big as its picture.
+            const body = this.hurtBox();
+            const cx = body.x + body.w / 2;
+            const cy = body.y + body.h / 2;
+            const startR = Math.min(48, Math.max(this.w, this.h) * 0.9 + 8);
             const color = this.phase === 2 ? '#ff3030' : '#ff8030';
             if (this.kind !== 'BONZI' || !options.get('reducedMotion')) particles.chargeRing(cx, cy, startR, 30, color, this);
             audio.sfx?.('bossChargeTell');
@@ -2201,6 +2260,7 @@ class Boss extends Enemy {
         const fireSfx = BOSS_FIRE_SFX[this.kind];
         if (fireSfx) audio.sfx?.(fireSfx);
 
+        const firstShot = globalEnemyBullets.length;
         switch (this.kind) {
             case 'BONZI': {
                 const target = this._bonziAttack || { variant: this.attackIndex % 3, x: player.x + player.w / 2, y: player.y + player.h / 2 };
@@ -2292,7 +2352,7 @@ class Boss extends Enemy {
                         // Horizontal paper line, fast
                         for (let i = -1; i <= 1; i++) {
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2 + i * 6, aim * speed * 1.4, 0, 1);
-                            b.color = '#f0f0e0';
+                            b.color = '#f0f0e0'; b._art = 'paper';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 1) {
@@ -2300,7 +2360,7 @@ class Boss extends Enemy {
                         for (let i = 0; i < 5 + this.phase * 2; i++) {
                             const bx = this.x + (i - 2) * 16 + (Math.random() - 0.5) * 12;
                             const b = new Bullet(bx, this.y - 10, 0, 1.4, 1);
-                            b.color = '#1a1a1a';
+                            b.color = '#1a1a1a'; b._art = 'ink';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 2) {
@@ -2308,7 +2368,7 @@ class Boss extends Enemy {
                         const { cx, cy, shots } = aimed(speed * 1.2, 0, 5, 0.5);
                         for (const s of shots) {
                             const b = new Bullet(cx, cy, s.vx, s.vy, 1);
-                            b.color = '#c0c0d0';
+                            b.color = '#c0c0d0'; b._art = 'staple';
                             globalEnemyBullets.push(b);
                         }
                     } else {
@@ -2323,7 +2383,7 @@ class Boss extends Enemy {
                             const b = new Bullet(cx, cy,
                                 Math.cos(a) * speed * 1.1,
                                 Math.sin(a) * speed * 1.1, 1);
-                            b.color = '#f0f0e0';
+                            b.color = '#f0f0e0'; b._art = 'paper';
                             b.bouncesLeft = 1;   // ricochet 1× off walls
                             globalEnemyBullets.push(b);
                         }
@@ -2355,7 +2415,7 @@ class Boss extends Enemy {
                         for (let i = 0; i < minishots; i++) {
                             const a = aimAng + ((i - (minishots - 1) / 2) / minishots) * spread;
                             const b = new Bullet(cx, cy, Math.cos(a) * speed, Math.sin(a) * speed, 1);
-                            b.color = '#d8b890';
+                            b.color = '#d8b890'; b._art = 'strip';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 1) {
@@ -2364,7 +2424,7 @@ class Boss extends Enemy {
                             const a = (-0.6 + (i / 6) * 1.2) + (aim < 0 ? Math.PI : 0);
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2,
                                 Math.cos(a) * speed * 0.9, Math.sin(a) * speed * 0.9, 1);
-                            b.color = '#e8c8a0';
+                            b.color = '#e8c8a0'; b._art = 'strip';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 2) {
@@ -2372,7 +2432,7 @@ class Boss extends Enemy {
                         const { cx, cy, shots } = aimed(speed * 1.4, 0, 3, 0.2);
                         for (const s of shots) {
                             const b = new Bullet(cx, cy, s.vx, s.vy, 1);
-                            b.color = '#b89060';
+                            b.color = '#b89060'; b._art = 'strip';
                             globalEnemyBullets.push(b);
                         }
                     } else {
@@ -2381,16 +2441,25 @@ class Boss extends Enemy {
                         // 60 frames of whirling blades that damage on contact.
                         const T = 16;
                         const px = player.x + player.w / 2;
-                        const stripX = Math.floor(px / T) * T - T;   // 3-tile-wide centered on player tile
-                        const stripY = player.y + player.h + 2;
+                        // On the floor under him, also when he is in mid-air.
+                        // It used to lie 2px below his feet: out of sight, and
+                        // on level ground it could never touch anyone.
+                        let floor = Math.round(player.y + player.h);
+                        for (let n = 0; n < 96 && !standsOn(level, px, floor); n++) floor++;
                         if (!this.hazards) this.hazards = [];
-                        this.hazards.push({
-                            kind: 'shred',
-                            x: stripX, y: stripY,
-                            w: T * 3, h: 8,
-                            life: 90,            // total lifetime (30 warning + 60 active)
-                            warning: 30,         // frames remaining as warning blink
-                        });
+                        // One blade to a tile, his own in the middle, and none where that
+                        // floor ends: not beside a table in the air, not in the front of a step.
+                        for (const side of [-1, 0, 1]) {
+                            const x = (Math.floor(px / T) + side) * T, mid = x + T / 2;
+                            if (!standsOn(level, mid, floor) || level.isSolid(mid, floor - 4)) continue;
+                            this.hazards.push({
+                                kind: 'shred',
+                                x, y: floor - 8,
+                                w: T, h: 8,
+                                life: 90,            // total lifetime (30 warning + 60 active)
+                                warning: 30,         // frames remaining as warning blink
+                            });
+                        }
                     }
                 }
                 break;
@@ -2405,7 +2474,7 @@ class Boss extends Enemy {
                     if (variant === 0) {
                         for (let i = 0; i < 3; i++) {
                             const b = new Bullet(this.x + this.w / 2, this.y + 8 + i * 10, aim * speed, Math.sin(this.timer / 10 + i) * 1.2, 1);
-                            b.color = '#4080c0';
+                            b.color = '#4080c0'; b._art = 'popup';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 1) {
@@ -2413,13 +2482,13 @@ class Boss extends Enemy {
                             const a = (i / 6) * Math.PI * 2 + this.timer / 50;
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2,
                                 Math.cos(a) * speed * 0.8, Math.sin(a) * speed * 0.8, 1);
-                            b.color = '#6090e0';
+                            b.color = '#6090e0'; b._art = 'popup';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 2) {
                         const { cx, cy, shots } = aimed(speed * 1.3, 0, 1);
                         const b = new Bullet(cx, cy, shots[0].vx, shots[0].vy, 2);
-                        b.color = '#3060b0';
+                        b.color = '#3060b0'; b._art = 'popup';
                         globalEnemyBullets.push(b);
                     } else {
                         // BSOD FREEZE — 5 frozen error popups in a ring
@@ -2431,7 +2500,7 @@ class Boss extends Enemy {
                             const bx = cx0 + Math.cos(a) * 48;
                             const by = cy0 + Math.sin(a) * 32;
                             const b = new Bullet(bx, by, 0, 0, 1);
-                            b.color = '#a0c0ff';
+                            b.color = '#a0c0ff'; b._art = 'popup';
                             b.life = 120;
                             b._bsodFreeze = true;
                             globalEnemyBullets.push(b);
@@ -2443,12 +2512,12 @@ class Boss extends Enemy {
                 // 3-variant: chair throw + sweat, ground stomp wave, aimed roar.
                 if (this.attackIndex % 3 === 0) {
                     const chair = new Bullet(this.x + this.w / 2, this.y + 6, aim * speed * 1.2, -1.6, 2);
-                    chair.color = '#806040';
+                    chair.color = '#806040'; chair._art = 'chair';
                     globalEnemyBullets.push(chair);
                     if (this.phase === 2) {
                         for (let i = -3; i <= 3; i++) {
                             const b = new Bullet(this.x + this.w / 2 + i * 8, this.y - 6, i * 0.3, 1.4, 1);
-                            b.color = '#80c8ff';
+                            b.color = '#80c8ff'; b._art = 'sweat';
                             globalEnemyBullets.push(b);
                         }
                     }
@@ -2457,7 +2526,7 @@ class Boss extends Enemy {
                     const cy = this.y + this.h - 4;
                     for (const dir of [-1, 1]) {
                         const b = new Bullet(this.x + this.w / 2, cy, dir * speed * 1.1, 0, 1);
-                        b.color = '#a05030';
+                        b.color = '#a05030'; b._art = 'round';
                         b._wave = true;
                         globalEnemyBullets.push(b);
                     }
@@ -2466,7 +2535,7 @@ class Boss extends Enemy {
                     const { cx, cy, shots } = aimed(speed, 0, 7, 0.9);
                     for (const s of shots) {
                         const b = new Bullet(cx, cy, s.vx, s.vy, 1);
-                        b.color = '#d0a060';
+                        b.color = '#d0a060'; b._art = 'round';
                         globalEnemyBullets.push(b);
                     }
                 }
@@ -2482,7 +2551,7 @@ class Boss extends Enemy {
                         for (let i = 0; i < 4; i++) {
                             const a = (i / 4) * Math.PI * 2 + this.timer / 30;
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2, Math.cos(a) * speed, Math.sin(a) * speed, 1);
-                            b.color = '#80c0ff';
+                            b.color = '#80c0ff'; b._art = 'disc';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 1) {
@@ -2490,14 +2559,14 @@ class Boss extends Enemy {
                         for (const yOff of [-12, 12]) {
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2 + yOff,
                                 aim * speed * 1.8, 0, 1);
-                            b.color = '#a0d0ff';
+                            b.color = '#a0d0ff'; b._art = 'disc';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 2) {
                         // R232: aimed lance — heavy aimed shot at player
                         const { cx, cy, shots } = aimed(speed * 1.5, 0, 1);
                         const b = new Bullet(cx, cy, shots[0].vx, shots[0].vy, 2);
-                        b.color = '#4090e0';
+                        b.color = '#4090e0'; b._art = 'disc';
                         globalEnemyBullets.push(b);
                     } else {
                         // R325: FLOPPY RAIN — 6 floppies spawn off-screen above
@@ -2513,7 +2582,7 @@ class Boss extends Enemy {
                             // Drift toward the player slightly.
                             const dx = (playerCx - bx) * 0.01;
                             const b = new Bullet(bx, by, dx, 1.6, 1);
-                            b.color = '#202028';
+                            b.color = '#202028'; b._art = 'floppy';
                             globalEnemyBullets.push(b);
                         }
                     }
@@ -2530,21 +2599,21 @@ class Boss extends Enemy {
                     if (variant === 0) {
                         for (let i = -1; i <= 1; i++) {
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2 + i * 6, aim * speed * 1.4, 0, 1);
-                            b.color = '#ff60ff';
+                            b.color = '#ff60ff'; b._art = 'clip';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 1) {
                         for (let i = 0; i < 5; i++) {
                             const a = ((i - 2) / 5) * 1.2;
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2, aim * speed * Math.cos(a), Math.sin(a) * speed, 1);
-                            b.color = '#ff60ff';
+                            b.color = '#ff60ff'; b._art = 'clip';
                             globalEnemyBullets.push(b);
                         }
                     } else if (variant === 2) {
                         const { cx, cy, shots } = aimed(speed * 1.5, 0, 4, 0.25);
                         for (const s of shots) {
                             const b = new Bullet(cx, cy, s.vx, s.vy, 1);
-                            b.color = '#ff90ff';
+                            b.color = '#ff90ff'; b._art = 'clip';
                             globalEnemyBullets.push(b);
                         }
                     } else {
@@ -2560,12 +2629,12 @@ class Boss extends Enemy {
                             const b1 = new Bullet(cx0, cy0,
                                 Math.cos(a1) * speed * 1.0,
                                 Math.sin(a1) * speed * 1.0, 1);
-                            b1.color = '#ff60ff';
+                            b1.color = '#ff60ff'; b1._art = 'clip';
                             globalEnemyBullets.push(b1);
                             const b2 = new Bullet(cx0, cy0,
                                 Math.cos(a2) * speed * 0.65,
                                 Math.sin(a2) * speed * 0.65, 1);
-                            b2.color = '#a050a0';
+                            b2.color = '#a050a0'; b2._art = 'clip';
                             globalEnemyBullets.push(b2);
                         }
                     }
@@ -2578,7 +2647,7 @@ class Boss extends Enemy {
                     for (let i = 0; i < ringCount; i++) {
                         const a = (i / ringCount) * Math.PI * 2 + this.timer / 40;
                         const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2, Math.cos(a) * speed * 0.7, Math.sin(a) * speed * 0.7, 1);
-                        b.color = '#7af0ff';
+                        b.color = '#7af0ff'; b._art = 'shard';
                         globalEnemyBullets.push(b);
                     }
                 } else if (this.attackIndex % 3 === 1) {
@@ -2588,7 +2657,7 @@ class Boss extends Enemy {
                             const a = (arm / 4) * Math.PI * 2 + i * 0.15 + this.timer / 30;
                             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2,
                                 Math.cos(a) * speed, Math.sin(a) * speed, 1);
-                            b.color = '#60d0ff';
+                            b.color = '#60d0ff'; b._art = 'bolt';
                             globalEnemyBullets.push(b);
                         }
                     }
@@ -2597,7 +2666,7 @@ class Boss extends Enemy {
                     const { cx, cy, shots } = aimed(speed * 1.3, 0, 5, 0.4);
                     for (const s of shots) {
                         const b = new Bullet(cx, cy, s.vx, s.vy, 1);
-                        b.color = '#a0f0ff';
+                        b.color = '#a0f0ff'; b._art = 'shard';
                         globalEnemyBullets.push(b);
                     }
                 }
@@ -2628,7 +2697,7 @@ class Boss extends Enemy {
                                 yOff * 0.04,
                                 1
                             );
-                            b.color = '#f0f0f0';
+                            b.color = '#f0f0f0'; b._art = 'ipod';
                             b._jobsIpod = true;
                             globalEnemyBullets.push(b);
                         }
@@ -2644,7 +2713,7 @@ class Boss extends Enemy {
                                 -2.2,
                                 2
                             );
-                            b.color = '#80c0ff';
+                            b.color = '#80c0ff'; b._art = 'imac';
                             b._jobsCube = true;
                             b._gravity = 0.12;
                             globalEnemyBullets.push(b);
@@ -2667,7 +2736,7 @@ class Boss extends Enemy {
                             // Purple in center, cyan at edges — "glitching"
                             b.color = i === 2 ? '#c060ff' :
                                       Math.abs(i - 2) === 1 ? '#9080ff' : '#60c0ff';
-                            b._jobsGlitch = true;
+                            b._jobsGlitch = true; b._art = 'bolt';
                             globalEnemyBullets.push(b);
                         }
                     } else {
@@ -2681,7 +2750,7 @@ class Boss extends Enemy {
                         const cx = this.x + this.w / 2;
                         const cy = this.y + this.h / 2;
                         const b = new Bullet(cx, cy, aim * 0.4, 0, 2);
-                        b.color = '#ffe070';
+                        b.color = '#ffe070'; b._art = 'apple';
                         b._jobsOneMoreThing = true;
                         b._homeTarget = player;
                         b._homeStrength = 0.025;
@@ -2714,7 +2783,7 @@ class Boss extends Enemy {
                         for (let i = 0; i < bombs; i++) {
                             const bx = this.x + this.w / 2 + (i - (bombs - 1) / 2) * 24;
                             const b = new Bullet(bx, this.y + this.h, 0, 0.4, 2);
-                            b.color = '#ff5020';   // hot fuse red-orange
+                            b.color = '#ff5020'; b._art = 'missile';   // hot fuse red-orange
                             b._gravity = 0.18;
                             globalEnemyBullets.push(b);
                         }
@@ -2724,7 +2793,7 @@ class Boss extends Enemy {
                         const { cx: bx, cy, shots } = aimed(speed * 1.6, 0, count, 0.32);
                         for (const s of shots) {
                             const b = new Bullet(bx, cy + 6, s.vx, s.vy, 1);
-                            b.color = '#ffc060';
+                            b.color = '#ffc060'; b._art = 'round';
                             globalEnemyBullets.push(b);
                         }
                         audio.sfx?.('chopperGun');
@@ -2738,7 +2807,7 @@ class Boss extends Enemy {
                         for (let i = 0; i < 4; i++) {
                             const offX = (i - 1.5) * 28;
                             const b = new Bullet(cx + offX, cy, trackBias + (i - 1.5) * 0.1, 1.2, 2);
-                            b.color = '#ff3040';
+                            b.color = '#ff3040'; b._art = 'missile';
                             globalEnemyBullets.push(b);
                         }
                         audio.sfx?.('chopperGun');
@@ -2754,13 +2823,23 @@ class Boss extends Enemy {
                                 1.6,
                                 1,
                             );
-                            b.color = '#ff8030';
+                            b.color = '#ff8030'; b._art = 'round';
                             globalEnemyBullets.push(b);
                         }
                         audio.sfx?.('chopperGun');
                     }
                 }
                 break;
+        }
+
+        const muzzle = MUZZLES[this.kind];
+        for (let i = firstShot; muzzle && i < globalEnemyBullets.length; i++) {
+            const b = globalEnemyBullets[i], midX = this.x + this.w / 2;
+            // Rain, floating pop-ups and ground waves begin where they are.
+            if (b._wave || Math.abs(b.x - midX) > 2 || b.y < this.y || b.y > this.y + this.h) continue;
+            const ahead = FACES_RIGHT.has(this.kind) && this.facing < 0 ? -1 : 1;
+            b._fromX = midX + ahead * muzzle[0] * this.artScale - b.x;
+            b._fromY = this.y + this.h - muzzle[1] * this.artScale - b.y;
         }
 
         // R348: mini-bosses don't advance attackIndex — they cycle the
@@ -2848,7 +2927,22 @@ class Boss extends Enemy {
             for (const h of this.hazards) {
                 const hx = Math.round(h.x - camera.viewX);
                 const hy = Math.round(h.y - camera.viewY);
-                if (h.warning > 0) {
+                // R729: painted blades in the floor. The warning is their own
+                // shape in red, in the same place.
+                const saws = options.get('reducedMotion') || (h.life >> 1) & 1 ? 'shot_saws_1' : 'shot_saws_2';
+                if (sprites.has(saws)) {
+                    // The picture has three of them in a row, each hazard is one.
+                    const tall = sprites.height(saws), sy = hy + h.h - tall;
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.rect(hx, sy, h.w, tall);
+                    ctx.clip();
+                    if (h.warning > 0) {
+                        ctx.globalAlpha = (h.warning >> 2) & 1 ? 0.7 : 0.45;
+                        sprites.drawSilhouette(ctx, 'shot_saws_1', '#ff4040', hx, sy);
+                    } else sprites.draw(ctx, saws, hx, sy);
+                    ctx.restore();
+                } else if (h.warning > 0) {
                     // Telegraph: red blinking outline + ghost fill
                     const blink = (h.warning >> 2) & 1;
                     ctx.save();
@@ -2884,9 +2978,10 @@ class Boss extends Enemy {
         // dodge / cover read before the slow homing apple-logo fires.
         if (this._oneMoreThingTelegraph > 0) {
             const tT = this._oneMoreThingTelegraph / 30;
-            const cx = Math.round(this.x + this.w / 2 - camera.viewX);
-            const cy = Math.round(this.y + this.h / 2 - camera.viewY);
-            const r = this.w * 0.7 + Math.sin(this.timer * 0.4) * 4;
+            const body = this.hurtBox();
+            const cx = Math.round(body.x + body.w / 2 - camera.viewX);
+            const cy = Math.round(body.y + body.h / 2 - camera.viewY);
+            const r = body.h * 0.5 + Math.sin(this.timer * 0.4) * 4;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
             ctx.globalAlpha = 0.4 + tT * 0.3;
@@ -2944,13 +3039,17 @@ class Boss extends Enemy {
         // shipped in R225) were manifest-registered but never selected —
         // the boss always drew its static base pose. Fire pose wins over
         // hurt so an attack read isn't masked by chip damage.
+        const hasHurt = sprites.has(spriteKey + '_hurt');
+        // The machines burn when they are nearly beaten (BURNS); the others can
+        // no longer stand up straight all the time.
+        const weak = this.hp <= this.maxHp / 4 && !BURNS[this.kind] && this.timer % 64 < 16;
         if (this._fireFlash > 0 && sprites.has(spriteKey + '_fire')) {
             spriteKey += '_fire';
         } else if (this._telegraph > 0 && sprites.has(spriteKey + '_windup')) {
             spriteKey += '_windup';
         } else if (this._artRecovery > 0 && sprites.has(spriteKey + '_recover')) {
             spriteKey += '_recover';
-        } else if (this.hitFlash > 0 && sprites.has(spriteKey + '_hurt')) {
+        } else if ((this.hitFlash > 0 || weak) && hasHurt) {
             spriteKey += '_hurt';
         }
         const authoredKey = r723BossPose(this);
@@ -2980,23 +3079,32 @@ class Boss extends Enemy {
             const jitterX = this.hitFlash > 0 && !(authoredData && options.get('reducedMotion'))
                 ? ((this.timer & 1) ? 1 : -1)
                 : 0;
-            const flipH = !!authoredData && this._artAttackFacing !== authoredData.facing;
+            const flipH = authoredData ? this._artAttackFacing !== authoredData.facing
+                : FACES_RIGHT.has(this.kind) && this.facing < 0;
             const authoredX = authoredData && authoredData.anchorX * this.artScale;
             const anchorX = authoredData ? (flipH ? dims.w - authoredX : authoredX) : dims.w / 2;
             const footY = authoredData ? authoredData.footY * this.artScale : dims.h;
             const dx = Math.round(this.x + this.w / 2 - anchorX - camera.viewX) + jitterX;
             const dy = Math.round(this.y + this.h - footY - camera.viewY + bobY + windupY);
-            if (this.hitFlash > 0 && this.hitFlash % 2 === 0) {
-                // White flash on hit
-                ctx.save();
-                ctx.globalCompositeOperation = 'lighter';
-                ctx.globalAlpha = 0.5;
-                sprites.draw(ctx, spriteKey, dx, dy, flipH);
-                ctx.restore();
-            }
             // R341: phase-2 enrage tint — pulse a faint red multiply
             // overlay over the boss sprite once it crosses 50% HP.
             sprites.draw(ctx, spriteKey, dx, dy, flipH);
+            // White on top of the painting when he is hit. Weaker on those who
+            // have a hurt picture, and on the chopper, which fills half the screen.
+            const lit = this._litUp();
+            if (lit > 0) {
+                ctx.save();
+                ctx.globalAlpha = lit * (hasHurt || dims.w > 200 ? 0.35 : 0.55);
+                sprites.drawSilhouette(ctx, spriteKey, '#ffffff', dx, dy, flipH);
+                ctx.restore();
+            }
+            const burns = BURNS[this.kind];
+            for (let i = 0; burns && i < burns.length && this.hp <= this.maxHp / (i ? 4 : 2); i++) {
+                const flame = `ambient_fire_${1 + (options.get('reducedMotion') ? 0 : (Math.floor(this.timer / 7) + i * 2) % 4)}`;
+                const [right, up] = burns[i];
+                sprites.draw(ctx, flame, Math.round(this.x + this.w / 2 - camera.viewX + (flipH ? -right : right) * this.artScale - sprites.width(flame) / 2),
+                    Math.round(this.y + this.h - camera.viewY + bobY + windupY - up * this.artScale - sprites.height(flame)), flipH);
+            }
             // R361: chopper rotor animation. The sprite has static rotor
             // blades — paint a fast-spinning translucent ellipse over the
             // top to sell the rotor blur. Period ~3 frames so it reads as
@@ -3044,33 +3152,22 @@ class Boss extends Enemy {
             // cyan ring during the 24f guard window. The ring tells the player
             // "shoot now and your bullet bounces back" — must be readable.
             if (this.isMini && (this._guardTell || this._guardActive)) {
-                const cx = dx + dims.w / 2;
-                const cy = dy + dims.h / 2;
-                const baseR = Math.max(dims.w, dims.h) / 2 + 4;
+                // Whole pixels, round the painted body.
+                const body = this.hurtBox();
+                const r = Math.round(Math.max(body.w, body.h) / 2) + 5;
                 ctx.save();
+                ctx.translate(Math.round(body.x + body.w / 2 - camera.viewX), Math.round(body.y + body.h / 2 - camera.viewY));
+                ctx.fillStyle = '#80e0ff';
                 if (this._guardActive) {
                     // Solid pulsing ring during guard
-                    const pulse = 0.7 + Math.sin(this.timer * 0.6) * 0.3;
-                    ctx.strokeStyle = '#80e0ff';
-                    ctx.globalAlpha = pulse;
-                    ctx.lineWidth = 2;
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, baseR + 2, 0, Math.PI * 2);
-                    ctx.stroke();
                     ctx.globalAlpha = 0.35;
-                    ctx.lineWidth = 4;
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, baseR + 2, 0, Math.PI * 2);
-                    ctx.stroke();
+                    ctx.fill(pixelRing(r + 2, 4));
+                    ctx.globalAlpha = 0.7 + Math.sin(this.timer * 0.6) * 0.3;
+                    ctx.fill(pixelRing(r + 1, 2));
                 } else {
-                    // Pre-flash: dashed thin ring "winding up"
-                    ctx.strokeStyle = '#80e0ff';
+                    // Pre-flash: broken thin ring "winding up"
                     ctx.globalAlpha = 0.7;
-                    ctx.setLineDash([3, 2]);
-                    ctx.lineWidth = 1;
-                    ctx.beginPath();
-                    ctx.arc(cx, cy, baseR, 0, Math.PI * 2);
-                    ctx.stroke();
+                    ctx.fill(pixelRing(r, 1, true));
                 }
                 ctx.restore();
             }
@@ -3227,7 +3324,9 @@ const BOSS_TEMPLATES = {
             lowHp: 'EQUITY VESTED IN BLOOD.',
             mockHit: ['PERFORMANCE REVIEW.', 'PIP.', 'GET ME HR.'],
         },
-        w: 32, h: 40, hp: 40, contactDmg: 2, score: 8000,
+        // R729: 40 until then. He is 13px shorter, so less of him shows over the block in
+        // front of him in stage 5, and fewer shots found him.
+        w: 32, h: 40, hp: 36, contactDmg: 2, score: 8000,
         color: '#a04040', detail: '#fff',
         grounded: true,
         movement: 'hop', moveSpeed: 0.6,
@@ -3474,7 +3573,9 @@ const BOSS_TEMPLATES = {
             lowHp: 'BATTERY LOW.',
             mockHit: ['YOU HOLD IT WRONG.', 'NOT INSANELY GREAT.', 'CRASH.'],
         },
-        w: 32, h: 44, hp: 80, contactDmg: 3, score: 25000,
+        // R729: twice as tall, so shots from the air no longer pass over him. The
+        // health went from 80 to 92 to keep the fight as long as it was.
+        w: 32, h: 44, hp: 92, contactDmg: 3, score: 25000,
         movement: 'pursue', moveSpeed: 0.8,
         color: '#1a1a1a', detail: '#d0d0d8',
         grounded: true,
@@ -3516,43 +3617,29 @@ const BOSS_TEMPLATES = {
         // The real attack state drives the painted pose. Its fixed aura and
         // stationary warning remain readable with reduced motion enabled.
         draw: (ctx, x, y, w, h, t, p, boss) => {
-            const reduced = options.get('reducedMotion');
-            // A thin halo leaves the painted room visible; the old two
-            // filled rectangles made transparent art look like a purple card.
-            const aura = p === 2 ? 0.45 : 0.25;
-            const auraR = (p === 2 ? 6 : 4) + (reduced ? 0 : Math.sin(t * 0.15) * 2);
-            ctx.save();
-            ctx.globalAlpha = aura;
-            ctx.strokeStyle = '#bf78ff';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.ellipse(x + w / 2, y + h / 2, w / 2 + auraR, h / 2 + 2, 0, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.restore();
-            const isWindup = !!boss?._bonziAttack;
             const authoredKey = r723BossPose(boss);
             const authoredData = authoredKey && sprites.has(authoredKey) ? R723_BOSS_DATA[authoredKey] : null;
-            const key = authoredData ? authoredKey : isWindup && sprites.has('boss_bonzi_windup')
-                ? 'boss_bonzi_windup' : 'boss_bonzi_idle';
+            const key = authoredData ? authoredKey : 'boss_bonzi_idle';
             if (sprites.has(key)) {
                 // Preserve the painted proportions and anchor its feet to the
-                // collision body, as the other painted bosses do.
+                // collision body, as the other painted bosses do. At rest he is
+                // painted looking left.
                 const img = sprites.images.get(key);
-                if (authoredData) {
-                    const flipH = boss._artAttackFacing !== authoredData.facing;
-                    const anchorX = flipH ? img.width - authoredData.anchorX : authoredData.anchorX;
-                    sprites.draw(ctx, key, x + w / 2 - anchorX, y + h - authoredData.footY, flipH);
-                } else {
-                    const dh = h + 4;
-                    const dw = dh * img.width / img.height;
-                    ctx.drawImage(img, x + (w - dw) / 2, y + h - dh, dw, dh);
-                }
-                if (boss?.hitFlash > 0) {
+                const flipH = authoredData ? boss._artAttackFacing !== authoredData.facing : boss?.facing > 0;
+                const anchorX = !authoredData ? img.width / 2 : flipH ? img.width - authoredData.anchorX : authoredData.anchorX;
+                const dx = x + w / 2 - anchorX, dy = y + h - (authoredData ? authoredData.footY : img.height);
+                sprites.draw(ctx, key, dx, dy, flipH);
+                // Rage and hits colour him, not a frame round him.
+                const wash = (color, alpha, how = 'source-over') => {
                     ctx.save();
-                    ctx.strokeStyle = '#ffe8ff'; ctx.lineWidth = 1;
-                    ctx.strokeRect(x - 1.5, y - 1.5, w + 3, h + 3);
+                    ctx.globalCompositeOperation = how;
+                    ctx.globalAlpha = alpha;
+                    sprites.drawSilhouette(ctx, key, color, dx, dy, flipH);
                     ctx.restore();
-                }
+                };
+                if (p === 2) wash('#ff5040', options.get('reducedMotion') ? 0.2 : 0.2 + 0.15 * Math.sin(t * 0.18), 'multiply');
+                const lit = boss?._litUp() || 0;
+                if (lit > 0) wash('#ffffff', 0.5 * lit);
             } else {
                 // Fallback procedural silhouette
                 ctx.fillStyle = '#7030c0';
@@ -3573,6 +3660,11 @@ export const globalEnemyBullets = [];
 // (boss_<KIND>_death — Spindler's shipped in R225) leave it on the floor
 // for ~2s after the kill explosion instead of vanishing instantly.
 const bossCorpses = [];
+
+// Gone in a burst of white light and paper.
+function goUp(x, feet) {
+    if (sprites.has('vanish_1')) particles.spriteBurst(x, feet - 45, 1, 9, 'vanish');
+}
 
 // Practice uses a separate manager, but these arrays are shared by every
 // manager. Preserve their identities so existing campaign references survive.
@@ -3610,6 +3702,7 @@ export class EnemyManager {
         // two players fight simultaneously (set by the game per stage). HP only —
         // score untouched, so duo isn't a farming mode.
         this.duoHpMult = 1;
+        this.bossEscapes = false;   // the story lets the boss of this stage run (set per stage)
         this.lostCount = 0;         // # of new "target lost" bubbles this stage
         this._whizzCooldown = 0;    // cap whizz SFX retriggers in dense barrages
     }
@@ -3693,6 +3786,7 @@ export class EnemyManager {
         const bossDuo = 1 + (this.duoHpMult - 1) * 0.5;
         boss.hp = Math.max(1, Math.ceil(boss.hp * bossScale * bossDiff * bossDuo));
         boss.maxHp = boss.hp;
+        boss.escapes = this.bossEscapes;
         this.enemies.push(boss);
         return boss;
     }
@@ -3801,10 +3895,7 @@ export class EnemyManager {
                 && (e._mockBarkCD || 0) <= 0) {
                 const lines = BOSS_TEMPLATES[e.kind].barks.mockHit;
                 const idx = (e._mockBarkIndex = ((e._mockBarkIndex || 0) + 1)) % lines.length;
-                particles.floatingText(
-                    e.x + e.w / 2, e.y - 8,
-                    lines[idx], '#ff8060', 70, -0.35, 1,
-                );
+                particles.shout(e, 9, lines[idx], '#ff8060', 70, -0.35);
                 e._mockBarkCD = 90;
             }
             // Training/godMode soft-separate: hurt() short-circuited, but
@@ -3933,6 +4024,34 @@ export class EnemyManager {
         }
     }
 
+    // Beaten bosses: a body sinks to the floor and fades out, people vanish, and who
+    // gets away runs off to the right. The stage clear screen calls this as well,
+    // because it opens on the tick the boss is beaten and nothing else moves behind it.
+    tickFallen(level) {
+        for (let i = bossCorpses.length - 1; i >= 0; i--) {
+            const c = bossCorpses[i];
+            if (--c.t <= 0) {
+                if (c.vanishes) goUp(c.cx, c.groundY);
+                bossCorpses.splice(i, 1);
+                continue;
+            }
+            if (c.runs != null && ++c.runs > 10) {
+                c.cx += Math.min(3, (c.runs - 10) * 0.2);
+                // Dust where he comes down.
+                if ((c.runs - 10) % STRIDE === LEAP && standsOn(level, c.cx, c.groundY) && sprites.has('dust_1')) particles.spriteBurst(c.cx - 8, c.groundY - 11, 1, 4, 'dust');
+                for (let n = 0; n < 4 && level.isSolid(c.cx, c.groundY - 1); n++) c.groundY--;
+            }
+            if (c.dives != null) {
+                c.dives++;
+                c.cx += 0.8;
+                c.groundY += Math.min(3, 0.6 + c.dives * 0.04);
+            }
+            // A small thing half over an edge drops off it.
+            const held = (side) => standsOn(level, c.cx + side * (c.wide || 0), c.groundY);
+            for (let n = 0; n < 3 && c.falls && !(held(-1) && held(1)); n++) c.groundY++;
+        }
+    }
+
     update(level, player, partner = null) {
         this.defeats.update();
         particles.updateProjectileImpacts();
@@ -3943,10 +4062,7 @@ export class EnemyManager {
         // punt-flight kill credit) stay anchored to the first arg.
         const duoPls = partner ? [player, partner] : [player];
         if (this._whizzCooldown > 0) this._whizzCooldown--;
-        // R662: fade out boss corpses.
-        for (let i = bossCorpses.length - 1; i >= 0; i--) {
-            if (--bossCorpses[i].t <= 0) bossCorpses.splice(i, 1);
-        }
+        this.tickFallen(level);
         for (const pl of duoPls) this._scanPounce(pl);
         // Tick enemy stun timers
         for (const e of this.enemies) {
@@ -4311,21 +4427,95 @@ export class EnemyManager {
         }
     }
 
-    draw(ctx, camera) {
+    // Does this one pass in front of a hiding spot it is in? The paintings are solid (the
+    // blades of grass before them had gaps), so whoever is no taller than they are would
+    // be out of sight in there. Tall ones still look out over the top.
+    _passesInFront(e, level) {
+        if (!level || e instanceof Boss) return false;
+        const box = e.hurtBox(), feet = e.y + e.h;
+        return box.h < 34 && [box.x - 4, box.x + box.w / 2, box.x + box.w + 4]
+            .some((x) => level.isGrass(x, feet - 4) || level.isGrass(x, feet + 12));
+    }
+
+    // They come once the front halves of the hiding spots are drawn, with their wrecks, armed
+    // mines and shots. Nothing may strike the player from in there unseen.
+    drawInFront(ctx, camera, level) {
+        this.defeats.draw(ctx, camera, sprites, options.get('reducedMotion'), true);
+        for (const e of this.enemies) if (e._inFront) { e._later = false; e.draw(ctx, camera); }
+        for (const b of this.bullets) if (level.isGrass(b.x, b.y - 4) || level.isGrass(b.x, b.y + 12)) b.draw(ctx, camera);
+    }
+
+    draw(ctx, camera, level = null) {
+        for (const e of this.enemies) e._later = e._inFront = this._passesInFront(e, level);
         // R662: boss corpses render under live enemies, fading over the
         // last 45 frames.
+        const calm = options.get('reducedMotion');
         for (const c of bossCorpses) {
             const dims = getSpriteDims(c.key);
-            const dx = Math.round(c.cx - dims.w / 2 - camera.viewX);
-            const dy = Math.round(c.groundY - dims.h - camera.viewY);
+            // A runner's stride: up with his legs apart, down while they pass each other.
+            const step = c.runs > 10 ? (c.runs - 10) % STRIDE : 0;
+            const hop = step < LEAP && !calm ? Math.sin(step / LEAP * Math.PI) * 5 : 0;
+            const shake = c.vanishes && !calm ? (c.t >> 1 & 1) * 2 - 1 : 0;
+            const dx = Math.round(c.cx - dims.w / 2 - camera.viewX) + shake;
+            const dy = Math.round(c.groundY - dims.h - camera.viewY - hop);
             ctx.save();
-            ctx.globalAlpha = Math.min(1, c.t / 45);
-            sprites.draw(ctx, c.key, dx, dy, false);
+            ctx.globalAlpha = c.vanishes ? 1 : Math.min(1, c.t / 45);
+            if (c.dives != null) {
+                ctx.translate(dx + dims.w / 2, dy + dims.h / 2);
+                ctx.rotate(Math.min(1, c.dives / 50) * Math.PI / 10);
+                sprites.draw(ctx, c.key, -dims.w / 2, -dims.h / 2);
+                for (const [right, up] of BURNS.HELICOPTER) {
+                    const flame = `ambient_fire_${1 + (Math.floor(c.dives / 6) + (up & 3)) % 4}`;
+                    sprites.draw(ctx, flame, right - sprites.width(flame) / 2, dims.h / 2 - up - sprites.height(flame));
+                }
+            } else sprites.draw(ctx, step >= LEAP && c.passing || c.key, dx, dy, c.flipH);
+            // The light he goes up in takes hold of him first.
+            if (c.vanishes && c.t < 12) {
+                ctx.globalAlpha = 1 - c.t / 12;
+                sprites.drawSilhouette(ctx, c.key, '#ffffff', dx, dy, c.flipH);
+            }
             ctx.restore();
         }
-        this.defeats.draw(ctx, camera, sprites, options.get('reducedMotion'));
+        this.defeats.draw(ctx, camera, sprites, calm);
         for (const e of this.enemies) if (e.alive) e.draw(ctx, camera);
+        this._drawLostBubbles(ctx);
         for (const b of this.bullets) b.draw(ctx, camera);
+    }
+
+    // What enemies think when they lose sight of him, over all of them. Only of those
+    // in the picture, and two at a time: who began first is heard out. One that would
+    // cover the other's words sits a line higher.
+    _drawLostBubbles(ctx) {
+        const placed = [], said = [];
+        for (const e of this.enemies) {
+            const b = e._lostBubble;
+            if (!b?.seen) continue;         // not drawn this frame
+            b.seen = false;
+            if (b.x >= 0 && b.x <= GAME.W && b.feet > 30 && b.y < GAME.H - 14) said.push(b);
+        }
+        for (const b of said.sort((p, q) => p.life - q.life)) {
+            if (placed.length === 2) break;
+            const w = Math.max(24, b.text.length * 6 + 7);
+            const x = Math.round(Math.max(3, Math.min(GAME.W - w - 3, b.x - w / 2)));
+            let y = Math.max(31, Math.round(b.y) - 20);
+            while (placed.some((o) => Math.abs(o.y - y) < 12 && x < o.x + o.w + 1 && o.x < x + w + 1)) y -= 12;
+            if (y < 31) continue;
+            placed.push({ x, y, w });
+            // The tail points at him even when the bubble had to move inwards.
+            const tail = Math.max(x + 3, Math.min(x + w - 5, Math.round(b.x) - 1));
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, b.life / 30);
+            ctx.fillStyle = '#1a0820';
+            ctx.fillRect(x + 1, y, w - 2, 11);
+            ctx.fillRect(x, y + 1, w, 9);
+            ctx.fillRect(tail - 1, y + 11, 4, 1);
+            ctx.fillRect(tail, y + 12, 2, 1);
+            ctx.fillStyle = '#f2f0f4';
+            ctx.fillRect(x + 1, y + 1, w - 2, 9);
+            ctx.fillRect(tail, y + 10, 2, 2);
+            drawText(ctx, b.text, x + w / 2, y + 2, '#1a0820', 1, 'center');
+            ctx.restore();
+        }
     }
 
     activeBoss() {

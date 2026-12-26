@@ -237,8 +237,10 @@ export const BOSS_LAIRS = {
         gateColor: '#0a0a18',
         gateAccent: '#7af0ff',
         nameTag: 'BOSS RUSH',
+        // R729: the hall with the five coloured boss gates.
+        arenaBg: 'boss_intro_GAUNTLET',
         arenaTint: '#080a20',
-        tintAlpha: 0.36,
+        tintAlpha: 0.12,
         decorations: [
             { kind: 'wreckedTurntable', dx: 130, dy: -2 },
             { kind: 'serverRack',       dx: 30,  dy: -2 },
@@ -256,8 +258,10 @@ export const BOSS_LAIRS = {
         gateColor: '#0a0018',
         gateAccent: '#ff7080',
         nameTag: 'BOSS RUSH — UNCHAINED',
+        // R729: the hall with the five coloured boss gates.
+        arenaBg: 'boss_intro_GAUNTLET',
         arenaTint: '#100018',
-        tintAlpha: 0.40,
+        tintAlpha: 0.12,
         decorations: [
             { kind: 'serverRack',  dx: 30,  dy: -2 },
             { kind: 'serverRack',  dx: 80,  dy: -2 },
@@ -816,10 +820,12 @@ export class BossLair {
         }
     }
 
-    triggerExit() {
+    // `stays`: only the gate opens, the room keeps its light (more bosses to come).
+    triggerExit(stays = false) {
         if (this.state === 'active' || this.state === 'entering') {
             this.state = 'exiting';
             this.exitT = 0;
+            this.stays = stays;
             audio.sfx?.('unlock');
         }
     }
@@ -849,7 +855,7 @@ export class BossLair {
         let f;
         if (this.state === 'entering') {
             f = Math.min(1, this.enterT / BossLair.ENTER_FRAMES);
-        } else if (this.state === 'exiting') {
+        } else if (this.state === 'exiting' && !this.stays) {
             f = Math.max(0, 1 - this.exitT / BossLair.EXIT_FRAMES);
         } else {
             f = 1;
@@ -857,11 +863,14 @@ export class BossLair {
         const alpha = (this.spec.tintAlpha || 0.28) * f;
         const x = Math.round(this.arenaX - camera.viewX);
         const y = Math.round(this.arenaY - camera.viewY);
+        // An arena that starts lower than the picture is dark up to its edge: without the
+        // status bar, on the results, a bright strip was left along the top.
+        const top = Math.min(0, y), tall = this.arenaH + y - top;
         // Solid tint quad first (flat wash)
         ctx.save();
         ctx.globalAlpha = alpha;
         ctx.fillStyle = tint;
-        ctx.fillRect(x, y, this.arenaW, this.arenaH);
+        ctx.fillRect(x, top, this.arenaW, tall);
         ctx.restore();
         // Radial vignette: darker corners pull the focus inward. Cheap
         // approximation — 4 corner fades layered with destination-out.
@@ -874,7 +883,7 @@ export class BossLair {
         grad.addColorStop(0, 'rgba(0,0,0,0)');
         grad.addColorStop(1, 'rgba(0,0,0,0.7)');
         ctx.fillStyle = grad;
-        ctx.fillRect(x, y, this.arenaW, this.arenaH);
+        ctx.fillRect(x, top, this.arenaW, tall);
         ctx.restore();
     }
 

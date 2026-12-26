@@ -1,21 +1,20 @@
-// AI-painted sprite data. Rebuild with tools/prepare-r720-movement-art.mjs.
+// AI-painted sprite data. Bonzi: tools/prepare-r720-movement-art.mjs. Clippy's lines are written
+// by tools/process-r729-hero.py; see r720-locomotion-data.js for the fields.
 export const R720_MOVEMENT_MANIFEST = {
-  "r720_clippy_jump_rise": "r720/movement/clippy_jump_rise.png",
-  "r720_clippy_jump_apex": "r720/movement/clippy_jump_apex.png",
-  "r720_clippy_jump_fall": "r720/movement/clippy_jump_fall.png",
-  "r720_clippy_air_neutral": "r720/movement/clippy_air_neutral.png",
-  "r720_clippy_air_fire": "r720/movement/clippy_air_fire.png",
-  "r720_clippy_air_fire_up": "r720/movement/clippy_air_fire_up.png",
-  "r720_clippy_air_fire_down": "r720/movement/clippy_air_fire_down.png",
-  "r720_clippy_air_fire_recoil": "r720/movement/clippy_air_fire_recoil.png",
-  "r720_clippy_climb_1": "r720/movement/clippy_climb_1.png",
-  "r720_clippy_climb_2": "r720/movement/clippy_climb_2.png",
-  "r720_clippy_climb_3": "r720/movement/clippy_climb_3.png",
-  "r720_clippy_climb_4": "r720/movement/clippy_climb_4.png",
-  "r720_clippy_climb_fire": "r720/movement/clippy_climb_fire.png",
-  "r720_clippy_ledge_hang": "r720/movement/clippy_ledge_hang.png",
-  "r720_clippy_ledge_pullup": "r720/movement/clippy_ledge_pullup.png",
-  "r720_clippy_landing": "r720/movement/clippy_landing.png",
+  "r720_clippy_jump_rise": "r729/player/clippy_jump_rise.png",
+  "r720_clippy_legs_rise": "r729/player/clippy_legs_rise.png",
+  "r720_clippy_jump_apex": "r729/player/clippy_jump_apex.png",
+  "r720_clippy_legs_apex": "r729/player/clippy_legs_apex.png",
+  "r720_clippy_jump_fall": "r729/player/clippy_jump_fall.png",
+  "r720_clippy_legs_fall": "r729/player/clippy_legs_fall.png",
+  "r720_clippy_legs_climb": "r729/player/clippy_legs_climb.png",
+  "r720_clippy_climb_1": "r729/player/clippy_climb_1.png",
+  "r720_clippy_climb_2": "r729/player/clippy_climb_2.png",
+  "r720_clippy_climb_3": "r729/player/clippy_climb_3.png",
+  "r720_clippy_climb_4": "r729/player/clippy_climb_4.png",
+  "r720_clippy_ledge_hang": "r729/player/clippy_ledge_hang.png",
+  "r720_clippy_ledge_pullup": "r729/player/clippy_crouch_brace.png",
+  "r720_clippy_landing": "r729/player/clippy_crouch.png",
   "r720_bonzi_jump_rise": "r720/movement/bonzi_jump_rise.png",
   "r720_bonzi_jump_apex": "r720/movement/bonzi_jump_apex.png",
   "r720_bonzi_jump_fall": "r720/movement/bonzi_jump_fall.png",
@@ -35,324 +34,20 @@ export const R720_MOVEMENT_MANIFEST = {
 };
 
 export const R720_MOVEMENT_DATA = {
-  "r720_clippy_jump_rise": {
-    "anchorX": 24,
-    "grip": [
-      33,
-      43
-    ],
-    "angle": 0,
-    "pose": "jump_rise",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        47,
-        25,
-        205,
-        230
-      ],
-      "torsoX": 164,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_jump_apex": {
-    "anchorX": 24,
-    "grip": [
-      36,
-      45
-    ],
-    "angle": 0,
-    "pose": "jump_apex",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        345,
-        20,
-        231,
-        223
-      ],
-      "torsoX": 470,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_jump_fall": {
-    "anchorX": 24,
-    "grip": [
-      35,
-      40
-    ],
-    "angle": 0,
-    "pose": "jump_fall",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        644,
-        30,
-        220,
-        266
-      ],
-      "torsoX": 768,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_air_neutral": {
-    "anchorX": 24,
-    "grip": [
-      37,
-      46
-    ],
-    "angle": 0,
-    "pose": "air_neutral",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        970,
-        49,
-        219,
-        219
-      ],
-      "torsoX": 1087,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_air_fire": {
-    "anchorX": 24,
-    "grip": [
-      38,
-      50
-    ],
-    "angle": 0,
-    "pose": "air_fire",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        30,
-        365,
-        251,
-        178
-      ],
-      "torsoX": 160,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_air_fire_up": {
-    "anchorX": 24,
-    "grip": [
-      36,
-      34
-    ],
-    "angle": -0.7853981633974483,
-    "pose": "air_fire_up",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        370,
-        328,
-        212,
-        221
-      ],
-      "torsoX": 480,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_air_fire_down": {
-    "anchorX": 24,
-    "grip": [
-      34,
-      50
-    ],
-    "angle": 0.7853981633974483,
-    "pose": "air_fire_down",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        649,
-        361,
-        219,
-        226
-      ],
-      "torsoX": 771,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_air_fire_recoil": {
-    "anchorX": 24,
-    "grip": [
-      38,
-      43
-    ],
-    "angle": 0,
-    "pose": "air_fire_recoil",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        942,
-        353,
-        247,
-        218
-      ],
-      "torsoX": 1068,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_climb_1": {
-    "anchorX": 24,
-    "grip": null,
-    "angle": 0,
-    "pose": "climb_1",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/climb-cycle-sheet.png",
-      "crop": [
-        73,
-        22,
-        300,
-        422
-      ],
-      "torsoX": 251,
-      "scale": 0.1
-    }
-  },
-  "r720_clippy_climb_2": {
-    "anchorX": 24,
-    "grip": null,
-    "angle": 0,
-    "pose": "climb_2",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/climb-cycle-sheet.png",
-      "crop": [
-        514,
-        82,
-        291,
-        338
-      ],
-      "torsoX": 670,
-      "scale": 0.1
-    }
-  },
-  "r720_clippy_climb_3": {
-    "anchorX": 24,
-    "grip": null,
-    "angle": 0,
-    "pose": "climb_3",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/climb-cycle-sheet.png",
-      "crop": [
-        937,
-        32,
-        304,
-        420
-      ],
-      "torsoX": 1115,
-      "scale": 0.1
-    }
-  },
-  "r720_clippy_climb_4": {
-    "anchorX": 24,
-    "grip": null,
-    "angle": 0,
-    "pose": "climb_4",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/climb-cycle-sheet.png",
-      "crop": [
-        1362,
-        78,
-        328,
-        369
-      ],
-      "torsoX": 1528,
-      "scale": 0.1
-    }
-  },
-  "r720_clippy_climb_fire": {
-    "anchorX": 24,
-    "grip": [
-      41,
-      40
-    ],
-    "angle": 0,
-    "pose": "climb_fire",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        24,
-        965,
-        245,
-        282
-      ],
-      "torsoX": 131,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_ledge_hang": {
-    "anchorX": 24,
-    "grip": null,
-    "angle": 0,
-    "pose": "ledge_hang",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        352,
-        967,
-        182,
-        270
-      ],
-      "torsoX": 466,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_ledge_pullup": {
-    "anchorX": 24,
-    "grip": null,
-    "angle": 0,
-    "pose": "ledge_pullup",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        670,
-        982,
-        183,
-        178
-      ],
-      "torsoX": 792,
-      "scale": 0.15
-    }
-  },
-  "r720_clippy_landing": {
-    "anchorX": 24,
-    "grip": [
-      38,
-      47
-    ],
-    "angle": 0,
-    "pose": "landing",
-    "character": "clippy",
-    "source": {
-      "path": "sourceart/r720/movement/clippy-motion-sheet.png",
-      "crop": [
-        966,
-        1061,
-        234,
-        186
-      ],
-      "torsoX": 1082,
-      "scale": 0.15
-    }
-  },
+  "r720_clippy_jump_rise": {"character": "clippy", "pose": "jump_rise", "anchorX": 24, "grip": [36, 27], "front": [[34, 24, 4], [33, 25, 6], [24, 26, 8], [33, 26, 6], [23, 27, 16], [23, 28, 15], [24, 29, 13]]},
+  "r720_clippy_legs_rise": {"character": "clippy", "pose": "legs_rise", "anchorX": 24, "drop": 2},
+  "r720_clippy_jump_apex": {"character": "clippy", "pose": "jump_apex", "anchorX": 24, "grip": [36, 27], "front": [[34, 24, 4], [33, 25, 6], [24, 26, 8], [33, 26, 6], [23, 27, 16], [23, 28, 15], [24, 29, 13]]},
+  "r720_clippy_legs_apex": {"character": "clippy", "pose": "legs_apex", "anchorX": 24, "drop": 2},
+  "r720_clippy_jump_fall": {"character": "clippy", "pose": "jump_fall", "anchorX": 24, "grip": [36, 27], "front": [[34, 24, 4], [33, 25, 6], [24, 26, 8], [33, 26, 6], [23, 27, 16], [23, 28, 15], [24, 29, 13]]},
+  "r720_clippy_legs_fall": {"character": "clippy", "pose": "legs_fall", "anchorX": 24, "drop": 2},
+  "r720_clippy_legs_climb": {"character": "clippy", "pose": "legs_climb", "anchorX": 24},
+  "r720_clippy_climb_1": {"character": "clippy", "pose": "climb_1", "anchorX": 24, "grip": null},
+  "r720_clippy_climb_2": {"character": "clippy", "pose": "climb_2", "anchorX": 24, "grip": null},
+  "r720_clippy_climb_3": {"character": "clippy", "pose": "climb_3", "anchorX": 24, "grip": null},
+  "r720_clippy_climb_4": {"character": "clippy", "pose": "climb_4", "anchorX": 24, "grip": null},
+  "r720_clippy_ledge_hang": {"character": "clippy", "pose": "ledge_hang", "anchorX": 24, "grip": null, "sink": 21},
+  "r720_clippy_ledge_pullup": {"character": "clippy", "pose": "ledge_pullup", "anchorX": 24, "grip": null},
+  "r720_clippy_landing": {"character": "clippy", "pose": "landing", "anchorX": 24, "grip": [38, 20], "front": [[36, 17, 4], [27, 18, 1], [30, 18, 1], [35, 18, 6], [26, 19, 15], [26, 20, 15], [26, 21, 15], [27, 22, 8], [36, 22, 4]]},
   "r720_bonzi_jump_rise": {
     "anchorX": 24,
     "grip": [
@@ -374,13 +69,14 @@ export const R720_MOVEMENT_DATA = {
       "scale": 0.16
     }
   },
+  // R729: -0.6, not straight up: there the launcher covered his face.
   "r720_bonzi_jump_apex": {
     "anchorX": 24,
     "grip": [
       37,
       36
     ],
-    "angle": -1.5707963267948966,
+    "angle": -0.6,
     "pose": "jump_apex",
     "character": "bonzi",
     "source": {

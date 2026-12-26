@@ -188,18 +188,22 @@ const art = await page.evaluate(async () => {
         const t = (p.y - 100) / 102, scale = Math.max(0.6, Math.min(1.05, 0.7 + t * 0.4));
         out.feet[n] = Math.round(p.y + p.h * scale);
     }
-    // Fog is described as screen-space, so it should not be left behind.
-    street(22, 1200); step(1);
-    const at = [], ellipse = g.ctx.ellipse;
-    g.ctx.ellipse = function (x, y, rx, ry, ...r) { if (rx === 80 && ry === 14) at.push(Math.round(x)); return ellipse.call(this, x, y, rx, ry, ...r); };
-    g.render();
-    delete g.ctx.ellipse;
-    out.fog = at.filter((x) => x > -40 && x < 296).length;
+    // Fog is described as screen-space, so it should not be left behind: without
+    // it the same moment must look different. (Between two flickers of the street.)
+    const s22 = street(22, 1200); step(1);
+    while (s22.t % 4 !== 1) step(1);
+    const picture = () => { g.render(); return g.ctx.getImageData(0, 0, 256, 224).data; };
+    const props = g._ambientProps.props, foggy = picture();
+    g._ambientProps.props = props.filter((p) => p.kind !== 'fogBank');
+    const clear = picture();
+    g._ambientProps.props = props;
+    out.fog = 0;
+    for (let i = 0; i < foggy.length; i += 4) if (Math.abs(foggy[i] - clear[i]) + Math.abs(foggy[i + 1] - clear[i + 1]) + Math.abs(foggy[i + 2] - clear[i + 2]) > 3) out.fog++;
     return out;
 });
 check('the speech bubble holds its text', art.bubble >= art.line + 4, `bubble ${art.bubble}px, longest line ${art.line}px`);
 check('feet stay on the floor', Object.values(art.feet).every((y) => y >= 150), JSON.stringify(art.feet));
-check('fog is still there after 1200px', art.fog > 0, `${art.fog} banks on screen`);
+check('fog is still there after 1200px', art.fog > 1500, `it changes ${art.fog} pixels`);
 
 // ---- relief in the finale, and honest key names
 const relief = await page.evaluate(() => {

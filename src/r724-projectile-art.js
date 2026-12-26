@@ -2,8 +2,10 @@
 // motion are passed in so this module stays safe to use beside manifest data.
 import { R724_PROJECTILE_DATA } from './r724-projectile-data.js';
 
+// A shot Clippy has knocked back is his: `_art` gives way to the plain white
+// tracer, so the two sides can always be told apart.
 export function bossProjectileFamily(bullet) {
-    const family = bullet?._bonziShot || bullet?._spindlerShot;
+    const family = bullet?._bonziShot || bullet?._spindlerShot || (!bullet?._parried && bullet?._art);
     return R724_PROJECTILE_DATA[family] ? family : null;
 }
 
@@ -20,16 +22,30 @@ export function bossProjectileFrame(family, age = 0, reducedMotion = false, impa
 export function drawBossProjectile(ctx, camera, bullet, sprites, reducedMotion = false) {
     const family = bossProjectileFamily(bullet);
     const data = R724_PROJECTILE_DATA[family];
-    const key = bossProjectileFrame(family, bullet.age, reducedMotion);
+    let key = bossProjectileFrame(family, bullet.age, reducedMotion), angle = 0;
+    if (data?.rotation === 'velocity') {
+        angle = Math.atan2(bullet.vy, bullet.vx) - (data.facing === -1 ? Math.PI : 0);
+    } else if (data?.rotation === 'steps') {
+        const step = Math.round(Math.atan2(bullet.vy, bullet.vx) / (Math.PI / 8)) & 15;
+        key = data.flight[step & 3];
+        angle = (step >> 2) * Math.PI / 2;
+    } else if (data?.rotation === 'tumble' && !reducedMotion) {
+        // It rolls the way it flies.
+        const turn = Math.floor(bullet.age / data.framesEach) * (bullet.vx < 0 ? -1 : 1), n = data.flight.length;
+        key = data.flight[((turn % n) + n) % n];
+        angle = (Math.floor(turn / n) & 3) * Math.PI / 2;
+    }
     const image = key && sprites.images.get(key);
     if (!image) return false;
-    const angle = data.rotation === 'velocity'
-        ? Math.atan2(bullet.vy, bullet.vx) - (data.facing === -1 ? Math.PI : 0) : 0;
+    const [px, py] = data.flightPivot || [image.width >> 1, image.height >> 1];
+    // Fresh from the hand that threw it (MUZZLES in enemies.js).
+    const near = bullet._fromX != null && bullet.age < 10 ? 1 - bullet.age / 10 : 0;
+    const x = bullet.x + (near && near * bullet._fromX), y = bullet.y + (near && near * bullet._fromY);
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.translate(Math.round(bullet.x - camera.viewX), Math.round(bullet.y - camera.viewY));
+    ctx.translate(Math.round(x - camera.viewX), Math.round(y - camera.viewY));
     if (angle) ctx.rotate(angle);
-    ctx.drawImage(image, -data.flightPivot[0], -data.flightPivot[1]);
+    ctx.drawImage(image, -px, -py);
     ctx.restore();
     return true;
 }

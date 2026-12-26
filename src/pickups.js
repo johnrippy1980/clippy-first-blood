@@ -1,7 +1,8 @@
-import { GAME, STATE, WEAPON } from './constants.js';
+import { GAME, STATE, THEME, TILE, WEAPON } from './constants.js';
 import { audio } from './audio.js';
 import { particles } from './particles.js';
 import { sprites } from './sprites.js';
+import { options } from './options.js';
 
 // ----- Destructible crate. Sits in the world, takes shots, drops a pickup.
 class Crate {
@@ -46,23 +47,16 @@ class Crate {
     draw(ctx, camera) {
         const dx = Math.round(this.x - camera.viewX);
         const dy = Math.round(this.y - camera.viewY);
-        if (this.hitFlash > 0) {
-            // Bright flash + inner shrink. Single-frame full-white was hard to
-            // read at 60fps; expanding alpha + colored fringe pulses through
-            // the 4-frame hitFlash window.
-            const t = this.hitFlash / 4;
-            ctx.fillStyle = '#fff';
-            ctx.fillRect(dx, dy, this.w, this.h);
-            ctx.fillStyle = '#ffe070';
-            const inset = Math.floor(t * 2);
-            ctx.fillRect(dx + inset, dy + inset, this.w - inset * 2, this.h - inset * 2);
-            return;
-        }
-        // r109: prefer painted tile_crate sprite when loaded. Falls back
-        // to the procedural fillRect crate (X-brace + dark border) when
-        // the asset is missing.
+        // The picture is 14x14, like the box that gets hit. A hit lights it up for
+        // four frames; it stays a crate meanwhile.
         if (sprites.has('tile_crate')) {
-            sprites.draw(ctx, 'tile_crate', dx, dy, false, this.w / 13);
+            sprites.draw(ctx, 'tile_crate', dx, dy);
+            if (this.hitFlash > 0) {
+                ctx.save();
+                ctx.globalAlpha = 0.6 * this.hitFlash / 4;
+                sprites.drawSilhouette(ctx, 'tile_crate', '#fff', dx, dy);
+                ctx.restore();
+            }
             return;
         }
         // Wood crate (procedural fallback)
@@ -91,19 +85,12 @@ class Crate {
 //
 // Solidity is queried by Level.isSolid via a registered list of
 // active walls (see level.js). Walls deregister on break.
-// R406: per-theme wall palettes. Body / highlight / shadow / mortar.
-const WALL_PALETTES = {
-    JUNGLE:     { body: '#3a4a28', body2: '#4a5a30', hi: '#6a7838', shadow: '#1a2010', mortar: '#2a3018' },  // mossy green stone
-    BREAKROOM:  { body: '#5a4438', body2: '#7a5848', hi: '#9a7858', shadow: '#2a1a14', mortar: '#3a2820' },  // beige tile
-    SERVERROOM: { body: '#283038', body2: '#384048', hi: '#5a6878', shadow: '#080a10', mortar: '#181c24' },  // metal panel
-    SEWER:      { body: '#2a3018', body2: '#3a4020', hi: '#5a6028', shadow: '#0a1008', mortar: '#1a1a10' },  // sludge brick
-    BOARDROOM:  { body: '#3a2018', body2: '#4a2818', hi: '#6a3820', shadow: '#1a0a08', mortar: '#2a1408' },  // dark wood
-    KEYNOTE:    { body: '#1a1828', body2: '#2a2438', hi: '#403858', shadow: '#080610', mortar: '#141020' },  // black acoustic
-    FOUNDER:    { body: '#4a1a18', body2: '#5a2218', hi: '#7a3820', shadow: '#1a0808', mortar: '#2a0a08' },  // volcanic rock
-    CLOUD:      { body: '#283848', body2: '#384858', hi: '#5a6878', shadow: '#080a18', mortar: '#181820' },  // data block
-    REALITY:    { body: '#2a1838', body2: '#3a2050', hi: '#5a3878', shadow: '#0a0518', mortar: '#1a0a28' },  // purple void
-};
-const DEFAULT_WALL = WALL_PALETTES.JUNGLE;
+// R729: rows of the painted sheet 'wall_break', one per theme: a block of that
+// stage's own ground, brighter, with cracks that grow in three columns. (They
+// were green squares in every stage: the palette was looked up by a lower-case
+// name in a table of capitals.)
+const WALL_ROWS = [THEME.JUNGLE, THEME.BREAKROOM, THEME.SERVERROOM, THEME.SEWER, THEME.BOARDROOM,
+    THEME.KEYNOTE, THEME.FOUNDER, THEME.CLOUD, THEME.REALITY, 'apocalypse'];
 
 class BreakableWall {
     constructor(x, y, w, h, drop, theme) {
@@ -113,9 +100,7 @@ class BreakableWall {
         this.alive = true;
         this.drop = drop;     // pickup type to spawn at center on break
         this.hitFlash = 0;
-        // R406: stash the per-theme palette so draw() can pull it
-        // without re-looking-up every frame.
-        this.palette = WALL_PALETTES[theme] || DEFAULT_WALL;
+        this.row = Math.max(0, WALL_ROWS.indexOf(theme));
         // Crack stages drive the visible "damage" pattern. 0..3.
         this.cracks = 0;
         // R233: shimmer phase so the idle pulse is desynchronized between
@@ -157,69 +142,26 @@ class BreakableWall {
     draw(ctx, camera) {
         const dx = Math.round(this.x - camera.viewX);
         const dy = Math.round(this.y - camera.viewY);
+        const blocks = sprites.images.get('wall_break');
+        if (blocks) ctx.drawImage(blocks, Math.min(2, this.cracks) * 16, this.row * 16, 16, 16, dx, dy, this.w, this.h);
+        else { ctx.fillStyle = '#5a4438'; ctx.fillRect(dx, dy, this.w, this.h); }
+        // R233: walls that hide something say so, or nobody would shoot at them:
+        // two corners glint in gold, about every two seconds.
+        if (this.drop) {
+            const glint = options.get('reducedMotion') ? 0.6 : 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(this._tick * 0.06 + this._shimmerPhase));
+            ctx.save();
+            ctx.globalAlpha = glint;
+            ctx.fillStyle = '#ffd860';
+            ctx.fillRect(dx, dy, 5, 1);
+            ctx.fillRect(dx, dy + 1, 1, 4);
+            ctx.fillRect(dx + this.w - 5, dy + this.h - 1, 5, 1);
+            ctx.fillRect(dx + this.w - 1, dy + this.h - 5, 1, 4);
+            ctx.restore();
+        }
         if (this.hitFlash > 0) {
-            ctx.fillStyle = '#fff';
+            ctx.fillStyle = `rgba(255,255,255,${0.1 * this.hitFlash})`;
             ctx.fillRect(dx, dy, this.w, this.h);
-            return;
         }
-        // R233: idle shimmer so destructibles READ as interactable. A slow
-        // yellow pulse across the brick (period ~2s) plus a brighter outline
-        // around walls that hide a real drop. Without this the bricks just
-        // look like static set-dress on painted bgs.
-        const shimmer = 0.5 + 0.5 * Math.sin(this._tick * 0.06 + this._shimmerPhase);
-        const hidesDrop = !!this.drop;
-        // R406: per-theme palette so walls don't read as brown brick on
-        // a jungle/server/keynote bg.
-        const pal = this.palette;
-        ctx.fillStyle = pal.body;  ctx.fillRect(dx, dy, this.w, this.h);
-        ctx.fillStyle = pal.body2; ctx.fillRect(dx + 1, dy + 1, this.w - 2, this.h - 2);
-        // Top-left highlight + bottom-right shade — sells the 3D chunk look
-        // and contrasts against flat painted bgs.
-        ctx.fillStyle = pal.hi;
-        ctx.fillRect(dx + 1, dy + 1, this.w - 2, 1);
-        ctx.fillRect(dx + 1, dy + 1, 1, this.h - 2);
-        ctx.fillStyle = pal.shadow;
-        ctx.fillRect(dx + 1, dy + this.h - 2, this.w - 2, 1);
-        ctx.fillRect(dx + this.w - 2, dy + 1, 1, this.h - 2);
-        // Mortar lines — the "brick" texture readers expect
-        ctx.fillStyle = pal.mortar;
-        ctx.fillRect(dx, dy + this.h / 2 | 0, this.w, 1);
-        ctx.fillRect(dx + this.w / 2 | 0, dy, 1, this.h);
-        // Crack overlay scales with damage tier
-        if (this.cracks > 0) {
-            ctx.fillStyle = '#1a0a08';
-            for (let i = 0; i < this.cracks * 2 + 1; i++) {
-                const cx = dx + 2 + (i * 5) % (this.w - 4);
-                const cy = dy + 2 + (i * 3) % (this.h - 4);
-                ctx.fillRect(cx, cy, 1, 2);
-            }
-        }
-        // R233: shimmer glint — a single bright pixel sweeps across the brick
-        // surface every cycle. Subtle, but enough to read "interactable" on
-        // painted bgs that would otherwise camouflage a static block.
-        const glintX = ((this._tick * 0.6) | 0) % (this.w + 4) - 2;
-        if (glintX > 0 && glintX < this.w - 1) {
-            const a = Math.max(0, Math.sin(this._tick * 0.06 + this._shimmerPhase));
-            if (a > 0.3) {
-                ctx.fillStyle = hidesDrop ? '#ffe080' : '#c0a070';
-                ctx.fillRect(dx + glintX, dy + 2, 1, 2);
-            }
-        }
-        // R233: drop-hint border — walls hiding a real drop pulse a faint
-        // yellow rim so attentive players can pick out which walls to chase.
-        // Always-visible walls (no drop) get the standard dark border.
-        if (hidesDrop) {
-            const rimMix = 0.4 + 0.4 * shimmer;
-            const r = (0xc0 + (0xff - 0xc0) * rimMix) | 0;
-            const g = (0x80 + (0xe0 - 0x80) * rimMix) | 0;
-            ctx.fillStyle = `rgb(${r},${g},32)`;
-        } else {
-            ctx.fillStyle = '#1a0a08';
-        }
-        ctx.fillRect(dx, dy, this.w, 1);
-        ctx.fillRect(dx, dy + this.h - 1, this.w, 1);
-        ctx.fillRect(dx, dy, 1, this.h);
-        ctx.fillRect(dx + this.w - 1, dy, 1, this.h);
     }
 }
 
@@ -370,7 +312,7 @@ class Pickup {
             'GRENADE':    'pickup_grenade',
             '1UP':        'pickup_1up',
             'CHAINSAW':   'pickup_chainsaw',
-            // Tags use their chrome silhouette below, distinct from a 1UP.
+            'CLIPPY_TAG': 'pickup_tag',
             'EXITKEY':    'pickup_key',  // R655: painted golden exit key
             // R319: weapon pickup icons
             'MG':         'pickup_mg',
@@ -398,11 +340,12 @@ class Pickup {
                 ctx.fillStyle = '#ffffff';
                 ctx.fillRect(sp[0], sp[1], 1, 1);
             }
+            // At its own size, lying on the bottom edge of the 12 px box.
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(img, dx, dy, this.w, this.h);
+            ctx.drawImage(img, dx + ((this.w - img.width) >> 1), dy + this.h - img.height);
             return;
         }
-        // R223: CLIPPY_TAG draws as a chrome paperclip silhouette
+        // R223: until its picture is here, CLIPPY_TAG draws as a chrome paperclip silhouette
         // instead of the lettered-crate. Tags feel diegetic — Clippy
         // dropped them, the player is reclaiming pieces of himself.
         if (this.type === 'CLIPPY_TAG') {
@@ -572,6 +515,12 @@ const GLYPHS = {
     '?': [0b110,0b001,0b010,0b000,0b010],
 };
 
+// Is there something at this point that a thing can stand on?
+function standsOn(level, px, py) {
+    const t = level.tileAt(px, py);
+    return t === TILE.SOLID || t === TILE.PLATFORM || t === TILE.BREAKABLE;
+}
+
 export class PickupManager {
     // R219: walls are kept separate from crates because they're solid
     // (queried by Level.isSolid each frame). Externally exposed list
@@ -618,7 +567,13 @@ export class PickupManager {
                 }
             }
         }
-        if (data?.crateSpawns)  for (const c of data.crateSpawns)  this.spawnCrate(c.x, c.y, c.drop);
+        // Crates stand on what is under them. Most were placed one tile too high;
+        // those that hang higher on purpose are rewards in mid-air and stay there.
+        if (data?.crateSpawns) for (const c of data.crateSpawns) {
+            let drop = 0;
+            while (level && drop <= 32 && !standsOn(level, c.x + 7, c.y + 14 + drop)) drop++;
+            this.spawnCrate(c.x, c.y + (drop <= 32 ? drop : 0), c.drop);
+        }
         // R219: breakable wall segments — solid until shot, drop a
         // (usually hidden) pickup on break.
         if (data?.wallSpawns) for (const w of data.wallSpawns) {
@@ -654,5 +609,9 @@ export class PickupManager {
         for (const w of this.walls) if (w.alive) w.draw(ctx, camera);
         for (const c of this.crates) c.draw(ctx, camera);
         for (const p of this.pickups) p.draw(ctx, camera);
+    }
+    // Again over the front half of a hiding spot: what dropped in there must be found.
+    drawInFront(ctx, camera, level) {
+        for (const p of this.pickups) if (level.isGrass(p.x + p.w / 2, p.y + p.h - 2)) p.draw(ctx, camera);
     }
 }

@@ -9,6 +9,7 @@ import { leaderboard } from './leaderboard.js';
 import { ghost } from './ghost.js';
 import { options } from './options.js';
 import { initShell, PAUSABLE_SCENES } from './shell.js';
+import { initPicture } from './picture.js';
 
 // R364: honor persisted display preferences on boot.
 //   scanlines — default ON; flip the overlay off if user disabled it
@@ -22,6 +23,7 @@ if (typeof document !== 'undefined') {
 const canvas = document.getElementById('screen');
 const game = new Game(canvas);
 const syncShell = initShell(game, canvas);
+game.showPicture = initPicture(canvas);
 // Expose for headless smoke tests + dev console. Achievements is exposed
 // so screenshot scripts can simulate post-game state (unlock clear_game)
 // without mutating localStorage on the dev machine.
@@ -67,6 +69,7 @@ function _paintCrashOverlay(err) {
         ctx.fillStyle = '#604068';
         const msg = (err && err.message ? err.message : String(err)).slice(0, 60);
         ctx.fillText(msg, canvas.width / 2, 156);
+        game.showPicture?.();
     } catch (_) { /* even crash painting can fail — give up gracefully */ }
 }
 

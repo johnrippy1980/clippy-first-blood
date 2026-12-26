@@ -8,84 +8,137 @@ import { R725_PLAYER_DATA, playerReactionFrame } from './r725-player-art.js';
 import { STATE } from './constants.js';
 import { options } from './options.js';
 
+// The guns at both diagonals and the saw as it lies in the low poses are pictures
+// of their own: turned by code, their pixels would break up.
+const TURNED_GUNS = ['mg','shotgun','spread','laser','flame','homing','thunder'].flatMap(gun => [`weapon_${gun}_high`,`weapon_${gun}_low`])
+    .concat('weapon_chainsaw_high','weapon_chainsaw_crouch','weapon_chainsaw_crawl');
 export const R720_PLAYER_MANIFEST = { ...R720_LOCOMOTION_MANIFEST, ...R720_MOVEMENT_MANIFEST, ...R722_MOVEMENT_MANIFEST,
-    r720_weapon_mg: 'weapon_mg.png', r720_weapon_banana: 'r720/locomotion/banana_launcher.png' };
+    ...Object.fromEntries(TURNED_GUNS.map(name => [name,`r729/player/${name}.png`])),
+    r720_weapon_mg: 'r729/player/weapon_mg.png', r720_weapon_banana: 'r720/locomotion/banana_launcher.png' };
 const bodies = { ...R720_LOCOMOTION_DATA, ...R720_MOVEMENT_DATA, ...R722_MOVEMENT_DATA, ...R725_PLAYER_DATA };
 export const playerFrameData = new Map(Object.entries(bodies));
 
-// Local grip and barrel lip measured on the existing painted attachment PNGs.
+// Picture, trigger hand and barrel lip in it, then the hand in the turned pictures.
+// tools/process-r729-hero.py cuts them and prints these numbers.
 const weapons = {
-    MG: ['r720_weapon_mg', 23, [4,5], [13,1.5]],
-    BANANA: ['r720_weapon_banana', 28, [6,13.5], [28,9]],
-    SHOTGUN: ['weapon_shotgun', 28, [7,7], [26,3]],
-    SPREAD: ['weapon_spread', 25, [4,6], [16,3.5]],
-    LASER: ['weapon_laser', 30, [8,5], [37,2]],
-    FLAME: ['weapon_flame', 25, [5,7], [18,4]],
-    HOMING: ['weapon_homing', 28, [4,8], [18,4.5]],
-    THUNDER: ['weapon_thunder', 27, [5,8], [20,5.5]],
-    CHAINSAW: ['weapon_chainsaw', 40, [5,7], [30,6.5]],
+    MG: ['r720_weapon_mg', [6,11], [24,5], {high:[10,20],low:[3,10]}],
+    BANANA: ['r720_weapon_banana', [6,13.5], [28,9]],
+    SHOTGUN: ['weapon_shotgun', [5,9], [29,4], {high:[5,22],low:[5,5]}],
+    SPREAD: ['weapon_spread', [5,11], [25,7], {high:[8,22],low:[6,8]}],
+    LASER: ['weapon_laser', [9,5], [30,4], {high:[9,18],low:[7,9]}],
+    FLAME: ['weapon_flame', [6,11], [23,7], {high:[10,20],low:[4,10]}],
+    HOMING: ['weapon_homing', [6,11], [29,8], {high:[9,21],low:[8,9]}],
+    THUNDER: ['weapon_thunder', [5,10], [27,8], {high:[8,20],low:[7,8]}],
+    // The saw's tip also ends its cutting band in a slide or backdash: it stays where R722 put it.
+    CHAINSAW: ['weapon_chainsaw', [5,9], [38,8], {high:[6,25],crouch:[4,14],crawl:[5,20]}],
 };
 const angleForBand = { up:-Math.PI/2, high:-Math.PI/4, forward:0, low:Math.PI/4, down:Math.PI/2 };
 
-function compose(sprites, baseKey, weapon, band, pump = false) {
-    const meta = bodies[baseKey], body = sprites.images.get(baseKey);
-    if (!meta || !body) return null;
+// `torsoKey` names one of Clippy's upper bodies: the base picture then holds only his
+// legs and the ends of his bandana, so every step and jump can carry every aim.
+const TORSO_BASE = 9;   // px between his soles and the lower edge of those pictures
+const shown = {};       // the last pose put together for each of the two, and to have it again
+const last = (sprites, who) => (sprites.images.loaded(shown[who]) ? shown[who] : null);
+
+// Poses put together while a picture of the gun was missing, and which one that is. They
+// have names of their own and go as soon as it arrives.
+const makeshift = new Map();
+
+function compose(sprites, baseKey, weapon, band, pump = false, torsoKey = null, drop = 0) {
+    let key = `${baseKey}${torsoKey?`+${torsoKey}${drop?'_low':''}`:''}__${weapon}_${band}${pump?'_pump':''}`;
+    if (sprites.has(key)) return key;
+    let lacks = makeshift.get(key);
+    if (lacks && !sprites.has(lacks) && sprites.has(`${key}_without_${lacks}`)) return `${key}_without_${lacks}`;
+    lacks = null;
+    let meta = torsoKey ? { ...bodies[baseKey], ...bodies[torsoKey], pose:bodies[baseKey]?.pose } : bodies[baseKey];
+    const body = sprites.images.get(baseKey), torso = torsoKey && sprites.images.get(torsoKey);
+    if (!meta || !body || (torsoKey && !torso)) return null;
     const weaponSpec = weapons[weapon] || weapons.MG;
+    if (!meta.hideWeapon && !sprites.has(weaponSpec[0])) {
+        // His gun is not here: the machine gun in its place, or else empty hands.
+        if (weapon !== 'MG') return compose(sprites,baseKey,'MG',band,false,torsoKey,drop);
+        meta = { ...meta, hideWeapon:true };
+        lacks = weaponSpec[0];
+    }
     const gun = sprites.images.get(weaponSpec[0]);
     if (!gun && !meta.hideWeapon) return null;
-    const key = `${baseKey}__${weapon}_${band}${pump?'_pump':''}`;
-    if (sprites.has(key)) return key;
+    // A pose is kept, so none is made with a part that cannot be drawn yet.
+    const parts=[baseKey,torsoKey,weaponSpec[0],...Object.keys(weaponSpec[3]||{}).map(turned => `weapon_${weapon.toLowerCase()}_${turned}`)];
+    if (parts.some(n => n && sprites.blank(n))) return last(sprites,meta.character);
     // A fully extended painted knife dash needs room behind the torso for the
     // trailing leg as well as ahead of it for the blade.
     const centerX=meta.bakedMelee ? 48 : 32;
     const width=meta.bakedMelee ? 128 : 96;
     const canvas = document.createElement('canvas'); canvas.width=width; canvas.height=128;
-    const ctx=canvas.getContext('2d'); ctx.imageSmoothingEnabled=false;
+    // Both canvases are read again, here and for the light on his edge. On the graphics
+    // chip every reading would have to wait for it.
+    const ctx=canvas.getContext('2d',{willReadFrequently:true}); ctx.imageSmoothingEnabled=false;
     const bx=centerX-meta.anchorX;
     // Air tumbles rotate around a painted body center; grounding each curled
     // silhouette by its lowest pixel would make the character bob mid-flight.
-    const by=Number.isFinite(meta.airAnchorY) ? 76-meta.airAnchorY : 96-body.height;
-    const scale=gun ? weaponSpec[1]/gun.width : 1;
-    const grip=meta.grip && [Math.round(bx+meta.grip[0]),Math.round(by+meta.grip[1])];
+    // `sink`: hanging from a ledge his fists, not his feet, meet the hit box.
+    const by=Number.isFinite(meta.airAnchorY) ? 76-meta.airAnchorY : 96-body.height+(meta.sink||0);
+    // Everything above the legs: the torso picture, or the whole body again.
+    const top=torso||body, topY=torso ? 96-TORSO_BASE-torso.height+(meta.drop||0)+drop : by;
+    const grip=meta.grip && [Math.round(bx+meta.grip[0]),Math.round(topY+meta.grip[1])];
     let muzzle=null;
-    const drawGun=(x,y,angle,slung=false)=>{
-        const [gx,gy]=weaponSpec[2];
-        ctx.save();ctx.translate(x,y);ctx.rotate(angle);
-        ctx.drawImage(gun,-gx*scale,-gy*scale,gun.width*scale,gun.height*scale);
+    const drawGun=(x,y,angle,slung=false,turned=null)=>{
+        if(!gun) return;
+        const own=turned && `weapon_${weapon.toLowerCase()}_${turned}`, picture=own && sprites.images.get(own);
+        if(own && !picture) lacks=own;      // turned by code instead, until its own picture is here
+        // On his back it hangs by its middle; by the grip, a bare barrel stuck out over his head.
+        const [gx,gy]=picture ? weaponSpec[3][turned] : slung ? [gun.width>>1,gun.height>>1] : weaponSpec[1];
+        ctx.save();ctx.translate(x,y);if(!picture)ctx.rotate(angle);
+        if(slung && angle<-1.6)ctx.scale(1,-1);     // barrel behind him, still the right way up
+        ctx.drawImage(picture||gun,-gx,-gy);
         ctx.restore();
         if(!slung){
-            const dx=(weaponSpec[3][0]-gx)*scale,dy=(weaponSpec[3][1]-gy)*scale;
+            const dx=weaponSpec[2][0]-weaponSpec[1][0],dy=weaponSpec[2][1]-weaponSpec[1][1];
             muzzle=[x+dx*Math.cos(angle)-dy*Math.sin(angle),y+dx*Math.sin(angle)+dy*Math.cos(angle)];
         }
     };
     if(!grip && !meta.hideWeapon) {
-        const stow=meta.stowGrip;
-        drawGun(stow ? bx+stow[0] : centerX-7,stow ? by+stow[1] : 75,meta.stowAngle??-Math.PI/2,true);
+        const stow=meta.stowGrip, kneeling=baseKey==='r720_clippy_ledge_pullup', y=stow ? by+stow[1] : kneeling ? 80 : 75+(meta.sink||0);
+        let angle=meta.stowAngle??-Math.PI/2;
+        // Bent low he is shorter than most guns: upright they stuck out over his head and into
+        // the floor. There they lie across his back, as slanted as they have to.
+        if(gun && meta.character==='clippy' && (kneeling || (stow && angle<-1.5 && !Number.isFinite(meta.airAnchorY)))){
+            const top=by+(sprites.boundsOf(baseKey)?.y||0), room=Math.min(94-y,y-top-3)/(gun.width/2);
+            if(room<1) angle=Math.asin(Math.max(.3,room))-Math.PI;
+        }
+        drawGun(stow ? bx+stow[0] : centerX-7,y,angle,true);
     }
     ctx.drawImage(body,bx,by);
+    if(torso) ctx.drawImage(torso,bx,topY);
     if(grip){
-        let angle=angleForBand[band]??meta.angle??0;
-        // The saw's painted cutting tip agrees with the R719 capsule: forty
-        // pixels in front of the torso, eighteen pixels above the feet.
+        const angle=angleForBand[band]??meta.angle??0;
         if(weapon==='CHAINSAW' && baseKey.startsWith('r722_')){
             // New low/retreat poses hold the saw at their painted hands. The
             // moving cutting band reads this exact tip through player geometry.
             drawGun(grip[0],grip[1],0);
+        }else if(weapon==='CHAINSAW' && band==='high'){
+            drawGun(grip[0],grip[1],angleForBand.high,false,'high');
         }else if(weapon==='CHAINSAW'){
-            const dx=(weaponSpec[3][0]-weaponSpec[2][0])*scale;
-            const dy=(weaponSpec[3][1]-weaponSpec[2][1])*scale;
-            drawGun(centerX+40-dx,96-18-dy,0);
-        }else drawGun(grip[0]-(pump?2:0),grip[1]+(pump?1:0),angle);
+            // His hands hold it, and the blade lies on the cutting line of the R719
+            // capsule: forty pixels in front of the torso, eighteen above the feet.
+            const low=meta.pose.startsWith('crouch') ? 'crouch' : meta.pose.startsWith('crawl') ? 'crawl' : null;
+            drawGun(grip[0],grip[1],low ? Math.atan2(96-18-grip[1],centerX+40-grip[0]) : 0,false,low);
+        }else drawGun(grip[0]-(pump?2:0),grip[1]+(pump?1:0),angle,false,weaponSpec[3]?.[band] ? band : null);
+        // His near arm and fist lie over the gun; in the r722 slides and backdashes, the fist at the grip.
+        const front=meta.front || (meta.character==='clippy' ? [4,6,6,6,6,4].map((n,i) => [meta.grip[0]-1-n/2,meta.grip[1]-3+i,n]) : []);
+        for(const [x,y,n] of front) ctx.drawImage(top,x,y,n,1,bx+x,topY+y,n,1);
     }
     // Trim transparent staging space, retaining a measured feet offset when a
     // down-pointing barrel extends below the body. Effects keep natural bounds.
-    const pixels=ctx.getImageData(0,0,width,128).data;
+    let pixels;
+    try { pixels=ctx.getImageData(0,0,width,128).data; } catch { return last(sprites,meta.character); }   // Safari, short of memory
     let l=width,t=128,r=-1,b=-1;
     for(let y=0;y<128;y++)for(let x=0;x<width;x++)if(pixels[(y*width+x)*4+3]>24){
         l=Math.min(l,x);t=Math.min(t,y);r=Math.max(r,x);b=Math.max(b,y);
     }
+    if(lacks){ makeshift.set(key,lacks); key+=`_without_${lacks}`; }
     const trimmed=document.createElement('canvas'); trimmed.width=r-l+1;trimmed.height=b-t+1;
-    trimmed.getContext('2d').drawImage(canvas,l,t,trimmed.width,trimmed.height,0,0,trimmed.width,trimmed.height);
+    trimmed.getContext('2d',{willReadFrequently:true}).drawImage(canvas,l,t,trimmed.width,trimmed.height,0,0,trimmed.width,trimmed.height);
     sprites.images.set(key,trimmed); sprites.dims.set(key,{w:trimmed.width,h:trimmed.height});
     sprites.anchorX.set(key,centerX-l-trimmed.width/2);
     playerFrameData.set(key,{...meta,anchorX:centerX-l,footOffset:b-95,
@@ -93,18 +146,80 @@ function compose(sprites, baseKey, weapon, band, pump = false) {
         muzzle:muzzle && [muzzle[0]-l,muzzle[1]-t],
         grappleGrip:meta.grappleGrip && [bx+meta.grappleGrip[0]-l,by+meta.grappleGrip[1]-t],
         bladeTip:meta.bladeTip && [bx+meta.bladeTip[0]-l,by+meta.bladeTip[1]-t],baseKey,weapon,band});
-    return key;
+    return (shown[meta.character] = key);
+}
+
+const TORSO_FOR_BAND = { up:'_up', high:'_high', low:'_low', down:'_low' };
+
+// Clippy on the ground and in the air. With level arms he is one picture; for every
+// other aim, legs by what his feet do and a torso by where he points the gun.
+function clippyFrame(player, sprites, band, firing) {
+    const weapon=player.weapon, shotgun=weapon==='SHOTGUN';
+    const pump=shotgun && player.fireCooldown>0 && player.recoilTimer<=0;
+    // The saw keeps to its cutting line; planted, he swings it up first and at the end.
+    if(weapon==='CHAINSAW') band=player.state===STATE.IDLE && /[14]$/.test(player._chainsawFrame()||'') ? 'high' : 'forward';
+    const whole=(key,aim=band)=>compose(sprites,key,weapon,aim,pump);
+    const joined=(legs,aim=band,drop=0)=>compose(sprites,`r720_clippy_legs_${legs}`,weapon,aim,pump,
+        `r720_clippy_torso${TORSO_FOR_BAND[aim]||''}`,drop);
+    switch(player.state){
+        case STATE.JUMP: case STATE.FALL: case STATE.SPIN_JUMP: {
+            const phase=player.vy < -1.5 ? 'rise' : player.vy > 1.5 ? 'fall' : 'apex';
+            return firing && band!=='forward' ? joined(phase) : whole(`r720_clippy_jump_${phase}`,'forward');
+        }
+        case STATE.CLIMB: return firing ? joined('climb') : whole(`r720_clippy_climb_${Math.floor(player.animFrame)%4+1}`);
+        case STATE.LEDGE_HANG: return whole(player._ledgeAnchor?.room<=16 ? 'r720_clippy_ledge_pullup' : 'r720_clippy_ledge_hang');
+        case STATE.LEDGE_CLIMB: return whole(player._ledgeClimbT>=11 ? 'r720_clippy_landing' : 'r720_clippy_ledge_pullup');
+        case STATE.RUN: {
+            const step=Math.floor(player.animFrame)%6+1;
+            return band==='forward' ? whole(`r729_clippy_run_${step}`) : joined(`run_${step}`);
+        }
+        case STATE.CROUCH: case STATE.COVER:
+            // On one knee for as long as he keeps the shotgun going.
+            return whole(shotgun && (player.fireCooldown>0 || player.recoilTimer>0) ? 'r720_clippy_crouch_brace' : 'r720_clippy_crouch');
+        case STATE.PRONE: case STATE.CRAWL: case STATE.SLIDE: case STATE.ROLL:
+            // Keep the gun parallel to the ground in the very low stance.
+            return whole(`r720_clippy_crawl_${player.state===STATE.CRAWL ? Math.floor(player.animFrame)%2+1 : 1}`,'forward');
+        case STATE.BACKDASH: return whole('r720_clippy_crouch_brace');
+    }
+    // Breathing: his chest sinks by a pixel, his feet stay where they are.
+    const breathing=player.onGround && Math.abs(player.vx)<.1 && player.recoilTimer<=0
+        && !(player.inWater && player.waterFeet) && Math.sin(performance.now()*.008)<=0;
+    return band==='forward' && !breathing ? whole('r720_clippy_idle') : joined('idle',band,breathing ? 1 : 0);
+}
+
+// A piece of that pose has not arrived, or never will: the same legs with level arms, then
+// whatever comes nearest. So he stays himself; the names the game tries after this are
+// pictures of an older Clippy, which no stage loads.
+const LOW = [STATE.CROUCH,STATE.COVER,STATE.PRONE,STATE.CRAWL,STATE.SLIDE,STATE.ROLL,STATE.LEDGE_CLIMB,STATE.DIE];
+const AIRBORNE = [STATE.JUMP,STATE.FALL,STATE.SPIN_JUMP,STATE.GRAPPLE,STATE.POUNCE];
+function nearestFrame(player, sprites, band) {
+    const step=Math.floor(player.animFrame||0), run=[0,1,2,3,4,5].map(n => `run_${(step+n)%6+1}`), air=['apex','rise','fall'];
+    const legs=player.state===STATE.RUN ? [...run,'idle',...air] : AIRBORNE.includes(player.state) ? [...air,'idle',...run] : ['idle',...run,...air];
+    const upright=legs.flatMap(l => [[l==='idle' ? 'r720_clippy_idle' : l.startsWith('run') ? `r729_clippy_${l}` : `r720_clippy_jump_${l}`],
+        [`r720_clippy_legs_${l}`,'r720_clippy_torso']]);
+    const low=['crouch','crouch_brace','crawl_1','crawl_2'].map(pose => [`r720_clippy_${pose}`]);
+    const struck=(player.state===STATE.HURT ? ['hurt_brace','hurt_recover','hurt_recoil'] : player.state===STATE.DIE ? ['death_settled','death_collapse'] : [])
+        .map(pose => [`r725_clippy_${pose}`]);
+    for(const [key,torso] of [...struck,...(LOW.includes(player.state) ? [...low,...upright] : [...upright,...low])]){
+        const frame=compose(sprites,key,player.weapon,band,false,torso);
+        if(frame) return frame;
+    }
+    return null;
+}
+
+// The ghost of a best run. Its recording only holds where he was, so the picture
+// follows from how far he came since the sample before.
+export function ghostArtFrame(sprites, x, dx, dy, low = false) {
+    const step=Math.floor(Math.abs(dx<0 ? 1e5-x : x)/6)%6+1;    // six pixels a step, like a sprint
+    return compose(sprites,low ? 'r720_clippy_crouch' : Math.abs(dy)>1 ? `r720_clippy_jump_${dy<0 ? 'rise' : 'fall'}`
+        : Math.abs(dx)>1 ? `r729_clippy_run_${step}` : 'r720_clippy_idle','MG','forward');
 }
 
 export function playerArtFrame(player, sprites) {
     const reaction=playerReactionFrame(player,sprites,{reducedMotion:options.get('reducedMotion')});
     if(reaction) return compose(sprites,reaction,player.weapon,'rest');
-    if ([STATE.HURT,STATE.DIE,STATE.GRAPPLE,STATE.POUNCE].includes(player.state)) return null;
-    // Preserve the authored saw wind-up/grind while planted. Moving and low
-    // stances keep their own legs/posture with the painted saw attached.
-    if(player.character!=='bonzi' && player.weapon==='CHAINSAW' && player._chainsawFrame()
-        && player.state===STATE.IDLE) return null;
     const char=player.character==='bonzi'?'bonzi':'clippy';
+    if ([STATE.HURT,STATE.DIE,STATE.GRAPPLE,STATE.POUNCE].includes(player.state)) return char==='clippy' ? nearestFrame(player,sprites,'rest') : null;
     const firing=player.input.isHeld('shoot') || player.recoilTimer>0;
     const elevation=Math.atan2(player.aim.y,Math.abs(player.aim.x));
     let band=elevation < -1.2?'up':elevation < -.4?'high':elevation > 1.2?'down':elevation > .4?'low':'forward';
@@ -113,6 +228,10 @@ export function playerArtFrame(player, sprites) {
         const specialBand=player.state===STATE.SLIDE ? 'forward'
             : player.state===STATE.ROLL || player.state===STATE.DASH_ATTACK || special.startsWith('somersault_') ? 'rest' : band;
         const frame=compose(sprites,`r722_${char}_${special}`,player.weapon,specialBand);
+        if(frame) return frame;
+    }
+    if(char==='clippy'){
+        const frame=clippyFrame(player,sprites,band,firing) || nearestFrame(player,sprites,band);
         if(frame) return frame;
     }
     let pose;
@@ -126,7 +245,7 @@ export function playerArtFrame(player, sprites) {
         case STATE.CLIMB:
             pose=firing?'climb_fire':`climb_${Math.floor(player.animFrame)%4+1}`;
             break;
-        case STATE.LEDGE_HANG: pose='ledge_hang';break;
+        case STATE.LEDGE_HANG: pose=player._ledgeAnchor?.room<=16?'ledge_pullup':'ledge_hang';break;
         case STATE.LEDGE_CLIMB: pose=player._ledgeClimbT>=11?'landing':'ledge_pullup';break;
         case STATE.RUN: pose=`walk_${[1,2,3,2][Math.floor(player.animFrame)%4]}`;break;
         case STATE.CROUCH: case STATE.COVER:
@@ -141,3 +260,5 @@ export function playerArtFrame(player, sprites) {
     const pump=player.weapon==='SHOTGUN' && player.fireCooldown>0 && player.recoilTimer<=0;
     return compose(sprites,`r720_${char}_${pose}`,player.weapon,band,pump);
 }
+
+export { compose };    // the brawls put the gun in his hands with it too
