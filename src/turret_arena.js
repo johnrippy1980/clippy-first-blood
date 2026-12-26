@@ -26,6 +26,7 @@ import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { actionPrompt } from './control_prompts.js';
 import { drawBossBar, drawHearts, drawHudIcon, drawStamp } from './hud.js';
 import { hitLight } from './enemies.js';
+import { relicDamage, relicHurt, relicSpeed, relicWait } from './relics.js';
 
 // Layout — matches fps_arena's third-person framing
 const VANISH_X    = GAME.W / 2;
@@ -315,7 +316,7 @@ export class TurretArena {
         const stick = src.getAimStick?.() || { x: 0, y: 0 };
         const padOwnsAim = this.duo ? p.pIdx === 1 : input.activeDevice === 'gamepad';
         const aim = padOwnsAim && (stick.x || stick.y) ? stick : ax;
-        const aimSpeed = 2.4;
+        const aimSpeed = 2.4 * relicSpeed(p);
         p.aimX += aim.x * aimSpeed;
         p.aimY += aim.y * aimSpeed;
         p.aimX = Math.max(CROSSHAIR_MIN_X, Math.min(CROSSHAIR_MAX_X, p.aimX));
@@ -347,8 +348,9 @@ export class TurretArena {
         } else {
             if (src.isHeld('shoot') && p.fireT <= 0) {
                 this._fire(p);
-                p.fireT = FIRE_RATE;
-                p.heat += OVERHEAT_RATE;
+                p.fireT = relicWait(p, FIRE_RATE);
+                // Like his machine gun: firing faster does not overheat it sooner
+                p.heat += OVERHEAT_RATE * Math.min(1, p.relicFireMult ?? 1);
                 if (p.heat >= OVERHEAT_MAX) {
                     p.heat = OVERHEAT_MAX;
                     p.overheated = true;
@@ -476,7 +478,7 @@ export class TurretArena {
                 this.bullets.splice(i, 1);
                 this.explosions.push({ x, y, age: 0, maxAge: 10, small: true });
                 // Side by side, or a held trigger piles them into one black column
-                this.damageNumbers.push({ x: x + (this.t * 7) % 41 - 20, y, vy: -1, age: 0, maxAge: 36, value: '1',
+                if (b.dealt) this.damageNumbers.push({ x: x + (this.t * 7) % 41 - 20, y, vy: -1, age: 0, maxAge: 36, value: String(b.dealt),
                     color: b.phase2 ? '#ff8060' : '#ffe070', big: true });
                 continue;
             }
@@ -529,16 +531,18 @@ export class TurretArena {
                 const target = hit.target;
                 const x = oldX + (nowX - oldX) * hit.entry;
                 const y = oldY + (nowY - oldY) * hit.entry;
-                target.hp--;
+                const dealt = relicDamage(this.players[b._pIdx || 0] || this.player, 1);
+                target.hp -= dealt;
                 target.hitFlash = hit.isBoss ? 6 : 5;
                 if (hit.isBoss) {
                     b.lands = Math.max(1 - b.t, hit.lands);
                     b.spark = hit.spark;
+                    b.dealt = dealt;
                     b.phase2 = target.phase === 2;
                 } else {
                     this.bullets.splice(i, 1);
                     this.explosions.push({ x, y, t: target.t, age: 0, maxAge: 8, small: true });
-                    this.damageNumbers.push({ x, y, vy: -0.8, age: 0, maxAge: 30, value: '1', color: '#ffe070' });
+                    if (dealt) this.damageNumbers.push({ x, y, vy: -0.8, age: 0, maxAge: 30, value: String(dealt), color: '#ffe070' });
                 }
                 if (hit.isBoss) {
                     this._breakBsodCharge();
@@ -571,7 +575,7 @@ export class TurretArena {
     _detonateGrenade(g) {
         // Map screen-Y to depth t — invert depthY
         const t = (g.detonateY - VANISH_Y) / (RAIL_Y - VANISH_Y);
-        const radius = 48;
+        const radius = 48, thrower = this.players[g._pIdx || 0] || this.player;
         for (const m of this.monsters) {
             if (!m.alive) continue;
             const ms = depthScale(m.t);
@@ -582,7 +586,7 @@ export class TurretArena {
             const dt = m.t - t;
             // Only damage monsters in similar depth + screen-radius
             if (Math.hypot(dx, dy) < radius && Math.abs(dt) < 0.15) {
-                m.hp -= 4;
+                m.hp -= relicDamage(thrower, 4);
                 m.hitFlash = 8;
                 if (m.hp <= 0) this._killMonster(m, g._pIdx || 0);
             }
@@ -596,14 +600,15 @@ export class TurretArena {
             const dx = Math.max(0, Math.abs(v.x - g.x) - VOLTRON_W * v.scale / 2);
             const dy = Math.max(0, v.y - VOLTRON_H * v.scale - g.detonateY);
             if (Math.hypot(dx, dy) < radius) {
-                v.hp = Math.max(0, v.hp - GRENADE_BOSS_DAMAGE);
+                const dealt = relicDamage(thrower, GRENADE_BOSS_DAMAGE);
+                v.hp = Math.max(0, v.hp - dealt);
                 v.hitFlash = 12;
                 v.hurtT = 18;
                 depth = undefined;          // the blast is on him, not behind him
                 this._bsodHitsLeft = 0;     // one of these is enough to stop it
                 this._breakBsodCharge();
                 this.damageNumbers.push({ x: g.x, y: g.detonateY, vy: -1, age: 0, maxAge: 36,
-                    value: String(GRENADE_BOSS_DAMAGE), color: '#ffa030', big: true });
+                    value: String(dealt), color: '#ffa030', big: true });
                 if (v.hp <= 0) this._triggerVoltronDeath(g._pIdx || 0);
             }
         }
@@ -898,9 +903,10 @@ export class TurretArena {
         if (this._bsodWaveT > 0) {
             this._bsodWaveT--;
             if (this._bsodWaveT === BSOD_IMPACT && this.player.iframes <= 0) {
-                this.player.hp--;
+                const dmg = relicHurt(this.player, 1);
+                this.player.hp -= dmg;
                 // R706: report damage so the noDamage medal isn't free
-                if (this.game) this.game.stageStats.damageTaken += 1;
+                if (this.game) this.game.stageStats.damageTaken += dmg;
                 this.player.iframes = 60;
                 this.screenShake = Math.max(this.screenShake, 10);
                 audio.sfx?.('playerHit');
@@ -917,9 +923,10 @@ export class TurretArena {
     _bossProjectileHit(b) {
         const p = this.player;
         if (p.iframes > 0) return;
-        p.hp -= b.damage || 1;
+        const dmg = relicHurt(p, b.damage || 1);
+        p.hp -= dmg;
         // R706: report damage so the noDamage medal isn't free
-        if (this.game) this.game.stageStats.damageTaken += (b.damage || 1);
+        if (this.game) this.game.stageStats.damageTaken += dmg;
         p.iframes = 60;
         this.screenShake = Math.max(this.screenShake, 5);
         audio.sfx?.('playerHit');
@@ -928,10 +935,11 @@ export class TurretArena {
 
     // R708: shared rig-death path (was duplicated across the three damage
     // sites — the BSOD-wave copy still played the generic 'die' sting that
-    // R566m replaced elsewhere; unified on 'playerDeath'). Solo keeps the
-    // instant game over; duo spends a shared life (game.sharedLives) as a
-    // full emplacement repair and only game-overs once the pool is empty
-    // (update() re-fires the fade — see the R707 fade-swallow note).
+    // R566m replaced elsewhere; unified on 'playerDeath'). A life is a full
+    // emplacement repair, from the shared pool in duo (game.sharedLives); the
+    // game is over once there are none left (update() re-fires the fade in duo —
+    // see the R707 fade-swallow note). R730: alone too. This was the one stage
+    // where the first death ended the run, however many lives he had.
     _onRigDown() {
         audio.sfx?.('playerDeath');
         achievements.countLifeDeath();   // R695: lifetime STATS counter
@@ -942,16 +950,24 @@ export class TurretArena {
             if (g.coopStageStats) g.coopStageStats.partnerDeathsThisStage++;
             if (g.sharedLives > 0) {
                 g.sharedLives--;
-                this.player.hp = this.player.maxHp;
-                this.player.iframes = 120;
-                this._rigRepairT = 120;
-                this.screenShake = Math.max(this.screenShake, 10);
-                audio.sfx?.('respawn');
+                this._repairRig();
             }
             // pool empty: hp stays 0 — update() takes it from here
             return;
         }
-        if (g) g._fadeTo?.('gameOver');
+        if (this.player.lives > 0) {
+            this.player.lives--;
+            this._repairRig();
+        } else if (g) g._fadeTo?.('gameOver');
+    }
+
+    _repairRig() {
+        // A spare life alone patches the gun up; the shared ones are fewer for two.
+        this.player.hp = this.duo ? this.player.maxHp : Math.ceil(this.player.maxHp / 2);
+        this.player.iframes = 120;
+        this._rigRepairT = 120;
+        this.screenShake = Math.max(this.screenShake, 10);
+        audio.sfx?.('respawn');
     }
 
     _tickBossBark() {
@@ -1034,9 +1050,10 @@ export class TurretArena {
     _monsterReachedTurret(m) {
         const p = this.player;
         if (p.iframes > 0) return;
-        p.hp--;
+        const dmg = relicHurt(p, 1);
+        p.hp -= dmg;
         // R706: report damage so the noDamage medal isn't free
-        if (this.game) this.game.stageStats.damageTaken += 1;
+        if (this.game) this.game.stageStats.damageTaken += dmg;
         p.iframes = 60;
         this.screenShake = Math.max(this.screenShake, 6);
         this.explosions.push({ x: depthX(m.lane, 1), y: RAIL_Y - 24, age: 0, maxAge: 20, size: 44, front: true });
@@ -1090,12 +1107,13 @@ export class TurretArena {
             p.heat = 0;
             p.overheated = false;
         }
-        // Each cleared wave also repairs a heart, and two before CRTRON: he now
-        // lasts long enough to fight back, and solo has one life for all of it.
+        // With two, each cleared wave also repairs a heart, and two before CRTRON.
+        // Alone he has spare lives for that: with both, holding the trigger down
+        // without ever aiming won the stage.
         // Not a gun the last monster just destroyed: at one heart it was alive
         // again, and a duo with no lives left never got its game over.
         const before = this.player.hp;
-        if (before > 0) this.player.hp = Math.min(this.player.maxHp, before + (bossNext ? 2 : 1));
+        if (before > 0 && this.duo) this.player.hp = Math.min(this.player.maxHp, before + (bossNext ? 2 : 1));
         this._repaired = this.player.hp - before;
         if (bossNext) {
             this._bossNameplateT = BOSS_APPROACH_FRAMES;
@@ -1693,15 +1711,12 @@ export class TurretArena {
         ctx.fillRect(4, 4, hpWidth, 10);
         drawHearts(ctx, 8, 6, p.hp, p.maxHp);
         if (this.voltron?.hp > 0) drawBossBar(ctx, this.voltron, { name: 'CRTRON' });
-        // R708: duo shows the shared repair pool next to the rig hearts
-        // (solo has no lives concept on this engine — rig death is final).
-        if (this.duo) {
-            ctx.fillStyle = 'rgba(0,0,0,0.55)';
-            const repairX = 4 + hpWidth + 2;
-            ctx.fillRect(repairX, 4, 20, 10);
-            drawText(ctx, 'x' + Math.max(0, this.game?.sharedLives ?? 0),
-                     repairX + 2, 6, '#ffcc80', 1, 'left');
-        }
+        // R708: the repairs left (duo: the shared pool) next to the rig hearts.
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        const repairX = 4 + hpWidth + 2;
+        ctx.fillRect(repairX, 4, 20, 10);
+        drawText(ctx, 'x' + Math.max(0, this.duo ? this.game?.sharedLives ?? 0 : p.lives),
+                 repairX + 2, 6, '#ffcc80', 1, 'left');
         const total = WAVES.length;
         const txt = 'WAVE ' + Math.min(this.waveIdx + 1, total) + ' / ' + total;
         ctx.fillStyle = 'rgba(0,0,0,0.75)';     // a lamp of the hall hangs right behind it
@@ -1745,7 +1760,7 @@ export class TurretArena {
                 drawTextOutlined(ctx, 'OVERHEATED', GAME.W / 2, GAME.H - 36, '#ff4040', '#1a0a14', 1, 'center');
             }
         }
-        // R708: shared-life repair feedback (duo only — solo can't repair)
+        // R708: what a repair cost
         if (this._rigRepairT > 0) {
             const a = Math.min(1, this._rigRepairT / 30);
             ctx.save();

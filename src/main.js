@@ -66,7 +66,7 @@ function _paintCrashOverlay(err) {
         ctx.fillStyle = '#c0a0d0';
         ctx.font = '8px monospace';
         ctx.fillText('refresh the page to continue', canvas.width / 2, 140);
-        ctx.fillStyle = '#604068';
+        ctx.fillStyle = '#9a74a6';
         const msg = (err && err.message ? err.message : String(err)).slice(0, 60);
         ctx.fillText(msg, canvas.width / 2, 156);
         game.showPicture?.();

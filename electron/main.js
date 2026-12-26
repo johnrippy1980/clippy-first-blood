@@ -133,14 +133,30 @@ function buildMenu() {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-app.whenReady().then(() => {
-    protocol.handle(SCHEME, serveFile);
-    buildMenu();
-    createWindow();
-    app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) createWindow();
+// One copy at a time: two would write the same save files over each other. A
+// second start brings the first window forward and quits.
+if (!app.requestSingleInstanceLock()) {
+    app.quit();
+} else {
+    app.on('second-instance', () => {
+        const [win] = BrowserWindow.getAllWindows();
+        if (win) {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+        } else if (app.isReady()) {
+            createWindow(); // on a Mac the app outlives its window
+        }
     });
-});
+    app.whenReady().then(() => {
+        protocol.handle(SCHEME, serveFile);
+        buildMenu();
+        createWindow();
+        app.on('activate', () => {
+            if (BrowserWindow.getAllWindows().length === 0) createWindow();
+        });
+    });
+}
 
 app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();

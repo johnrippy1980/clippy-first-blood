@@ -1,3 +1,4 @@
+// @probe-timeout 60000
 // R384: capture stages 4 (drips) + 21 (embers/lightning) over time to
 // prove the ambient layers fire visibly.
 import { chromium } from 'playwright';

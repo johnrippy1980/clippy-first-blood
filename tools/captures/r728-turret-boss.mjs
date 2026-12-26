@@ -160,8 +160,10 @@ check('CRTRON outlasts one held trigger', fight.seconds >= 8 && fight.over >= 1 
 
 const rig = await page.evaluate(() => {
     const out = [];
-    for (const [cleared, hp] of [[0, 3], [3, 3], [3, 6]]) {
+    // R731: with two. Alone his spare lives repair the gun (r731-last-look.mjs).
+    for (const [cleared, hp, duo = true] of [[0, 3], [3, 3], [3, 6], [0, 3, false]]) {
         const a = boss(), p = a.player;
+        a.duo = duo;
         a.voltron = null; a._voltronSpawned = false; a.waveIdx = cleared; a.monsters.length = 0; a.waveSpawned = 99;
         p.hp = hp;
         step(1);
@@ -169,7 +171,7 @@ const rig = await page.evaluate(() => {
     }
     return out;
 });
-check('a cleared wave repairs the rig, more before the boss, and says so', rig[0].to === 4 && rig[1].to === 5 && rig[2].to === 6
+check('a cleared wave repairs the rig of two, more before the boss, and says so', rig[0].to === 4 && rig[1].to === 5 && rig[2].to === 6 && rig[3].to === 3
     && /\+1 HP/.test(rig[0].told) && /\+2 HP/.test(rig[1].told) && !rig[2].told, JSON.stringify(rig));
 
 // ---- honest labels

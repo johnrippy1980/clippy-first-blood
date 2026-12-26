@@ -40,6 +40,11 @@ class DailyChallenge {
         return `${y}${m}${d}`;
     }
 
+    // The date of a key. Noon, so that no clock change can move it to another day.
+    dateOf(key) {
+        return new Date(+key.slice(0, 4), +key.slice(4, 6) - 1, +key.slice(6, 8), 12);
+    }
+
     // The YYYYMMDD key for the calendar day BEFORE the given date. Used by the
     // R615 streak logic to decide continue-vs-reset: a daily clear extends the
     // streak iff the last clear was on this date's previous day. Built from a

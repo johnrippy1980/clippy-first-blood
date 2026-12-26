@@ -3,7 +3,10 @@
 Status: **SHIPPED** (slices 1–7.5, commits R568–R568n). Designed in
 conversation with John on 2026-05-27 evening; built out over the R568*
 series. The slice breakdown below is preserved as the historical build
-plan — all of it landed. Co-op unlocks by defeating Bonzi in stage 26
+plan. What differs from it: Bonzi's strike in the first-person stages
+(16 and 23) works only since R730, and two parts of slice 6 were never
+built, the CO-OP badge in stage select and the second score on the
+results. Co-op unlocks by defeating Bonzi in stage 26
 (`THE COMPETITION`), gated on `achievements.stats.bonziDefeated`.
 
 ## Premise
@@ -229,8 +232,8 @@ Ship each ability as its own commit:
 - New `coopOnly: true` flag in achievements.js
 - 9 new achievements (see list above)
 - Bonzi gallery portrait + bio
-- Stage-select: "CO-OP" badge on completed-in-co-op stages
-- Stage clear: dual score display in co-op
+- Stage-select: "CO-OP" badge on completed-in-co-op stages (never built)
+- Stage clear: dual score display in co-op (never built)
 
 **Playable:** Co-op feature-complete. Players unlock unique achievements.
 

@@ -1,6 +1,6 @@
 {
   "name": "clippy-first-blood",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Contra-style run-and-gun starring Microsoft Clippy on a revenge mission. Vanilla JS + Canvas, no build step.",
   "type": "module",
   "engines": {
@@ -14,6 +14,7 @@
     "dist:win": "electron-builder --win",
     "test": "node tools/test.mjs",
     "test:assets": "node tools/validate-assets.mjs",
+    "test:names": "node tools/undeclared-names.mjs",
     "test:smoke": "node tools/smoke-prod.mjs",
     "test:probes": "node tools/run-probes.mjs",
     "test:perf": "node tools/perf-smoke.mjs",
@@ -40,9 +41,10 @@
   "devDependencies": {
     "@electron/notarize": "^2.5.0",
     "canvas": "^3.2.3",
-    "electron": "^33.4.11",
-    "electron-builder": "^25.1.8",
-    "playwright": "^1.49.0"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.49.0",
+    "typescript": "^5.9.3"
   },
   "build": {
     "appId": "com.rip.clippyfirstblood",
@@ -57,9 +59,15 @@
       "src/**/*",
       "assets/**/*",
       "!assets/audio/_originals_pre_r352/**",
-      "public/**/*",
+      "!assets/sprites/_rollback_*/**",
+      "!assets/social/{og-card.jpg,icon-*.png,apple-touch-icon.png}",
+      "!node_modules/**",
       "package.json"
     ],
+    "electronLanguages": [
+      "en"
+    ],
+    "afterPack": "build/adhoc-sign.cjs",
     "afterSign": "build/notarize.cjs",
     "mac": {
       "category": "public.app-category.games",

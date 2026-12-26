@@ -41,6 +41,8 @@ const result = await page.evaluate(async () => {
 
     // Now confirm a pick. Force a 'shoot' press through the input layer.
     const chosenId = g._relicOffer.choices[g._relicOffer.index].id;
+    g._relicOffer.age = 100;                       // R731: fire counts once the cards could be read
+    g._fireUpT = 12;
     input.pressed.add('shoot');
     g._tickRelicPick();
     input.pressed.delete('shoot');

@@ -66,7 +66,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'coop_tag_boss', name: 'TAG TEAM CHAMPIONS', desc: 'CLEAR A BOSS WITH 4+ TAG SWAPS',      icon: 'T',  coopOnly: true, gate: s => (s.coopTagBossWins || 0) >= 1 },
     { id: 'coop_carry',    name: 'CARRY ON',         desc: 'CLEAR A STAGE AFTER 5+ PARTNER DEATHS', icon: 'C',  coopOnly: true, gate: s => (s.coopCarryClears || 0) >= 1 },
     { id: 'coop_perfect',  name: 'PERFECT HANDOFF',  desc: 'CHAIN 5 TAGS, EACH AFTER A HIT',        icon: 'P',  coopOnly: true, gate: s => (s.coopMaxHandoffChain || 0) >= 5, progress: s => [Math.min(s.coopMaxHandoffChain || 0, 5), 5] },
-    { id: 'coop_ride_die', name: 'RIDE OR DIE',      desc: 'CLEAR ALL 25 STAGES, SAME CHAR EVERY BOSS', icon: 'R', coopOnly: true, gate: s => (s.coopSoloBossKills || 0) >= 25, progress: s => [Math.min(s.coopSoloBossKills || 0, 25), 25] },
+    { id: 'coop_ride_die', name: 'RIDE OR DIE',      desc: 'WIN 25 BOSS FIGHTS IN CO-OP',              icon: 'R', coopOnly: true, gate: s => (s.coopSoloBossKills || 0) >= 25, progress: s => [Math.min(s.coopSoloBossKills || 0, 25), 25] },
     { id: 'coop_bonzi_solo', name: 'ANNOYING ASSISTANT', desc: 'CLEAR A STAGE WITH BONZI-ONLY KILLS', icon: 'B',  coopOnly: true, gate: s => (s.coopBonziSoloStages || 0) >= 1 },
     { id: 'coop_clippy_solo', name: 'CLIPS OVER GORILLAS', desc: 'CLEAR A STAGE WITH CLIPPY-ONLY KILLS', icon: 'X', coopOnly: true, gate: s => (s.coopClippySoloStages || 0) >= 1 },
     // R617: co-op variants of the single-player skill achievements that had no

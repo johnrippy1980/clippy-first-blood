@@ -51,6 +51,8 @@ const result = await page.evaluate(async () => {
     // Confirm the pick. Capture the chosen id + a stat to verify it applied.
     const chosenId = g._relicOffer.choices[g._relicOffer.index].id;
     const dmgBefore = g.player.relicDmgMult;
+    g._relicOffer.age = 100;                       // R731: fire counts once the cards could be read
+    g._fireUpT = 12;
     input.pressed.add('shoot');
     g._tickRelicPick();
     input.pressed.delete('shoot');

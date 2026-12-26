@@ -3397,7 +3397,9 @@ export class Level {
         if (sign > 0 && newX + box.w > this.width) {
             return { x: this.width - box.w, hit: true };
         }
-        const probeX = sign > 0 ? newX + box.w - 1 : newX;
+        // Right at his edge, as on the left. A whole pixel inside let him sink into the wall
+        // and be put back, over and over: running and standing in turn.
+        const probeX = sign > 0 ? newX + box.w - 0.01 : newX;
         // Probe at every tile row the box overlaps (same fix as moveY).
         const T = GAME.TILE;
         const ys = [];

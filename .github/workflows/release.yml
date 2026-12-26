@@ -1,11 +1,14 @@
 # Build downloadable desktop installers on real macOS + Windows runners and
-# attach them to a GitHub Release. Push a version tag to trigger:
+# attach them to a GitHub Release. Raise "version" in package.json, commit, then
+# push a tag with the same number (another number stops the build):
 #
-#   git tag v1.0.0 && git push origin v1.0.0
+#   git tag v1.1.0 && git push origin v1.1.0
+#
+# Started by hand from the Actions tab it builds and tests without publishing.
 #
 # The Mac job signs + notarizes ONLY if the Apple secrets below are configured
 # in the repo (Settings → Secrets and variables → Actions). Without them it
-# still builds a working ad-hoc .dmg (users do the right-click→Open step).
+# still builds a working ad-hoc .dmg (users allow it once in System Settings).
 #
 #   CSC_LINK                     base64 of your Developer ID Application .p12
 #   CSC_KEY_PASSWORD             password for that .p12
@@ -38,22 +41,32 @@ jobs:
           - os: windows-latest
             platform: win
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       # secrets can't be used directly in `if:` conditions, but they CAN be
       # surfaced through env — which `if:` may read. '1' when a Mac signing
       # cert is configured, '' otherwise.
       HAS_MAC_CERT: ${{ secrets.CSC_LINK != '' && '1' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
+      - name: Tag and package.json name the same version
+        # The installers are named after package.json, the release after the tag.
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but package.json says $version. Raise the version first, then tag the same number."
+            exit 1
+          fi
+
       - name: Install dependencies
-        # This repo gitignores package-lock.json, so use `install` not `ci`
-        # (ci requires a committed lockfile).
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Build macOS (.dmg)
         # Signed + notarized path — runs ONLY when a signing cert secret exists.
@@ -67,7 +80,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
       - name: Build macOS (.dmg, unsigned)
-        # Unsigned/ad-hoc path — runs when no cert is configured. Force
+        # Ad-hoc path (build/adhoc-sign.cjs) — runs when no cert is configured. Force
         # auto-discovery OFF as a literal string; the truthy-string trap
         # (CSC_IDENTITY_AUTO_DISCOVERY="false" is still truthy) made an earlier
         # combined step try to sign with no cert and die "not a file".
@@ -80,8 +93,20 @@ jobs:
         if: matrix.platform == 'win'
         run: npx electron-builder --win --publish never
 
+      - name: Start the packed app (macOS)
+        # A broken signature makes a downloaded app "damaged". Then: it starts,
+        # reaches stage 1 and keeps its saves.
+        if: matrix.platform == 'mac'
+        run: |
+          for app in dist/mac*/*.app; do codesign --verify --deep --strict --verbose=1 "$app"; done
+          node tools/probe-desktop-saves.mjs "dist/mac-arm64/Clippy First Blood.app/Contents/MacOS/Clippy First Blood"
+
+      - name: Start the packed app (Windows)
+        if: matrix.platform == 'win'
+        run: node tools/probe-desktop-saves.mjs "dist/win-unpacked/Clippy First Blood.exe"
+
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}-installers
           retention-days: 14
@@ -92,7 +117,7 @@ jobs:
 
       - name: Attach installers to the Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*.dmg

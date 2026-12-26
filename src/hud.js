@@ -88,8 +88,11 @@ export function drawBossBar(ctx, boss, { name = boss.name || 'BOSS', shielded = 
 }
 
 // Who is playing, once it gets dangerous: two hearts left, the last one, or in a rage.
+const dangerMood = (p) => ((p.rageFrames || 0) > 0 ? 'rage' : p.hp <= 1 ? 'low' : p.hp <= 2 ? 'hurt' : '');
+// Where drawHUD puts it below the column that ends at `corner`; null while there is no danger.
+export const dangerFaceBox = (p, corner) => (dangerMood(p) ? { x: GAME.W - 32, y: corner + 1, w: 30, h: 28 } : null);
 export function drawDangerFace(ctx, p, x, y, { bonzi = p.character === 'bonzi', shake = 0 } = {}) {
-    const mood = (p.rageFrames || 0) > 0 ? 'rage' : p.hp <= 1 ? 'low' : p.hp <= 2 ? 'hurt' : '';
+    const mood = dangerMood(p);
     const img = mood && sprites.images.get(`face_${bonzi ? 'bonzi' : 'clippy'}_${mood}`);
     if (!img) return;
     ctx.fillStyle = mood === 'rage' ? '#3a060c' : '#0e0814';

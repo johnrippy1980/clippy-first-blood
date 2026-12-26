@@ -1,3 +1,4 @@
+// @probe-timeout 60000
 // R386: clean per-stage capture — fresh page load between stages so
 // no state leaks from a previous _startStage call.
 import { chromium } from 'playwright';

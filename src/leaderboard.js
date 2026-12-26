@@ -87,7 +87,10 @@ class Leaderboard {
                 body: JSON.stringify(body),
             });
             // 404 is the desktop app and local dev, which have no board at all.
-            if (!res.ok) return { ok: false, error: 'http_' + res.status, retry: res.status === 429 || res.status >= 500 };
+            if (!res.ok) {
+                const said = res.status === 400 ? await res.json().catch(() => null) : null;
+                return { ok: false, error: said?.error || 'http_' + res.status, retry: res.status === 429 || res.status >= 500 };
+            }
             this._posted++;
             return { ok: true, data: await res.json() };
         } catch (err) {

@@ -566,14 +566,18 @@ export class Parallax {
         return true;
     }
 
+    // The painting behind the stage. A boss room that is still downloading must not
+    // blank the backdrop: keep the stage's own painting until it arrives.
+    _backdropKey() {
+        return this.bgKeyOverride && sprites.has(loopOf(this.bgKeyOverride))
+            ? this.bgKeyOverride : BG_KEY_FOR_THEME[this.theme];
+    }
+
     drawBack(ctx, camera) {
         // Try painted bitmap first; only fall back to fillRect silhouettes
         // when the painted asset hasn't loaded yet.
         // R227: bgKeyOverride wins (mid-stage sewer→lab swap for Stage 4).
-        // A boss room that is still downloading must not blank the backdrop: keep
-        // the stage's own painting until it arrives.
-        const own = BG_KEY_FOR_THEME[this.theme];
-        const key = this.bgKeyOverride && sprites.has(loopOf(this.bgKeyOverride)) ? this.bgKeyOverride : own;
+        const key = this._backdropKey();
         if (key && this._paintedBg(ctx, camera, key)) {
             // Per-theme overlay tuning. r100 — the painted plates are already
             // dark-toned by design; the old 0.18/0.32 darken-on-top was
@@ -871,7 +875,7 @@ export class Parallax {
         // rgba(8,16,4,0.85) rects on TOP stacked Atari-style edge bars
         // over the painted environment. Only fall back to procedural if
         // the painted bg failed to load.
-        const paintedKey = this.bgKeyOverride || BG_KEY_FOR_THEME[this.theme];
+        const paintedKey = this._backdropKey();
         const hasPainted = paintedKey && sprites.has(loopOf(paintedKey));
         if (!hasPainted) {
             this._drawForegroundSilhouettes(ctx, camera);

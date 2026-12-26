@@ -1,6 +1,6 @@
 // Native cabinet controls. Gameplay and menu actions still use the game state machine.
 import { input } from './input.js';
-import { actionPrompt, menuPrompt, deviceName } from './control_prompts.js';
+import { actionPrompt, menuPrompt, deviceName, duoPrompt, duoTouch, controlScene, sceneControls, mouseHandHelp } from './control_prompts.js';
 import { audio } from './audio.js';
 import { options } from './options.js';
 import { STAGES } from './constants.js';
@@ -29,7 +29,8 @@ export function initShell(game, canvas) {
     let previousSignature = '', helpFocus = null;
     const pulse = action => { input.pressed.add(action); };
     const focusGame = () => canvas.focus({ preventScroll: true });
-    const key = action => actionPrompt(action);
+    const duo = () => !!(game.coopMode && game.duoMode);
+    const key = (action, scene = controlScene(game)) => actionPrompt(action, { scene });
     // Annotate the two fixed manual shortcuts once. Everything else already
     // has a data-key hook shared by the field guide and help dialog.
     const manualPause = dialog.querySelector('.manual-grid kbd:not([data-key])');
@@ -39,9 +40,17 @@ export function initShell(game, canvas) {
     }
     const syncKeys = () => {
         document.querySelectorAll('[data-key]').forEach(el => {
-            el.textContent = key(el.dataset.key);
-            el.setAttribute('aria-label', actionPrompt(el.dataset.key));
+            el.textContent = key(el.dataset.key, el.dataset.view || (dialog.contains(el) ? 'play' : controlScene(game)));
+            el.setAttribute('aria-label', el.textContent);
         });
+        for (const el of document.querySelectorAll('[data-mouse-hand]')) {
+            el.textContent = mouseHandHelp(dialog.contains(el) ? 'play' : controlScene(game), duo());
+            el.hidden = !el.textContent;
+        }
+        for (const el of dialog.querySelectorAll('[data-duo]')) {
+            const row = el.closest('tr'), action = el.dataset.duo;
+            el.textContent = duoPrompt(Number(row.dataset.player), action, { pad: row.dataset.pad !== undefined, compact: action === 'move' });
+        }
         const fireHelp = dialog.querySelector('[data-key="shoot"]').closest('p');
         // Preserve the mapped key badge while updating device-specific prose.
         const fireKey = fireHelp.querySelector('kbd');
@@ -79,7 +88,7 @@ export function initShell(game, canvas) {
             practicing, game.level?.data?.exitKey, game.player?.hasExitKey,
             achievements.unlocked.has('clear_game'), achievements.stats.bonziDefeated, achievements.stats.bonziSightings,
             input.activeDevice, input.gamepadStyle, options.get('reducedMotion'), JSON.stringify(options.get('keyBinds')),
-            JSON.stringify(options.get('padBinds')),
+            JSON.stringify(options.get('padBinds')), duo(), input.gamepadIndex, duoTouch(), controlScene(game),
             byId('touch-overlay')?.dataset.active, tagVisible, tagStatus, tagBlocked,
             game.player?.weapon, game.player?.character].join('|');
         if (sig === previousSignature) return;
@@ -98,6 +107,23 @@ export function initShell(game, canvas) {
         byId('scene-label').textContent = game.scene === 'bossPracticePlay' ? 'BOSS PRACTICE / UNRANKED' : active && stage ? `${stage.displayId} / ${stage.name}` : (SCENE_LABELS[game.scene] || 'Between assignments');
         const touch = byId('touch-overlay')?.dataset.active === 'true';
         document.body.dataset.touch = String(touch);
+        // Every stage shows the buttons it uses, under the names they have there. The others
+        // go and leave their place empty, so that no thumb has to learn a new one.
+        const scene = controlScene(game), controls = sceneControls(scene);
+        const { jump, shoot, shield, grenade, special, cycle } = controls;
+        for (const [action, words] of Object.entries({ jump, shoot, shield, grenade, special, cycle })) {
+            const button = document.querySelector(`#touch-overlay [data-act="${action}"]`);
+            const row = document.querySelector(`.field-guide [data-key="${action}"]`).closest('div');
+            button.hidden = row.hidden = !words;
+            if (words) { button.textContent = words[0]; row.querySelector('dt').textContent = words[1]; }
+        }
+        document.querySelector('.field-guide [data-key="left"]').closest('div').querySelector('dt').textContent = (controls.move || controls.aim)[1];
+        for (const action of ['up', 'down']) {
+            document.querySelector(`.field-guide [data-key="${action}"]`).hidden = !!controls.sideways;
+            document.querySelector(`#touch-overlay [data-act="${action}"]`).dataset.idle = String(!!controls.sideways);
+        }
+        // The first things to know, in the order of the table; the arrows only where they aim.
+        const known = Object.keys(controls).filter(a => a !== 'move' && a !== 'sideways').slice(0, 3);
         const tag = byId('touch-tag');
         if (tag) {
             tag.hidden = !tagVisible;
@@ -113,12 +139,22 @@ export function initShell(game, canvas) {
         byId('device-label').textContent = deviceName();
         byId('progress-note').textContent = practicing ? 'Practice does not change your records.' : 'Progress saves on this device.';
         document.body.dataset.inputDevice = input.activeDevice;
-        canvas.setAttribute('aria-label', `Clippy: First Blood game. ${actionPrompt('confirm')} confirms. ${actionPrompt('move')} moves, ${actionPrompt('jump')} jumps, ${actionPrompt('shoot')} fires. ${actionPrompt('pause')} pauses.`);
+        canvas.setAttribute('aria-label', `Clippy: First Blood game. ${actionPrompt('confirm')} confirms. ${controls.move ? `${key('move')}: ${controls.move[1]}. ` : ''}${known.map(a => `${key(a)}: ${controls[a][1]}. `).join('')}${key('pause')} pauses.`);
         canvas.style.cursor = active ? 'none' : 'pointer';
         if (active) {
-            byId('hint').textContent = input.activeDevice === 'touch' ? (tagVisible
-                ? 'Tap Tag to swap partners. Move + Fire together to aim.' : 'Move + Fire together to aim. Rotate for a wider grip.')
-                : `${key('jump')} jump   ·   ${key('shoot')} fire   ·   ${key('shield')} shield   ·   ${key('pause')} pause`;
+            const two = duo();
+            const gap = input.activeDevice === 'touch' ? ' ' : '   |   ';
+            const second = !two ? '' : gap + 'Player 2: ' + (scene === 'doomPlay' ? `${duoPrompt(2, 'shoot', { compact: false })} calls Bonzi`
+                // He has no mouse, so he aims with what others walk with.
+                : ['move', ...known.filter(a => a !== 'aim').slice(0, 2)].map(a => `${duoPrompt(2, a, { compact: false })} ${(controls[a] || controls.aim)[2]}`).join(', '));
+            byId('hint').textContent = (input.activeDevice === 'touch' ? (
+                scene === 'doomPlay' ? `${tagVisible ? 'Tag calls Bonzi. ' : ''}Use opens doors. Map shows the way.`
+                : scene === 'turretPlay' ? 'The arrows aim. Hold Fire, tap Bomb.'
+                : scene === 'beatPlay' ? 'Punch up close. Throw at what flies.'
+                : scene === 'beatGun' ? 'Hold Fire. Jump and fire to hit what flies.'
+                : scene === 'fpsPlay' ? 'The arrows move you sideways. Hold Fire.'
+                : tagVisible ? 'Tap Tag to swap partners. Move + Fire together to aim.' : 'Move + Fire together to aim. Rotate for a wider grip.')
+                : (two && scene !== 'doomPlay' ? 'Player 1: ' : '') + [...known.map(a => `${key(a)} ${controls[a][2]}`), `${key('pause')} pause`].join('   ·   ')) + second;
         } else {
             byId('hint').textContent = menuPrompt({ scene: game.scene }) + (input.activeDevice === 'keyboard' && !['title', 'story', 'bonziDefeat'].includes(game.scene) ? ' · Click a menu item' : '');
         }
@@ -130,10 +166,11 @@ export function initShell(game, canvas) {
                 : weaponGuide(game.player?.weapon)?.text || 'Collect weapons to try new ways through the office.',
             bossPracticePlay: `${weaponGuide(game.player?.weapon)?.text || ''} ${key('pause')} pauses for an instant rematch or a different setup.`,
             fpsPlay: 'Keep moving along the rail. Clear the defenses to bring out the boss.',
-            beatPlay: 'Watch your spacing. Close in for melee, then dash out before the counterattack.',
-            doomPlay: input.activeDevice === 'gamepad' ? 'Right stick turns. Find the keys, watch your ammo, and check every corner.'
-                : input.activeDevice === 'touch' ? '↑ / ↓ move. ← / → turn. Tap Swap to change weapons. Find the keycards and watch your ammo.'
-                : 'Click the screen for mouse look. Find the keys, watch your ammo, and check every corner.',
+            beatPlay: scene === 'beatPlay' ? `Watch your spacing. Close in to punch, then walk clear before the counterattack. Use ${key('grenade')} on what flies.`
+                : 'Watch your spacing. Fire along the street, and jump and fire at what flies.',
+            doomPlay: input.activeDevice === 'gamepad' ? `Right stick turns. ${key('jump')} opens doors, ${key('shield')} shows the map. Find the keys and watch your ammo.`
+                : input.activeDevice === 'touch' ? '↑ / ↓ move. ← / → turn. Use opens doors, Map shows the way. Find the keycards and watch your ammo.'
+                : `Click the screen for mouse look. ${key('jump')} opens doors, ${key('shield')} shows the map. Find the keys and watch your ammo.`,
             turretPlay: 'Fire in controlled bursts. Let the gun cool before it overheats.',
             pause: practicing ? 'Resume the fight, rematch instantly, or try a different setup.' : 'Take your time. Options has difficulty, reduced motion, and full control remapping.',
         };
