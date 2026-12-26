@@ -126,6 +126,11 @@ function _formatTime(frames) {
     return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 
+// Here the music plays at full level. Everywhere else it stays as it was: a pause or a
+// card between two stages must not make it swell.
+const MUSIC_SCENES = new Set([SCENE.TITLE, SCENE.STORY, SCENE.MAIN_MENU, SCENE.SOUNDTRACK, SCENE.STAGE_SELECT, SCENE.LEADERBOARD,
+    SCENE.GAME_COMPLETE, SCENE.EPILOGUE, SCENE.CREDITS]);
+
 // These throw progress away, so the first press only asks.
 const PAUSE_CONFIRM = { 'RESTART STAGE': 'AGAIN TO RESTART', 'QUIT TO TITLE': 'AGAIN TO QUIT' };
 const NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ';
@@ -728,8 +733,11 @@ export class Game {
         }
         const wantDuo = (this.scene === SCENE.PLAY || this.scene === SCENE.BOSS_INTRO || this.scene === SCENE.BEAT_PLAY ||
                          this.scene === SCENE.TURRET_PLAY || this.scene === SCENE.FPS_PLAY)
-            && this._duoLive();
+            && this._duoLive()
+            || this.scene === SCENE.DOOM_PLAY && this.coopMode && this.duoMode;   // his fire button calls Bonzi
         if (wantDuo !== isDuoActive()) setDuoActive(wantDuo);
+        if (this._isActionScene()) audio.setInAction(true);
+        else if (MUSIC_SCENES.has(this.scene)) audio.setInAction(false);
         // Enforce (not just on flip) — _startStage can rebuild the partner
         // Player mid-run, and a fresh instance defaults to P1's input.
         if (this.players[1]) {
@@ -760,6 +768,7 @@ export class Game {
                 break;
             case SCENE.DOOM_PLAY:
                 if (input.isPressed('pause')) { this._enterPauseFrom(SCENE.DOOM_PLAY); break; }
+                this._tickDoomPartner();
                 if (this._doomEngine) this._doomEngine.update();
                 break;
             case SCENE.TURRET_PLAY:
@@ -2469,8 +2478,8 @@ export class Game {
     // stage. Endless IS platformer-engined, so duo runs there too (R701).
     // Both slots must be populated.
     // R707-R709: beat-em-up, turret and FPS engines now run true duo
-    // (engine-owned players arrays). Doom still drives a single player,
-    // so duo silently degrades to tag there.
+    // (engine-owned players arrays). Doom drives a single player; the second
+    // one calls Bonzi in there (_tickDoomPartner).
     _duoLive() {
         if (this._beatMode) {
             return this.coopMode && this.duoMode &&
@@ -2494,21 +2503,10 @@ export class Game {
     _tryTagSwap() {
         if (this.tagCooldownT > 0) this.tagCooldownT--;
         if (this._swapAnimT > 0) this._tickSwapAnim();
-        if (this._doomSupportT > 0) this._doomSupportT--;
         if (!this.coopMode) return;
         // R698: duo mode replaces tag-swap — both players are already on
         // screen, there is nobody to swap in.
         if (this._duoLive()) return;
-        // R568n: Doom-engine special path. Doom doesn't populate this.players
-        // (player+partner spawn is platformer-only) so the slot check below
-        // would always early-return in Doom stages. Handle the tag-input
-        // here BEFORE the player-slot gate.
-        if (this._doomMode) {
-            if (!input.isPressed('tag')) return;
-            if (this.tagCooldownT > 0) return;
-            this._fireDoomSupportCall(false);
-            return;
-        }
         if (!this.players[0] || !this.players[1]) return;
         // R568b: panic-flash ticks whenever active player is low HP
         const active = this.players[this.activePlayerIdx];
@@ -2527,14 +2525,6 @@ export class Game {
         // swap even with cooldown active. Penalty: cooldown becomes 8s.
         const isPanic = active && active.hp <= 1 && this.tagCooldownT > 0;
         if (this.tagCooldownT > 0 && !isPanic) return;
-        // R568m: Doom-engine special — full tag-swap is awkward in
-        // first-person. Instead the partner "reaches in from screen edge",
-        // fires a popup-storm volley at visible enemies, and exits. The
-        // active character stays controlled. Uses the same cooldown.
-        if (this._doomMode) {
-            this._fireDoomSupportCall(isPanic);
-            return;
-        }
         this._beginTagSwap(isPanic);
     }
 
@@ -2563,55 +2553,27 @@ export class Game {
         from.kills = 0;
     }
 
-    // R568m: Doom support-call partner-assist. Spawns a brief partner
-    // overlay (Bonzi reaching in from screen edge), damages closest 3
-    // doom-engine enemies via popup-storm volley, fades out. Tracked via
-    // _doomSupportT so the draw layer can render the overlay.
-    // R568n (bug-fix): Doom entities live in doom.entities (not .sprites)
-    // and use shape { x, y, kind, hp, alive, ... } — filter to enemy kinds
-    // (clone + boss) and decrement hp directly, calling _killEnemy if it
-    // drops to 0 so the regular kill payoff fires.
-    _fireDoomSupportCall(isPanic = false) {
-        // R568n: Doom mode doesn't populate this.players[] (the platformer
-        // player+partner spawn block runs only in non-Doom branches of
-        // _startStage). Use the implied partner character — slot 0 is
-        // Clippy, slot 1 is Bonzi — so we still get the right voice/
-        // overlay even though no Player instance exists.
-        const partnerCharacter = this.activePlayerIdx === 0 ? 'bonzi' : 'clippy';
-        this._doomSupportT = 60;        // ~1s visual
-        this._doomSupportChar = partnerCharacter;
-        this.tagCooldownT = isPanic ? 480 : this.TAG_COOLDOWN_FRAMES;
-        const doom = this._doomEngine;
-        if (doom?.entities) {
-            // Doom enemies are kind 'clone' or 'boss'. Player at doom.player.
-            const px = doom.player?.x ?? 0;
-            const py = doom.player?.y ?? 0;
-            const enemies = doom.entities.filter(e =>
-                e.alive && (e.kind === 'clone' || e.kind === 'boss')
-            );
-            // Sort by distance to player so closest 3 take damage
-            enemies.sort((a, b) => {
-                const da = Math.hypot((a.x ?? 0) - px, (a.y ?? 0) - py);
-                const db = Math.hypot((b.x ?? 0) - px, (b.y ?? 0) - py);
-                return da - db;
-            });
-            for (const e of enemies.slice(0, 3)) {
-                // Doom enemies lazy-init hp on first hit (default 4 for
-                // clones, 40-70 for bosses); match that default here so the
-                // support-call isn't a no-op against a fresh-spawned enemy.
-                if (e.hp == null) e.hp = e.kind === 'boss' ? 40 : 4;
-                e.hp -= 2;
-                e.hitFlash = 6;
-                if (e.hp <= 0) {
-                    // Use the engine's own kill path so death payoff fires
-                    if (typeof doom._killEnemy === 'function') doom._killEnemy(e);
-                    else e.alive = false;
-                }
-            }
-        }
-        audio.sfx?.('popupStorm');
-        audio.sfx?.('dialUpScream');
-        if (this.coopStageStats) this.coopStageStats.tagSwapsThisStage++;
+    // Two players in the first-person stages: Bonzi is called in instead of swapped in
+    // (doom_partner.js). TAG: the tag button. DUO: player 2's fire button, also held.
+    _tickDoomPartner() {
+        const bonzi = this._doomEngine?.partner;
+        if (!this.coopMode || !bonzi) return;
+        if (this.tagCooldownT > 0) this.tagCooldownT--;
+        const pressed = this.duoMode ? input2.isPressed('shoot') || input2.isPressed('special') : input.isPressed('tag');
+        if (this.tagCooldownT > 0 || bonzi.here || !(pressed || this.duoMode && input2.isHeld('shoot'))) return;
+        if (bonzi.call()) {
+            this.tagCooldownT = this.duoMode ? 120 : this.TAG_COOLDOWN_FRAMES;
+            if (this.coopStageStats) this.coopStageStats.tagSwapsThisStage++;
+        } else if (pressed && this._doomEngine._introT <= 0) this._doomEngine._toast('NOBODY IN SIGHT');
+    }
+
+    // What the first-person stages tell the players about him; null when playing alone.
+    doomPartnerPrompt() {
+        if (!this.coopMode) return null;
+        const pad = this.duoMode && input.gamepadIndex != null;
+        const key = !this.duoMode ? actionPrompt('tag', { compact: true })
+            : `P2 ${pad ? actionPrompt('shoot', { device: 'gamepad', compact: true }) : 'G'}`;
+        return { key, how: `${key} CALLS BONZI`, seconds: Math.ceil(this.tagCooldownT / 60) };
     }
 
     // R568b: kick off the swap sequence — outgoing salutes, incoming
@@ -2830,8 +2792,7 @@ export class Game {
         // R568m: per-engine swap-in style. Each engine gets a distinct entry
         // that reads correctly in its camera framing. Platformer: drop from
         // above (existing streak). Beat-em-up: walk in from screen edge.
-        // FPS/Turret: step in from behind. Doom: support-call partner-assist
-        // is handled in _tryTagSwap entirely (no draw needed here).
+        // FPS/Turret: step in from behind. Doom has no swap (doom_partner.js).
         const engine = this._beatMode ? 'beat'
                      : this._fpsMode ? 'fps'
                      : this._turretMode ? 'turret'

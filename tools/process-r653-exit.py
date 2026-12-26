@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""R653: process the painted EXIT doorway sprite (Local Howl / Lift-STL,
-gpt-image-2) into a game asset. Knocks out the pure-white studio background
+"""R653: process the painted EXIT doorway sprite (gpt-image-2) into a game asset. Knocks out the pure-white studio background
 (BFS-flood from the corners through near-white, same as process-r652-lift),
 crops to content, and downscales to a fixed pixel HEIGHT so the door rises a
 consistent amount above its 16px tile. Writes to assets/bg/ next to the other

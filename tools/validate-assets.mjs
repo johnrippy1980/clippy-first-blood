@@ -4,6 +4,7 @@
 // every picture counts, wherever its manifest lives. Fails if:
 //   - a picture or music track the game knows about is not on disk, including a
 //     difference in letter case (macOS forgives that, the web server does not)
+//   - a music track has no level in src/music_levels.js
 //   - a stage list in src/art.js names a picture that does not exist, or lacks the
 //     painting its intro opens on
 //   - a painting in sourceart/ has not been encoded for the web
@@ -60,11 +61,13 @@ for (const [who, names] of Object.entries(lists)) {
 }
 
 // Music: FILE_TRACKS in src/audio.js. That module needs a browser, so read it.
+const { MASTER_LUFS } = await load('src/music_levels.js');
 const tracks = readFileSync(resolve(root, 'src/audio.js'), 'utf8').match(/const FILE_TRACKS\s*=\s*\{([\s\S]+?)\}/)?.[1] || '';
 let trackCount = 0;
 for (const m of tracks.matchAll(/^\s*(?:'([^']+)'|(\w+))\s*:\s*'([^']+)'/gm)) {
     trackCount++;
     need(m[3], `track '${m[1] || m[2]}'`);
+    if (!(m[3].split('/').pop().replace('.mp3', '') in MASTER_LUFS)) problems.push(`${m[3]} has no level in src/music_levels.js: run node tools/music-levels.mjs`);
 }
 if (!trackCount) problems.push('found no FILE_TRACKS in src/audio.js');
 

@@ -63,15 +63,15 @@ export function initShell(game, canvas) {
         byId('touch-overlay').dataset.active = String(!!input.hasTouch && input.activeDevice === 'touch');
         const active = PAUSABLE_SCENES.has(game.scene);
         const practicing = !!game.bossPractice?.active || game.scene === 'bossPractice';
-        // Tag input is consumed by platform play. Native engines and DUO
-        // have different partner rules, so only offer the control here.
-        const tagVisible = game.scene === 'play' && game.coopMode && !game.duoMode
-            && !!(achievements.stats.bonziDefeated || game._konamiUnlocked)
-            && !!game.players?.[0] && !!game.players?.[1];
+        // Tag input is consumed by platform play, and calls Bonzi in the first-person
+        // stages. The other engines and DUO have different partner rules.
+        const calls = game.scene === 'doomPlay';
+        const tagVisible = (calls || game.scene === 'play' && !!game.players?.[0] && !!game.players?.[1])
+            && game.coopMode && !game.duoMode && !!(achievements.stats.bonziDefeated || game._konamiUnlocked);
         const tagSeconds = Math.ceil((game.tagCooldownT || 0) / 60);
         const tagBusy = game._swapAnimT > 0;
-        const panicTag = tagSeconds > 0 && game.players?.[game.activePlayerIdx]?.hp <= 1;
-        const partnerDown = tagVisible && !!game._isDown?.(game.players[1 - game.activePlayerIdx]);
+        const panicTag = !calls && tagSeconds > 0 && game.players?.[game.activePlayerIdx]?.hp <= 1;
+        const partnerDown = tagVisible && !calls && !!game._isDown?.(game.players[1 - game.activePlayerIdx]);
         const tagStatus = tagBusy ? 'SWAP' : partnerDown ? 'DOWN' : panicTag ? 'PANIC' : tagSeconds ? `${tagSeconds}s` : 'READY';
         const tagBlocked = tagBusy || partnerDown || (tagSeconds > 0 && !panicTag);
         const asleep = !audio.muted && !!audio.ctx && audio.ctx.state !== 'running';
@@ -104,11 +104,11 @@ export function initShell(game, canvas) {
             tag.dataset.state = tagStatus === 'PANIC' ? 'panic' : tagBlocked ? 'wait' : 'ready';
             tag.setAttribute('aria-disabled', String(!tagVisible || tagBlocked));
             tag.querySelector('small').textContent = tagStatus;
-            const partner = game.activePlayerIdx === 0 ? 'Bonzi' : 'Clippy';
+            const partner = calls || game.activePlayerIdx === 0 ? 'Bonzi' : 'Clippy';
             tag.setAttribute('aria-label', tagBusy ? 'Swapping partners'
                 : partnerDown ? `${partner} is down`
-                : tagBlocked ? `Tag partner available in ${tagSeconds} seconds`
-                : panicTag ? `Emergency tag to ${partner}` : `Tag ${partner}`);
+                : tagBlocked ? `${calls ? partner : 'Tag partner'} available in ${tagSeconds} seconds`
+                : panicTag ? `Emergency tag to ${partner}` : `${calls ? 'Call' : 'Tag'} ${partner}`);
         }
         byId('device-label').textContent = deviceName();
         byId('progress-note').textContent = practicing ? 'Practice does not change your records.' : 'Progress saves on this device.';

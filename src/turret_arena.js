@@ -286,6 +286,7 @@ export class TurretArena {
             this._tickSmoke();
             this._tickDamageNumbers();
             this._checkWaveClear();
+            if (this.t % 300 === 60) audio.sfx?.('fluorescent');     // the tubes over his head
         } else if (this.phase === 'clear') {
             this.clearT++;
             // R708: in duo either gunner can advance past the clear screen.
@@ -735,7 +736,9 @@ export class TurretArena {
         // run out, or the flash of the last hit covers all of it.
         if (v.hp <= 0) return;
         // Stride for stomping
+        const foot = Math.floor(v.stride / Math.PI);
         v.stride += 0.06;
+        if (Math.floor(v.stride / Math.PI) !== foot) { audio.sfxAt?.('land', 2.5); audio.sfxAt?.('metalCreak', 0.35); }
         // Phase transition at 50% HP
         if (v.hp <= v.maxHp / 2 && v.phase === 1) {
             v.phase = 2;
@@ -1016,8 +1019,14 @@ export class TurretArena {
                 m.deathT = 0;
                 continue;
             }
-            // Walk-cycle stride drives leg bob
+            // Walk-cycle stride drives leg bob, and what is heard of them: feet and the hum of
+            // the tube, louder the nearer they are, from the side they come up on.
+            const foot = Math.floor((m._stride || 0) / Math.PI);
             m._stride = (m._stride || 0) + 0.08 + m.t * 0.05;
+            const side = (depthX(m.lane, m.t) / GAME.W * 2 - 1) * 0.8;
+            if (Math.floor(m._stride / Math.PI) !== foot) audio.sfxAt?.('stepMetal', 0.6 + m.t * 4, side);
+            m._humT = (m._humT ?? 40 + Math.random() * 160) - 1;
+            if (m._humT <= 0) { m._humT = 170 + Math.random() * 170; audio.sfxAt?.('enemyGrowl', 0.25 + m.t * 0.9, side); }
         }
         this.monsters = this.monsters.filter(m => m.alive || (m.deathT != null && m.deathT < 40));
     }
@@ -1031,6 +1040,7 @@ export class TurretArena {
         p.iframes = 60;
         this.screenShake = Math.max(this.screenShake, 6);
         this.explosions.push({ x: depthX(m.lane, 1), y: RAIL_Y - 24, age: 0, maxAge: 20, size: 44, front: true });
+        audio.sfx?.('explode');
         audio.sfx?.('playerHit');
         if (p.hp <= 0) this._onRigDown();
     }

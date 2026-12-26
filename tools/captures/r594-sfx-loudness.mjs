@@ -8,11 +8,11 @@
 // computes peak dBFS, RMS dBFS, clipped-sample count, and active duration.
 //
 // Two taps are measured:
-//   raw  — straight off the sfxBus, BEFORE the master tanh soft-limiter. This is
+//   raw  — straight off the sfxBus, BEFORE the saturation of the effects. This is
 //          the true synth output; clipping here is a real "too hot" sound the
 //          limiter is only masking.
-//   out  — after the same tanh limiter the live game uses (master → limiter →
-//          destination). This is what players actually hear.
+//   out  — through the mixer the game builds for itself (saturation → master →
+//          limiter). This is what players actually hear.
 //
 // Output: a per-SFX table + flags for (a) raw clipping, (b) peaks within 0.5 dB
 // of full-scale, and (c) loudness outliers (RMS far from the median), so we can
@@ -31,13 +31,9 @@ await page.waitForTimeout(800);
 // Pull the canonical list of SFX names straight from the sfx() switch source so
 // the analysis can't drift out of sync with what the engine actually defines.
 const names = await page.evaluate(async () => {
-    const res = await fetch('/src/audio.js?probe=' + Date.now());
-    const src = await res.text();
-    const body = src.slice(src.indexOf('sfx(name)'));
-    const end = body.indexOf('\n    }\n');           // end of the method
-    const slice = body.slice(0, end > 0 ? end : 20000);
+    const src = await (await fetch('/src/audio.js?probe=' + Date.now())).text();
     const set = new Set();
-    for (const m of slice.matchAll(/case\s+'([a-zA-Z0-9_]+)'/g)) set.add(m[1]);
+    for (const m of src.matchAll(/^\s+case\s+'([a-zA-Z0-9_]+)'/gm)) set.add(m[1]);
     return [...set];
 });
 
@@ -78,11 +74,6 @@ const measure = await page.evaluate(async (names) => {
             const master = octx.createGain(); master.gain.value = 1.0;
             const sfxBus = octx.createGain(); sfxBus.gain.value = 1.0;
             const musicBus = octx.createGain();
-            // tanh soft-limiter identical to the live game.
-            const lim = octx.createWaveShaper();
-            const curve = new Float32Array(1024);
-            for (let i = 0; i < 1024; i++) { const x = (i / 512) - 1; curve[i] = Math.tanh(x * 1.4); }
-            lim.curve = curve;
             // RAW tap: capture sfxBus output before the limiter, in parallel.
             // We can't read two render targets from one OfflineAudioContext, so
             // render twice — once raw (sfxBus→dest), once limited (full chain).
@@ -96,18 +87,14 @@ const measure = await page.evaluate(async (names) => {
             A.sfx(name);
             const rawBuf = (await octx.startRendering()).getChannelData(0);
 
-            // --- LIMITED render: fresh ctx, full chain ---
+            // --- LIMITED render: fresh ctx, the mixer the game builds for itself ---
             const octx2 = new OfflineAudioContext(1, SR * DUR, SR);
-            const master2 = octx2.createGain(); master2.gain.value = 1.0;
-            const sfxBus2 = octx2.createGain(); sfxBus2.gain.value = 1.0;
-            const musicBus2 = octx2.createGain();
-            const lim2 = octx2.createWaveShaper();
-            const c2 = new Float32Array(1024);
-            for (let i = 0; i < 1024; i++) { const x = (i / 512) - 1; c2[i] = Math.tanh(x * 1.4); }
-            lim2.curve = c2;
-            sfxBus2.connect(master2); master2.connect(lim2); lim2.connect(octx2.destination);
-            A.ctx = octx2; A.master = master2; A.sfxBus = sfxBus2; A.musicBus = musicBus2;
-            A.sfx(name);
+            const live = window.AudioContext;
+            window.AudioContext = function () { return octx2; };
+            const game = Object.create(Object.getPrototypeOf(A));
+            Object.assign(game, { ctx: null, muted: false });
+            try { game.init(); game.setSfxVolume(1); game.setMasterVolume(1); } finally { window.AudioContext = live; }
+            game.sfx(name);
             const outBuf = (await octx2.startRendering()).getChannelData(0);
 
             // Restore the live engine.
@@ -125,6 +112,8 @@ const measure = await page.evaluate(async (names) => {
 await browser.close();
 
 if (measure.err) { console.log('FATAL:', measure.err); process.exit(1); }
+// It once measured nothing for months, because the search above no longer matched.
+if (names.length < 100) { console.log(`FATAL: found only ${names.length} sounds`); process.exit(1); }
 
 // --- Report ---
 const rows = Object.entries(measure).filter(([, v]) => !v.err);

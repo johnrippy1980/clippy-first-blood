@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""R652: process the painted auto-lower lift sprites (Local Howl / Lift-STL,
-gpt-image-2) into game assets. Knocks out the pure-white studio background
+"""R652: process the painted auto-lower lift sprites (gpt-image-2) into game assets. Knocks out the pure-white studio background
 (BFS-flood from the corners through near-white, matching process-v2-sprites),
 crops to content, and downscales:
   - tile_lift      (the moving deck car)  -> 16px TALL (collision band height)

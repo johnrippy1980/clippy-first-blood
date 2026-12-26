@@ -120,6 +120,13 @@ players see the old one with the new code. Files that only the release before st
 stay for one more release. `npm run test:assets` checks the first and lists the second
 (`node tools/validate-assets.mjs --unused`).
 
+## Music
+
+The tracks in `assets/audio/` are finished masters and play exactly as they are; the game
+only turns each one down so that all stages are equally loud. After adding or replacing a
+track run `node tools/music-levels.mjs` (needs ffmpeg) and put the table it prints into
+`src/music_levels.js`.
+
 ## Layout
 
 - `src/` — engine

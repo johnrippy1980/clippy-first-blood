@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""R655: process the painted EXIT KEY pickup sprite (Local Howl / Lift-STL,
-gpt-image-2) into a game asset. Same pure-white BFS knockout + crop as
+"""R655: process the painted EXIT KEY pickup sprite (gpt-image-2) into a game asset. Same pure-white BFS knockout + crop as
 process-r653-exit.py, then downscale to a fixed pixel height sized for the
 12x12 pickup body (target 14px so the golden key reads cleanly while sitting
 in the pickup bob without overflowing the tile). Writes

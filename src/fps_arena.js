@@ -642,6 +642,18 @@ export class FpsArena {
         }
     }
 
+    // From where on the screen a sound comes, -1 to 1.
+    _side(x) { return Math.max(-1, Math.min(1, x / GAME.W * 2 - 1)) * 0.8; }
+
+    _step(p, every = 11) {
+        p._stepT = (p._stepT || 0) + 1;
+        if (p._stepT < every) return;
+        p._stepT = 0;
+        p._foot = -(p._foot || 1);
+        const floor = { boardroom: 'stepCarpet', sewer: 'stepMetal' }[this.data.theme] || 'step';
+        audio.sfxAt?.(floor, 4.5, this._side(p.x + p.w / 2) + p._foot * 0.12);
+    }
+
     _tickPlayer(p = this.player, src = input) {
         const ax = src.axis();
         // R418: rage tick + 1.5× movement
@@ -667,6 +679,7 @@ export class FpsArena {
             p.y = RAIL_Y - PLAYER_H;
             p.vy = 0;
             p.jumpsLeft = 2;
+            if (p._moving || this.phase === 'advance') this._step(p, this.phase === 'advance' ? 14 : 11);
         }
         if (src.isPressed && src.isPressed('jump') && p.jumpsLeft > 0) {
             // First jump: full hop. Second: shorter (double-jump).
@@ -677,6 +690,7 @@ export class FpsArena {
         p.vy += 0.32;   // gravity
         p.y += p.vy;
         if (p.y > RAIL_Y - PLAYER_H) {
+            if (p.vy > 1.5) audio.sfxAt?.('land', 1, this._side(p.x + p.w / 2));
             p.y = RAIL_Y - PLAYER_H;
             p.vy = 0;
             p.jumpsLeft = 2;
@@ -1110,6 +1124,7 @@ export class FpsArena {
                 g.alive = false;
                 const cx = depthX(g.originX, 1);
                 particles.explosion(cx, RAIL_Y - 12, '#a8c060', 22);
+                audio.sfxAt?.('explode', 1.1, this._side(cx));
                 // Splash damage — R709: test EVERY living player, the
                 // blast doesn't care who it lands next to.
                 for (const p of this.players) {
@@ -1122,6 +1137,8 @@ export class FpsArena {
                 }
                 continue;
             }
+            // Heard coming before he is there
+            if (g.runT % 13 === 0) audio.sfxAt?.('step', 1 + tt * 6, this._side(depthX(g.originX, tt)));
             // Fire forward periodically
             g.fireT++;
             if (g.fireT >= GRUNT_FIRE_PERIOD) {
@@ -1148,7 +1165,7 @@ export class FpsArena {
     _tickBarriers() {
         for (const b of this.barriers) {
             b.phase = (b.phase + 1) % BARRIER_PERIOD;
-            if (b.phase === 0) b.pulses = (b.pulses || 0) + 1;
+            if (b.phase === 0) { b.pulses = (b.pulses || 0) + 1; audio.sfxAt?.('electricalSpark', 3); }
             const on = b.phase < BARRIER_ON_FRAMES;
             if (!on) continue;
             // R350: electric laser ACTUALLY damages the player when their
@@ -1282,6 +1299,7 @@ export class FpsArena {
     // the colour of what broke. The shared effects run on after the stage is won.
     _explosion(x, y, color, scale = 1) {
         particles.spriteBurst(x, y, scale, 5, 'fx_explosion');
+        audio.sfxAt?.('explode', 0.8 * scale, this._side(x));
         for (let i = 0; i < 14; i++) {
             const a = Math.random() * Math.PI * 2, s = (0.8 + Math.random() * 2) * scale;
             particles.spawn(x, y, Math.cos(a) * s, Math.sin(a) * s, 16 + Math.random() * 14, i % 3 ? color : '#ffe070', scale < 1 ? 1 : 2, 0.08);

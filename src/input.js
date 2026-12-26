@@ -403,7 +403,15 @@ class Input {
             if (e.movementX === 0 && e.movementY === 0) return;
             const { x, y } = position(e);
             if (this.menuPointerHandler?.({ x, y, activate: false })) return;
-            this._pointerAimAt = performance.now();
+            const now = performance.now();
+            if (!this.aimActive) {
+                // Taking the aim back from the keys needs a real movement, not a desk that shakes.
+                if (now - (this._nudgeAt || 0) > 250) this._nudge = 0;
+                this._nudgeAt = now;
+                this._nudge += Math.hypot(e.movementX, e.movementY);
+                if (this.hasMouse && this._nudge < 8) return;
+            }
+            this._pointerAimAt = now;
             this.mouseX = x;
             this.mouseY = y;
             this._pointerAimRevision++;
@@ -439,6 +447,7 @@ class Input {
                 this.mouseX = x;
                 this.mouseY = y;
                 this._pointerAimRevision++;
+                this._pointerAimAt = performance.now();
                 this.hasMouse = true;
                 this.aimActive = true;
             }
@@ -490,6 +499,15 @@ class Input {
         const idle = performance.now() - (this._pointerAimAt || 0) > 1500;
         const steering = ['left', 'right', 'up', 'down'].some((a) => this._kbHeld.has(a));
         if (this.hasMouse && !this._ptrHeld.has('shoot') && (now || (idle && steering))) this.aimActive = false;
+    }
+
+    // The mouse or the right stick decides where he looks only while it is in use. Left
+    // alone for half a second, it gives him back to whoever walks him. Otherwise a cursor
+    // parked on the right, the one click on the picture that starts the game, or one touch
+    // of the stick made him run to the left backwards. Moving it takes the aim at once.
+    walkTakesAim() {
+        if (!this.aimActive || this._ptrHeld.has('shoot')) return;
+        if (performance.now() - Math.max(this._pointerAimAt || 0, this._stickAimAt || 0) > 500) this.aimActive = false;
     }
 
     // R423b: consume and clear accumulated mouse delta since last frame.
@@ -792,6 +810,7 @@ class Input {
             this.aimAngle = Math.atan2(ry, rx);
             this.hasMouse = false;
             this.aimActive = true;
+            this._stickAimAt = performance.now();
         }
     }
 
@@ -1080,7 +1099,13 @@ class SecondInput {
             this.aimVec.y = ry / d;
             this.aimAngle = Math.atan2(ry, rx);
             this.aimActive = true;
+            this._stickAimAt = performance.now();
         }
+    }
+
+    // As for player 1: a stick at rest gives him back to whoever walks him.
+    walkTakesAim() {
+        if (this.aimActive && performance.now() - (this._stickAimAt || 0) > 500) this.aimActive = false;
     }
 
     _set(action, pressed) {

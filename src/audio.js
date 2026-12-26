@@ -7,6 +7,7 @@
 //         PAD (triangle + slow LP), DRUM (kick, snare, hat, clap).
 
 import { options } from './options.js';
+import { trackGain } from './music_levels.js';
 
 const NOTE_HZ = {};
 (function buildNotes() {
@@ -166,9 +167,7 @@ class Audio {
             // R274: even if already initialized, retry resume() — chromium
             // can suspend the context if the tab lost focus between init
             // and the next user gesture.
-            if (this.ctx.state === 'suspended') {
-                this.ctx.resume().catch(() => {});
-            }
+            this._resume();
             return;
         }
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -185,34 +184,23 @@ class Audio {
         this.sfxBus = this.ctx.createGain();
         this.sfxBus.gain.value = 1.0;            // R288: default SFX 100%
 
-        // R566p: post-process the music bus before it hits master. User
-        // shipped tracks without mastering — they have headroom and lack
-        // bass weight. Chain: musicBus → bassBoost → makeupGain → compressor
-        // → master. The compressor catches peaks softly so we can push
-        // makeupGain confidently without clipping; the low-shelf restores
-        // the chest weight that consumer playback eats.
-        this._musicBassBoost = this.ctx.createBiquadFilter();
-        this._musicBassBoost.type = 'lowshelf';
-        this._musicBassBoost.frequency.value = 110;   // boost below ~110Hz
-        this._musicBassBoost.gain.value = 4.5;        // +4.5dB chest weight
-        this._musicMakeup = this.ctx.createGain();
-        this._musicMakeup.gain.value = 1.35;          // ~+2.6dB makeup
-        this._musicComp = this.ctx.createDynamicsCompressor();
-        this._musicComp.threshold.value = -10;        // start catching peaks at -10dB
-        this._musicComp.knee.value = 6;               // soft knee for transparency
-        this._musicComp.ratio.value = 3;              // gentle 3:1
-        this._musicComp.attack.value = 0.012;         // 12ms — let transients through
-        this._musicComp.release.value = 0.18;         // 180ms — musical release
+        // The tracks are finished masters, so nothing here shapes them. A bass boost,
+        // make-up gain and compressor used to follow (R566p, made for the unmastered
+        // versions); on the masters since R644 they only flattened the peaks.
+        // musicBus (slider) -> ducking -> scene level -> master
         // Ducking has a gain stage of its own. Sharing the volume slider's stage
         // meant every explosion ended by setting the music back to "full", so
         // turning the music off never lasted.
         this._duckGain = this.ctx.createGain();
+        this._musicScene = this.ctx.createGain();   // menu, fight, boss fight: _setScene
+        this._musicScene.gain.value = this._sceneLevel();
         this.musicBus.connect(this._duckGain);
-        this._duckGain.connect(this._musicBassBoost);
-        this._musicBassBoost.connect(this._musicMakeup);
-        this._musicMakeup.connect(this._musicComp);
-        this._musicComp.connect(this.master);
-        this.sfxBus.connect(this.master);
+        this._duckGain.connect(this._musicScene);
+        this._musicScene.connect(this.master);
+
+        // The effects keep the bite they always had: a soft saturation of their own.
+        // It used to sit on the whole mix and dragged the music through it as well.
+        this.sfxBus.connect(this._shaper((x) => 1.25 * Math.tanh(x * 1.4), 4, this.master));
 
         // R665: humanized SFX pitch — one choke point instead of editing
         // ~100 synth methods. sfx() sets _sfxDetune (±85 cents ≈ ±5%) for
@@ -237,17 +225,12 @@ class Audio {
             return s;
         };
 
-        // Soft limiter via WaveShaper
-        const lim = this.ctx.createWaveShaper();
-        const curve = new Float32Array(1024);
-        for (let i = 0; i < 1024; i++) {
-            const x = (i / 512) - 1;
-            curve[i] = Math.tanh(x * 1.4);
-        }
-        lim.curve = curve;
-        this.master.disconnect();
-        this.master.connect(lim);
-        lim.connect(this.ctx.destination);
+        // Last stop: lets everything up to 0.9 through untouched and rounds off what
+        // goes beyond, so music and a big explosion together never crack.
+        const KNEE = 0.9;
+        const limit = (x) => Math.abs(x) <= KNEE ? x
+            : Math.sign(x) * (KNEE + (1 - KNEE) * Math.tanh((Math.abs(x) - KNEE) / (1 - KNEE)));
+        this.master.connect(this._shaper(limit, 4, this.ctx.destination));
 
         // R288: apply the saved volumes.
         this.setMusicVolume(options.get('musicVol') ?? 1.0);
@@ -258,9 +241,7 @@ class Audio {
         // suspended until a user gesture; without this the first sfx() call
         // can be silently swallowed or land 30-100ms late as the context
         // unsuspends mid-trigger.
-        if (this.ctx.state === 'suspended') {
-            this.ctx.resume().catch(() => {});
-        }
+        this._resume();
         // Pre-warm: play a silent 1-sample buffer so the audio pipeline
         // is "primed" before the player's first real shot. Without this
         // the very first SFX trigger can have audible attack latency
@@ -273,6 +254,24 @@ class Audio {
             warmSrc.connect(this.sfxBus);
             warmSrc.start();
         } catch (e) {}
+    }
+
+    // Only while a press allows it: the title asks on every tick, and each refusal
+    // before the first press wrote a line to the console.
+    _resume() {
+        if (this.ctx.state === 'suspended' && navigator.userActivation?.isActive !== false) this.ctx.resume().catch(() => {});
+    }
+
+    // A curve on the signal, for inputs up to +-range (a bare WaveShaper cuts off
+    // everything beyond 1). Returns the node to connect to.
+    _shaper(fn, range, to) {
+        const into = this.ctx.createGain(), shape = this.ctx.createWaveShaper();
+        const N = 4097;   // odd: silence falls on a point of the curve, not between two
+        into.gain.value = 1 / range;
+        shape.curve = Float32Array.from({ length: N }, (_, i) => fn((2 * i / (N - 1) - 1) * range));
+        into.connect(shape);
+        shape.connect(to);
+        return into;
     }
 
     // Call from real input. Browsers only let sound start inside a key press,
@@ -343,6 +342,20 @@ class Audio {
         }
     }
 
+    // The same sound from somewhere: `gain` for how near it is, `pan` from -1 (left) to 1.
+    // Every voice connects to this.sfxBus while it is being set up, so for that moment the
+    // bus is a small one of its own.
+    sfxAt(name, gain = 1, pan = 0, arg = undefined) {
+        if (!this.ctx || this.muted || gain < 0.02) return;
+        const bus = this.sfxBus, near = this.ctx.createGain();
+        near.gain.value = gain;
+        const side = Math.abs(pan) > 0.05 && this.ctx.createStereoPanner?.();
+        if (side) { side.pan.value = Math.max(-1, Math.min(1, pan)); near.connect(side); side.connect(bus); } else near.connect(bus);
+        this.sfxBus = near;
+        try { this.sfx(name, arg); } finally { this.sfxBus = bus; }
+        setTimeout(() => { near.disconnect(); if (side) side.disconnect(); }, 4000);   // the longest voice is over
+    }
+
     _sfxDispatch(name, arg) {
         const t = this.ctx.currentTime;
         switch (name) {
@@ -400,6 +413,9 @@ class Audio {
             case 'grenadeThrow': return this._grenadeThrow(t);
             case 'shotgun':  return this._shotgunBlast(t);
             case 'chainsaw': return this._chainsawRev(t);
+            case 'bfgCharge': return this._bfgCharge(t);
+            case 'bfgFire':  return this._bfgFire(t);
+            case 'bulletWall': return this._bulletWall(t);
             // R248: RPG-style sound split for HOMING — launch on fire,
             // explosion on impact. Old 'homing' was a single woosh.
             case 'rpgLaunch': return this._rpgLaunch(t);
@@ -3349,6 +3365,41 @@ class Audio {
         sub.start(t); sub.stop(t + 0.09);
     }
 
+    // The big gun of the first-person stages: a hum that climbs for the half second it
+    // takes to charge, then the discharge.
+    _bfgCharge(t) {
+        for (const [type, from, to, vol] of [['sawtooth', 55, 330, 0.16], ['sine', 110, 880, 0.14], ['square', 82, 495, 0.05]]) {
+            const o = this.ctx.createOscillator(), g = this.ctx.createGain(), f = this.ctx.createBiquadFilter();
+            o.type = type; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + 0.5);
+            f.type = 'lowpass'; f.frequency.setValueAtTime(400, t); f.frequency.exponentialRampToValueAtTime(3200, t + 0.5);
+            g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.45); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.56);
+            o.connect(f).connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.58);
+        }
+    }
+    _bfgFire(t) {
+        const sub = this.ctx.createOscillator(), sg = this.ctx.createGain();
+        sub.type = 'sine'; sub.frequency.setValueAtTime(190, t); sub.frequency.exponentialRampToValueAtTime(32, t + 0.55);
+        sg.gain.setValueAtTime(0.0001, t); sg.gain.exponentialRampToValueAtTime(0.7, t + 0.01); sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+        sub.connect(sg).connect(this.sfxBus); sub.start(t); sub.stop(t + 0.72);
+        for (const detune of [-14, 11]) {
+            const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+            o.type = 'sawtooth'; o.detune.value = detune; o.frequency.setValueAtTime(1500, t); o.frequency.exponentialRampToValueAtTime(90, t + 0.38);
+            g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.2, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+            o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.47);
+        }
+        this._noise(t, 0.30, 0.45, 900, 'lp', 0.8);
+        this._noise(t + 0.02, 0.55, 0.16, 2600, 'bp', 0.7);
+    }
+    // A shot into concrete: the chip and the whine of what flies off.
+    _bulletWall(t) {
+        this._noise(t, 0.05, 0.30, 2600, 'hp', 0.8);
+        this._noise(t, 0.07, 0.22, 420, 'bp', 1.2);
+        const o = this.ctx.createOscillator(), g = this.ctx.createGain(), hz = 1900 + Math.random() * 1400;
+        o.type = 'triangle'; o.frequency.setValueAtTime(hz, t + 0.01); o.frequency.exponentialRampToValueAtTime(hz * 0.45, t + 0.16);
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.05, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.17);
+        o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.18);
+    }
+
     // R566q: CHAINSAW IDLE — quiet sustained sputter played when chainsaw
     // is equipped but not actively cutting. Lower-gain version of the rev
     // synth, designed to be re-fired every ~30 frames for a continuous
@@ -3390,35 +3441,33 @@ class Audio {
         n.start(t); n.stop(t + 0.38);
     }
 
-    // R566p: dynamic music-intensity helper. Boss fights = action peaks,
-    // so we want the music to recede slightly to make room for SFX. Set
-    // intensity 'high' during boss fights, 'normal' otherwise. The
-    // existing duck() depth is multiplied by this factor.
+    // In menus and stories the music has the room to itself. While he fights it steps back,
+    // or it covers the steps, hits and pickups; in a boss fight ('high') a little more.
+    // duck() works on top of this.
+    setInAction(on) {
+        if (this._inAction === on) return;
+        this._inAction = on;
+        this._setScene();
+    }
+
     setMusicIntensity(level) {
-        // 'normal' = baseline, 'high' = music pushed down 30% relative to
-        // baseline (so SFX hits feel bigger during action). Also tightens
-        // the master compressor for more pumping feel.
-        if (!this._musicMakeup || !this._musicComp) return;
+        this._bossMix = level === 'high';
+        this._setScene();
+    }
+
+    _setScene() {
+        if (!this._musicScene) return;
         const t = this.ctx.currentTime;
+        const g = this._musicScene.gain;
         // A ramp starts from the previous scheduled event, so pin the current
         // value first or a second change jumps instead of gliding.
-        for (const p of [this._musicMakeup.gain, this._musicComp.threshold, this._musicComp.ratio]) {
-            const now = p.value;
-            p.cancelScheduledValues(t);
-            p.setValueAtTime(now, t);
-        }
-        if (level === 'high') {
-            // Pull music down, push comp harder
-            this._musicMakeup.gain.linearRampToValueAtTime(0.95, t + 0.5);
-            this._musicComp.threshold.linearRampToValueAtTime(-16, t + 0.5);
-            this._musicComp.ratio.linearRampToValueAtTime(5, t + 0.5);
-        } else {
-            // Restore baseline
-            this._musicMakeup.gain.linearRampToValueAtTime(1.35, t + 0.5);
-            this._musicComp.threshold.linearRampToValueAtTime(-10, t + 0.5);
-            this._musicComp.ratio.linearRampToValueAtTime(3, t + 0.5);
-        }
+        const now = g.value;
+        g.cancelScheduledValues(t);
+        g.setValueAtTime(now, t);
+        g.linearRampToValueAtTime(this._sceneLevel(), t + 0.5);
     }
+
+    _sceneLevel() { return (this._inAction ? 0.6 : 1) * (this._bossMix ? 0.8 : 1); }
 
     // R566l: DISTANT GUNFIRE — far-off bullet cracks (heavily lowpassed,
     // softer than enemyShoot). Adds the "fight happening elsewhere"
@@ -3706,7 +3755,7 @@ class Audio {
                 this._playFileElement(path, fadeIn, attempt + 1);
             }, 1500 * (attempt + 1));
         });
-        const targetGain = 1.0;
+        const targetGain = trackGain(path);
         try {
             const node = this.ctx.createGain();
             // Start silent if we're fading in, else jump straight to target.
@@ -3769,7 +3818,7 @@ class Audio {
         let s = 0, e = ch.length - 1;
         while (s < e && Math.abs(ch[s]) < TH) s++;
         while (e > s && Math.abs(ch[e]) < TH) e--;
-        const targetGain = 1.0;
+        const targetGain = trackGain(path);
         const node = this.ctx.createGain();
         const startVal = fadeIn > 0 ? 0.0001 : targetGain;
         node.gain.setValueAtTime(startVal, this.ctx.currentTime);
@@ -3803,7 +3852,7 @@ class Audio {
     _applyDirectFileVolume() {
         if (!this._fileEl || this._fileGainNode) return;
         this._fileEl.volume = this.muted ? 0
-            : (this._musicVol ?? 1.0) * (this._masterVol ?? 1.0);
+            : trackGain(this._fileEl.src) * (this._musicVol ?? 1.0) * (this._masterVol ?? 1.0);
     }
     _scheduleBeat(track) {
         const stepMs = 60000 / this.bpm / 4;

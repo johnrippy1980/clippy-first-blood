@@ -67,12 +67,12 @@ export const ENDING_ART = ['ending', 'r720_bonzi_idle', 'epi_laughingstock', 'ep
 // Clippy, his guns, effects and pickups, plus the few
 // poses Bonzi needs for his cameo. Every platform stage uses all of it.
 const shared = () => [
-    ...matching('r72[0259]_clippy_.*|r720_weapon_mg|weapon_.*|idle'),
+    ...matching('r7(?:2[0259]|30)_clippy_.*|r720_weapon_mg|weapon_.*|idle'),
     ...matching('r720_bonzi_(?:idle|jump_rise|jump_fall|walk_[123])'),
     ...matching('proj_.*|fx_.*|ambient_explosion_.*|pickup_.*|tile_(?:crate|ladder|ladder_steel|spike|exit)|wall_break'),
     ...matching('shot_(?:round|paper|missile).*'),   // what the small enemies and the chopper fire
 ];
-const bonzi = () => matching('r72[025]_bonzi_.*|r720_weapon_banana|banana_.*|popup_.*|scream_ring.*|tear_.*|gaze_reticule|bonzi_.*');
+const bonzi = () => matching('r72[025]_bonzi_.*|r720_weapon_banana|banana_.*|popup_.*|scream_ring.*|tear_.*|gaze_reticule|bonzi_.*|r724_popup_impact_.*');
 
 const ENEMY_EXTRAS = {
     mortar: '|r725_mortar.*|r725_hazard.*',

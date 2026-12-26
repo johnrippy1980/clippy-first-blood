@@ -1,6 +1,7 @@
 // R728: an error outside the game loop must not end the run, and a real crash
 // inside the loop must still stop it and say so.
 // @probe-timeout 60000
+// @page-errors-expected
 import { chromium } from 'playwright';
 
 const browser = await chromium.launch();

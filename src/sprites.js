@@ -784,14 +784,14 @@ export const BG_MANIFEST = {
     'tile_crate':        'stage/tile_crate.png',
     'tile_door':         'tile_door.webp',
     // R652: auto-lower lift — the moving deck car + the tileable shaft rail it
-    // descends along. Painted via Local Howl (Lift-STL), keyed white→alpha by
+    // descends along. Painted, keyed white→alpha by
     // tools/process-r652-lift.py. level.js draws the rail down the shaft span
     // and the car at its live (moving) y.
     'tile_lift':         'tile_lift.webp',
     'tile_lift_rail':    'tile_lift_rail.webp',
     // R653: painted EXIT doorway. Replaces the generic "glowing slot" exit
     // render so the way to the next stage reads as a real door/portal, not a
-    // glowing spot. Painted via Local Howl (Lift-STL), keyed white→alpha by
+    // glowing spot. Painted, keyed white→alpha by
     // tools/process-r653-exit.py. level.js base-anchors it on the EXIT tile.
     'tile_exit':         'stage/tile_exit.png',
 };

@@ -977,7 +977,7 @@ export class Player {
                 // theme from the game scope; map to a synth flavor. Water
                 // beats theme (wade has its own sustained sound).
                 const stepKey = this.inWater ? 'wade' : this._footstepKeyForTheme();
-                audio.sfx(stepKey);
+                audio.sfxAt(stepKey, this.inWater ? 1 : 4);     // or the music covers them
                 // Foot-plant dust at the trailing heel. Suppressed in water
                 // (the wade SFX + ripple already sell that beat) and grass
                 // (stealth — no telltale dust either).
@@ -1212,6 +1212,7 @@ export class Player {
         // Camera-space position of the player so mouse aim works correctly.
         const playerScreenX = this.x + this.w / 2 - this._cameraX;
         const playerScreenY = this.y + this.h / 2 - this._cameraY;
+        if (lookX !== 0 && !this.input.isHeld('aimlock')) this.input.walkTakesAim?.();
         const aimInfo = this.input.aimFor(playerScreenX, playerScreenY);
         // Without a mouse or stick, the gun follows the body. Letting go of LEFT
         // must not spin Clippy round to the right, and DOWN on the ground means
@@ -1285,7 +1286,7 @@ export class Player {
             this.state = STATE.SPIN_JUMP;
             this.spinAngle = 0;
             this._spinJumpVisual = false;
-            audio.sfx('jump');
+            audio.sfxAt('jump', 2);
         }
         // Mid-air jump press — try wall-jump first, fall through to
         // double-jump if no wall. Previously these were two separate
@@ -1310,7 +1311,7 @@ export class Player {
                     this.state = STATE.SPIN_JUMP;
                     this.spinAngle = 0;
                     this._spinJumpVisual = true;
-                    audio.sfx('jump');
+                    audio.sfxAt('jump', 2);
                     const dustX = this.x + (leftWall ? 0 : this.w);
                     particles.dust(dustX, this.y + this.h - 4);
                     wallJumped = true;
@@ -1324,7 +1325,7 @@ export class Player {
                 this.state = STATE.SPIN_JUMP;
                 this.spinAngle = 0;
                 this._spinJumpVisual = true;
-                audio.sfx('jump');
+                audio.sfxAt('jump', 2);
                 // Visual: ring puff at feet to telegraph the double-jump
                 particles.dust(this.x + this.w / 2, this.y + this.h);
                 for (let i = 0; i < 6; i++) {
@@ -1448,7 +1449,7 @@ export class Player {
             this.state = STATE.JUMP;
             this.vy = JUMP_V * 0.7;
             this.onLadder = false;
-            audio.sfx('jump');
+            audio.sfxAt('jump', 2);
         }
         // Drop off bottom
         if (!this._atLadder(level)) {
@@ -2008,8 +2009,11 @@ export class Player {
             }
         }
         if (this.weapon !== 'CHAINSAW' || this._chainsawSfxCooldown <= 0) {
-            audio.sfx(w.sound);
-            if (this.weapon === 'CHAINSAW') this._chainsawSfxCooldown = 16;
+            // One burst of the saw lasts eight ticks. Every sixteen, as it was, it coughed.
+            if (this.weapon === 'CHAINSAW') {
+                audio.sfxAt(w.sound, 1.5);
+                this._chainsawSfxCooldown = 6;
+            } else audio.sfx(w.sound);
         }
         this.shotsFired++;
         // Camera kick on each shot. Only THUNDER actually shakes — the smaller
@@ -2107,6 +2111,16 @@ export class Player {
             this._chainsawAge = 0;
             this._chainsawContacts.clear();
         }
+        // The motor runs as long as he holds it: the saw trembles (r720-player-art.js) and
+        // sputters between two cuts.
+        if (this.weapon === 'CHAINSAW' && this.state !== STATE.DIE) {
+            this._sawT = (this._sawT || 0) + 1;
+            if (this._chainsawRevTimer > 0) this._sawIdleT = 0;
+            else if ((this._sawIdleT = (this._sawIdleT || 0) - 1) <= 0) {
+                this._sawIdleT = 23;        // each sputter runs into the next
+                audio.sfxAt('chainsawIdle', 1.2);
+            }
+        }
         if (this._chainsawHitTimer > 0) this._chainsawHitTimer--;
         if (this._chainsawSfxCooldown > 0) this._chainsawSfxCooldown--;
         if (this._chainsawImpactCooldown > 0) this._chainsawImpactCooldown--;
@@ -2200,7 +2214,7 @@ export class Player {
         if (impact && this._chainsawImpactCooldown <= 0) {
             particles.hitSpark(impact.x, impact.y, '#ffb040');
             particles.hitStar(impact.x, impact.y);
-            audio.sfx('crateHit');
+            audio.sfxAt('crateHit', 3);
             this.input.rumble?.(0.12, 0.3, 45);
             this._chainsawImpactCooldown = 6;
         }
@@ -3454,8 +3468,8 @@ export class Player {
         // One at a time: the name of a weapon just picked up, then HIDE or POUNCE, then his remarks.
         const naming = this._nameTimer > 0;
         const canHide = level && !naming && this.state !== STATE.COVER && this.onGround && this._coverNearby(level);
-        const canPounce = (this.grassHidden || this.waterHidden || this.state === STATE.COVER)
-            && this._pounceTarget && this.state !== STATE.POUNCE;
+        const hidden = this.grassHidden || this.waterHidden || this.state === STATE.COVER;
+        const canPounce = hidden && this._pounceTarget && this.state !== STATE.POUNCE;
         // R217: idle bark bubble. Renders BEFORE other prompts so the
         // POUNCE / cover prompts (which are conditional on enemy state)
         // can paint over it without flicker if the situation changes
@@ -3551,7 +3565,7 @@ export class Player {
         // their first grenade pickup.
         if (this.grenades > 0 && !this._everThrewGrenade
             && !options.get('showReady')
-            && !hiddenForPrompt && this.state !== STATE.POUNCE
+            && !hidden && !naming && !canHide && this.state !== STATE.POUNCE
             && this.state !== STATE.DIE) {
             const px = plateX(48);
             const pulse = (Math.sin(performance.now() * 0.014) + 1) * 0.5;

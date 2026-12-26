@@ -18,6 +18,8 @@ import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { doomProjectileAlive, drawDoomProjectile } from './r724-doom-projectiles.js';
 import { DoomDefeats, DoomHitMasks, drawDoomDefeat } from './r725-doom-defeats.js';
 import { drawHurtEdge } from './combat_cues.js';
+import { drawLives } from './hud.js';
+import { DoomPartner } from './doom_partner.js';
 
 const W = GAME.W;
 const H = GAME.H;
@@ -173,6 +175,11 @@ export class DoomEngine {
         this.bullets = [];
         this.defeats = new DoomDefeats();
         this.hitMasks = new DoomHitMasks(sprites);
+        this.partner = new DoomPartner({
+            inSight: () => this._foesInSight(),
+            project: (e) => this._project(e),
+            hit: (e, dmg) => this._strike(e, dmg),
+        });
         // Spawn entities from stage data (clones, keys, pickups, boss).
         const spawns = stageData.doomEntities || [];
         for (const s of spawns) {
@@ -265,6 +272,7 @@ export class DoomEngine {
             return;   // skip player control during intro
         }
         this._tickPlayer();
+        this.partner.tick();
         // R484: low-HP heartbeat at HP ≤ 1 — same cadence as platformer
         if (this.player.hp <= 1 && this.player.hp > 0) {
             this._hbTick = (this._hbTick || 0) + 1;
@@ -280,14 +288,6 @@ export class DoomEngine {
         if (this.t % 240 === 0) audio.sfx?.('fluorescent');
         const isSewer = this.data.theme === 'sewer';
         if (isSewer && this.t % 180 === 0) audio.sfx?.('splash');
-        // R566h: distant clone prowl — was reusing the player's `hurt`
-        // grunt for this ambient, which read confusingly as "you took
-        // damage from nothing". Now uses the dedicated `enemyGrowl`
-        // synth (long lowpass saw, no high frequencies — sells distance).
-        if (this.t % 360 === 100) {
-            const alive = this.entities.filter(e => e.alive && e.kind === 'clone');
-            if (alive.length > 0) audio.sfx?.('enemyGrowl');
-        }
         // R566l: expanded ambient palette — drips, sparks, distant gunfire,
         // creaking metal, wind howl. Cycle through them at random offset
         // moments so the corridor doesn't feel like a single looping room.
@@ -338,6 +338,7 @@ export class DoomEngine {
         // The first frames turn slowly, so a tap is fine enough to aim with.
         this._turnHeld = keysTurn && ax.x ? (this._turnHeld || 0) + 1 : 0;
         if (this._turnHeld) p.angle += ax.x * (this._turnHeld < 8 ? 0.016 : TURN_SPEED) * rageMul;
+        const fromX = p.x, fromY = p.y;
         // Forward/back (along view vector)
         if (Math.abs(ax.y) > 0.1) {
             const sp = MOVE_SPEED * rageMul * (ax.y < 0 ? 1 : -0.7);
@@ -349,6 +350,7 @@ export class DoomEngine {
             // Right perpendicular = (cos(a+90°), sin(a+90°)) = (-sin a, cos a)
             this._moveBy(-Math.sin(p.angle) * sp, Math.cos(p.angle) * sp);
         }
+        this._footsteps(p.x - fromX, p.y - fromY);
         // Shared cycle action supports keyboard remaps, touch and controller;
         // number keys remain direct weapon-slot shortcuts.
         this._pollWeaponSwitch();
@@ -364,7 +366,7 @@ export class DoomEngine {
                 if (this._bfgChargeT == null) this._bfgChargeT = 0;
                 this._bfgChargeT++;
                 // Audio cue at start of charge
-                if (this._bfgChargeT === 1) audio.sfx?.('powerup');
+                if (this._bfgChargeT === 1) audio.sfx?.('bfgCharge');
                 if (this._bfgChargeT >= 30) {
                     this._fire();
                     this._bfgChargeT = null;
@@ -375,7 +377,7 @@ export class DoomEngine {
             }
         } else if (input.isHeld?.('shoot') && w.cooldown <= 0 && w.owned && (w.ammo > 0 || w.ammo === Infinity)) {
             this._fire();
-        }
+        } else if (input.isPressed?.('shoot') && w.ammo <= 0) audio.sfxAt?.('hudLowAmmo', 1.5);   // click: empty
         if (p.muzzleFlash > 0) p.muzzleFlash--;
         if (p.rageFrames > 0) p.rageFrames--;
         if (p.iframes > 0) p.iframes--;
@@ -386,9 +388,9 @@ export class DoomEngine {
         // mashing fire — breaks the running-engine illusion.
         if (p.weapons.chainsaw?.owned && p.weaponIdx === 2 && p.muzzleFlash === 0) {
             this._chainsawIdleT = (this._chainsawIdleT || 0) + 1;
-            if (this._chainsawIdleT >= 30) {
+            if (this._chainsawIdleT >= 23) {
                 this._chainsawIdleT = 0;
-                audio.sfx?.('chainsawIdle');
+                audio.sfxAt?.('chainsawIdle', 1.3);
             }
         } else {
             this._chainsawIdleT = 0;
@@ -546,7 +548,8 @@ export class DoomEngine {
         const game = (typeof window !== 'undefined') ? window.__game : null;
         if (e.kind === 'key') {
             this.keys.add(e.color);
-            audio.sfx?.('powerup');
+            audio.sfxAt?.('unlock', 2.2);
+            audio.sfx?.('pickup');
             this._toast(`+ ${e.color.toUpperCase()} KEYCARD`);
             // R448: key pickup flash in the key color
             const col = e.color === 'red' ? '#ff5050' : e.color === 'yellow' ? '#ffff60' : '#5090ff';
@@ -568,7 +571,7 @@ export class DoomEngine {
             if (w) {
                 w.ammo = (w.ammo === Infinity ? Infinity : (w.ammo || 0) + (e.amount || 8));
                 // R566h: ammo gets click+magazine slap — mechanical, not chime.
-                audio.sfx?.('pickup_ammo');
+                audio.sfxAt?.('pickup_ammo', 2);
                 this._toast(`+${e.amount || 8} ${target.toUpperCase()}`);
                 // R448: yellow pulse flash on ammo pickup
                 game?.triggerScreenFlash?.(4, '#ffe070', 0.18);
@@ -638,7 +641,7 @@ export class DoomEngine {
                 this._floatText('!', e.x, e.y - 0.5);
                 // R566h: dedicated enemy-spot snarl, not the player's hurt grunt.
                 // Reads as "thing in the corridor saw you" not "you took damage."
-                audio.sfx?.('enemySpot');
+                this._heard('enemySpot', e, { reach: 16, gain: 1.6 });
             } else {
                 // Idle — light bob in place
                 return;
@@ -651,11 +654,13 @@ export class DoomEngine {
             e._phase2Announced = true;
             e._attackArtT = 0;
             this._floatText('!!!', e.x, e.y);
-            audio.sfx?.('bossChargeTell');
+            this._heard('bossChargeTell', e, { reach: 20, gain: 1.6 });
+            this._heard('enemyGrowl', e, { reach: 20, gain: 2.2 });
             // Big visual shake
             const game = (typeof window !== 'undefined') ? window.__game : null;
             game?.triggerScreenFlash?.(8, '#ff3030', 0.4);
         }
+        const fromX = e.x, fromY = e.y;
         // Chase. Boss speed bumps in phase 2.
         if (dist > 0.8 && dist < 12) {
             let sp = isBoss ? (phase2 ? 0.035 : 0.022) : 0.018;
@@ -664,6 +669,7 @@ export class DoomEngine {
             if (!this._solidAt(nx, e.y)) e.x = nx;
             if (!this._solidAt(e.x, ny)) e.y = ny;
         }
+        this._enemyNoise(e, Math.hypot(e.x - fromX, e.y - fromY));
         // R439: attack patterns by enemy type
         // R447: bosses get a 20f charge-up before each heavy attack. Set
         // chargeT counts DOWN from 20 → 0; during charge, sprite flashes red
@@ -675,7 +681,7 @@ export class DoomEngine {
                 e._charging = true;
                 e._chargeT = 20;
                 e._attackArtT = 0;
-                audio.sfx?.('bossChargeTell');
+                this._heard('bossChargeTell', e, { reach: 20, gain: 1.6 });
             } else if (!isBoss) {
                 // Clones: no charge, fire immediately
                 this._enemyAttack(e, dx, dy, dist, phase2);
@@ -712,6 +718,11 @@ export class DoomEngine {
         }
     }
 
+    _bossFire(e) {
+        this._heard('mg', e, { reach: 20 });
+        this._heard('boss_spindler_fire', e, { reach: 20, gain: 1.4 });
+    }
+
     // R439: per-enemy attack patterns. Spawns bullets with proper spreads.
     _enemyAttack(e, dx, dy, dist, phase2) {
         const isBoss = e.kind === 'boss';
@@ -730,7 +741,7 @@ export class DoomEngine {
         if (!isBoss) {
             // Clones: single shot
             spawnB(baseAng, 1);
-            audio.sfx?.('spread');
+            this._heard('enemyShoot', e, { reach: 15 });
             return;
         }
         // BOSS attack patterns. One heart a bullet: he lives long enough now to
@@ -741,7 +752,7 @@ export class DoomEngine {
             for (let i = -1; i <= 1; i++) {
                 spawnB(baseAng + i * spread, 1);
             }
-            audio.sfx?.('mg');
+            this._bossFire(e);
             return;
         }
         if (this.bossKind === 'SPINDLER_WHEELCHAIR') {
@@ -751,7 +762,7 @@ export class DoomEngine {
                 for (let i = -2; i <= 2; i++) {
                     spawnB(baseAng + i * spread, 1);
                 }
-                audio.sfx?.('mg');
+                this._bossFire(e);
                 // Occasional CHARGE RUSH — 1-in-3 chance to dash 2 tiles toward player
                 if (Math.random() < 0.3) {
                     const ndx = Math.cos(baseAng) * 1.5;
@@ -759,7 +770,7 @@ export class DoomEngine {
                     if (!this._solidAt(e.x + ndx, e.y + ndy)) {
                         e.x += ndx;
                         e.y += ndy;
-                        audio.sfx?.('chairWhoosh');
+                        this._heard('chairWhoosh', e, { gain: 3 });
                     }
                 }
             } else {
@@ -768,13 +779,13 @@ export class DoomEngine {
                 for (let i = -1; i <= 1; i++) {
                     spawnB(baseAng + i * spread, 1);
                 }
-                audio.sfx?.('mg');
+                this._bossFire(e);
             }
             return;
         }
         // Fallback: single shot
         spawnB(baseAng, 2);
-        audio.sfx?.('mg');
+        this._bossFire(e);
     }
 
     _hasLOS(x1, y1, x2, y2) {
@@ -788,6 +799,92 @@ export class DoomEngine {
         }
         return true;
     }
+
+    // ---- sound ----
+    // A sound from its place in the level: softer with every step away and behind walls,
+    // and from the side it is on. `reach` is how far it carries, in tiles.
+    _heard(name, at, { reach = 12, gain = 1 } = {}) {
+        const p = this.player, dx = at.x - p.x, dy = at.y - p.y, far = Math.hypot(dx, dy);
+        if (far >= reach) return;
+        const side = far < 0.4 ? 0 : (dy * Math.cos(p.angle) - dx * Math.sin(p.angle)) / far;
+        const muffled = far > 1 && !this._hasLOS(p.x, p.y, at.x, at.y) ? 0.45 : 1;
+        audio.sfxAt?.(name, gain * muffled * (1 - far / reach) ** 1.2, side * 0.85);
+    }
+
+    // Hit, but standing. The boss is hit fifteen times a second, so he has to draw breath.
+    _ouch(e) {
+        if (e.kind === 'boss') {
+            if (this.t - (e._ouchT ?? -99) < 9) return;
+            e._ouchT = this.t;
+            this._heard('bossHit', e, { reach: 16, gain: 0.9 });
+        } else {
+            this._heard('hit', e, { reach: 14, gain: 0.7 });
+            this._heard('enemyPain', e, { reach: 14, gain: 1.8 });
+        }
+    }
+
+    // His own steps, one for every three quarters of a tile he really covers.
+    _footsteps(dx, dy) {
+        this._stride = (this._stride || 0) + Math.hypot(dx, dy);
+        if (this._stride < 0.75) return;
+        this._stride = 0;
+        this._foot = -(this._foot || 1);
+        const wet = this.data.theme === 'sewer';
+        audio.sfxAt?.(wet ? (this._foot > 0 ? 'step' : 'stepWet') : 'stepCarpet', !wet ? 7 : this._foot > 0 ? 9 : 5.5, this._foot * 0.18);
+    }
+
+    // What they do between shots: wire feet on the floor, breath, the squeak of his wheelchair.
+    _enemyNoise(e, moved) {
+        const boss = e.kind === 'boss', rolls = boss && this.bossKind === 'SPINDLER_WHEELCHAIR';
+        if (moved) {
+            e._stride = (e._stride || 0) + moved;
+            if (e._stride > (rolls ? 1.6 : boss ? 0.7 : 0.45)) {
+                e._stride = 0;
+                this._heard(rolls ? 'metalCreak' : boss ? 'step' : 'stepMetal', e, { reach: boss ? 12 : 8, gain: rolls ? 0.7 : boss ? 5 : 2.6 });
+            }
+        }
+        e._breathT = (e._breathT ?? 60 + Math.random() * 200) - 1;
+        if (e._breathT <= 0) {
+            e._breathT = 190 + Math.random() * 220;
+            this._heard('enemyGrowl', e, { reach: boss ? 16 : 10, gain: boss ? 1.5 : 0.8 });
+        }
+    }
+
+    // ---- the partner (doom_partner.js) ----
+    // Where something stands on the screen, and how tall it looks. Null behind the camera.
+    _project(e) {
+        const p = this.player, dx = e.x - p.x, dy = e.y - p.y;
+        const ahead = dx * Math.cos(p.angle) + dy * Math.sin(p.angle);
+        if (ahead <= 0.2) return null;
+        const aside = dy * Math.cos(p.angle) - dx * Math.sin(p.angle);
+        return { x: (W / 2) * (1 + aside / ahead / Math.tan(FOV / 2)), y: VIEW_H / 2, size: Math.min(VIEW_H * 1.4, VIEW_H / ahead) };
+    }
+
+    _foesInSight() {
+        const p = this.player;
+        if (this._introT > 0 || this._levelCleared || p.hp <= 0) return [];
+        const far = (e) => Math.hypot(e.x - p.x, e.y - p.y);
+        return this.entities.filter(e => {
+            if (!e.alive || (e.kind !== 'clone' && e.kind !== 'boss')) return false;
+            const at = this._project(e);
+            return at && at.x > 0 && at.x < W && this._hasLOS(p.x, p.y, e.x, e.y);
+        }).sort((a, b) => far(a) - far(b));
+    }
+
+    // A hit from somebody other than the player's own gun, with everything a bullet does.
+    _strike(e, dmg) {
+        if (!e.alive || this._levelCleared) return;
+        e.hp = (e.hp || 4) - dmg;
+        e.hitFlash = 6;
+        e._alerted = true;
+        if (e.hp <= 0) { this._killEnemy(e); return; }
+        this._ouch(e);
+        if (e.kind !== 'boss') e.fireCD = Math.max(e.fireCD || 0, 24);
+    }
+
+    // With two players the lives are shared, as in every other stage.
+    get _sharesLives() { return !!(this.game?.coopMode && this.game.duoMode); }
+    get livesLeft() { return this._sharesLives ? this.game.sharedLives : this.player.lives; }
 
     _tickBullets() {
         const p = this.player;
@@ -820,6 +917,8 @@ export class DoomEngine {
                 // entities at impact point. Only for player bullets (enemy
                 // shots passing into walls don't need feedback).
                 if (this._solidAt(b.x, b.y) && !b.fromEnemy) {
+                    if (b.isBFG) this._heard('rpgImpact', b, { reach: 24, gain: 1.2 });
+                    else this._heard('bulletWall', b, { reach: 10, gain: 0.8 });
                     for (let k = 0; k < 4; k++) {
                         this.entities.push({
                             alive: true, kind: 'spark',
@@ -891,7 +990,7 @@ export class DoomEngine {
                             // is stung" not "you're hurt"). enemyPain also has
                             // an attack-noise crack so it doesn't blur with the
                             // gunshot that caused it.
-                            audio.sfx?.('enemyPain');
+                            this._ouch(e);
                             // Clones flinch. A boss that did never fired a shot
                             // at anyone holding the trigger.
                             if (e.kind !== 'boss') e.fireCD = Math.max(e.fireCD || 0, 24);
@@ -954,10 +1053,12 @@ export class DoomEngine {
 
     _onPlayerDeath() {
         const p = this.player;
-        p.lives--;
+        const left = this.livesLeft - 1;
+        if (!this._sharesLives) p.lives--;
+        else if (left >= 0) this.game.sharedLives--;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
         if (this.game) this.game.totalDeaths++;   // and the run's own count
-        if (p.lives < 0) {
+        if (left < 0) {
             const game = (typeof window !== 'undefined') ? window.__game : null;
             game?._fadeTo?.('gameOver');
             return;
@@ -984,7 +1085,8 @@ export class DoomEngine {
     // radius 1.5 tiles. Chains: a barrel can detonate adjacent barrels.
     _explodeBarrel(b) {
         b.alive = false;
-        audio.sfx?.('explode');
+        this._heard('rpgImpact', b, { reach: 24, gain: 1.3 });
+        this._heard('explode', b, { reach: 24 });
         const game = (typeof window !== 'undefined') ? window.__game : null;
         game?.triggerScreenFlash?.(8, '#ff8030', 0.4);
         game?.camera?.shake?.(4);
@@ -1025,8 +1127,9 @@ export class DoomEngine {
             e._charging = false;
             e._chargeT = 0;
         }
-        audio.sfx?.('explode');
-        audio.sfx?.('hurt');     // double SFX for screamy death
+        // Their own voice. It used to be a blast and Clippy's own cry of pain.
+        this._heard(isBoss ? 'bossDie' : 'enemyDie', e, { reach: 18 });
+        if (isBoss) { audio.sfx?.('bossExplode'); audio.sfx?.('bossDefeated'); }
         // R441: kill combo — chained kills within 4s bump multiplier
         const now = this.t;
         if (this._lastKillT == null || (now - this._lastKillT) > 240) {
@@ -1192,7 +1295,7 @@ export class DoomEngine {
                 this._weaponSwapT = 12;
                 // R566p: mechanical ratchet for weapon swap. Was UI 'select'
                 // (menu blip) — now reads as weapon-wheel rotation.
-                audio.sfx?.('hudWeaponCycle');
+                audio.sfxAt?.('hudWeaponCycle', 2.5);
             }
             this._pendingSwitch = null;
         }
@@ -1224,16 +1327,10 @@ export class DoomEngine {
         if (w === p.weapons.mg)       audio.sfx?.('mg');
         else if (w === p.weapons.shotgun)  audio.sfx?.('shotgun');
         else if (w === p.weapons.chainsaw) {
-            // R503: chainsaw fires every 6f; playing SFX on every shot
-            // sounds choppy. Throttle to once per 18f for a continuous
-            // rev feel without overlapping noise.
-            this._chainsawSfxT = (this._chainsawSfxT || 0) + 1;
-            if (this._chainsawSfxT >= 18 || this._chainsawSfxT === 1) {
-                audio.sfx?.('chainsaw');
-                if (this._chainsawSfxT >= 18) this._chainsawSfxT = 0;
-            }
+            // Each burst runs into the next one: a motor, not single coughs.
+            audio.sfxAt?.('chainsaw', 1.5);
         }
-        else if (w === p.weapons.bfg)      { audio.sfx?.('powerup'); audio.sfx?.('explode'); }
+        else if (w === p.weapons.bfg) audio.sfx?.('bfgFire');
         // R423e: spawn projectile(s) per weapon
         // MG: 1 bullet, fast, 1 dmg
         // Shotgun: 5 pellets in a spread, 1 dmg each (5 max if all connect)
@@ -1261,7 +1358,7 @@ export class DoomEngine {
                     if (e.hp <= 0) {
                         this._killEnemy(e);
                     } else {
-                        audio.sfx?.('hurt');
+                        this._ouch(e);
                     }
                     break;
                 }
@@ -1333,7 +1430,7 @@ export class DoomEngine {
                 this._toast(`${info.key.toUpperCase()} DOOR UNLOCKED`);
             } else {
                 // R427: denial click for locked doors
-                audio.sfx?.('pause');
+                audio.sfxAt?.('grenadeFail', 3);
                 this._toast(`NEED ${info.key.toUpperCase()} KEYCARD`);
             }
         } else if (info.kind === 'switch') {
@@ -1401,6 +1498,7 @@ export class DoomEngine {
         // so it can blend over walls.
         if (this._exitTilePos) this._drawExitPillar();
         this._drawWeapon();
+        this.partner.draw(ctx, VIEW_H);
         this._drawHud();
         // R458/R498: tiny corner RADAR — proximity view of nearby walls +
         // enemies. Way smaller than the original minimap (8% of screen);
@@ -1433,6 +1531,13 @@ export class DoomEngine {
             ctx.fillRect(bx, 14, bw, 4);
             ctx.fillStyle = boss.hp < boss.maxHp / 2 ? '#ff4040' : '#ffa030';
             ctx.fillRect(bx, 14, Math.ceil(bw * Math.max(0, boss.hp) / boss.maxHp), 4);
+        }
+        // Lives, once the how-to box has made room for them, and when Bonzi can help.
+        if (this._introT <= 0 && this.t >= 570) drawLives(ctx, 4, 4, Math.max(0, this.livesLeft));
+        const bonzi = this._introT <= 0 && !this.partner.here && this.game?.doomPartnerPrompt?.();
+        if (bonzi) {
+            drawTextOutlined(ctx, bonzi.seconds ? `BONZI ${bonzi.seconds}S` : `${bonzi.key} BONZI`, 4, VIEW_H - 11,
+                bonzi.seconds ? '#8a7a9a' : '#c890ff', '#0a0612', 1, 'left');
         }
         // R436: full-screen automap overlay if toggled on. Draws over
         // everything else.
@@ -1472,6 +1577,8 @@ export class DoomEngine {
             else if (input.pointerLocked) lines.push('MOUSE TO TURN');
             else lines.push(`${prompt('left')} ${prompt('right')} TO TURN`, 'OR CLICK FOR MOUSE LOOK');
             lines.push(`${prompt('jump')} OPENS DOORS`, `${prompt('shield')} FOR THE MAP`);
+            const partner = this.game?.doomPartnerPrompt?.();
+            if (partner) lines.push(partner.how);
             const ctx = this.ctx;
             ctx.save();
             ctx.globalAlpha = Math.min(1, (570 - this.t) / 60);
@@ -1928,12 +2035,14 @@ export class DoomEngine {
         const mf = p.muzzleFlash || 0;
         const fT = mf / 12;
         const recoil = (fT * 24) | 0;
-        const xShake = mf > 0 ? ((Math.random() - 0.5) * mf * 0.6) | 0 : 0;
+        // The saw's motor runs while he holds it.
+        const idles = activeKey === 'chainsaw' && !options.get('reducedMotion');
+        const xShake = mf > 0 ? ((Math.random() - 0.5) * mf * 0.6) | 0 : idles ? (this.t >> 1) & 1 : 0;
         // R459: walking bob — gentle sine sway when player moves (matches
         // axis input). Adds subtle motion when not firing.
         const ax = input.axis();
         const moving = Math.abs(ax.x) > 0.1 || Math.abs(ax.y) > 0.1;
-        const bobY = moving ? (Math.sin(this.t * 0.25) * 3) | 0 : 0;
+        const bobY = (moving ? (Math.sin(this.t * 0.25) * 3) | 0 : 0) + (idles ? (this.t >> 2) & 1 : 0);
         const bobX = moving ? (Math.sin(this.t * 0.125) * 2) | 0 : 0;
         // R500: weapon swap slide offset. _weaponSwapT counts 12→0.
         // 12..7 = sliding OLD weapon DOWN (offset 0 → +VIEW_H/2)
