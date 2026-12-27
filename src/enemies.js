@@ -838,7 +838,10 @@ class Enemy {
         // Recently-fired = retreat for a brief window so player gets a window.
         const wantsDistance = (this._retreatTimer || 0) > 0 || distAbs < 70;
         const moveDir = wantsDistance ? -this.facing : this.facing;
-        this.x += moveDir * tpl.speed * 0.6;
+        // Not out through the edge of the level: behind the wall nobody can hit it, and in
+        // ENDLESS the wave did not end while it sat there.
+        const step = moveDir * tpl.speed * 0.6;
+        if (step < 0 ? this.x + step >= GAME.TILE : this.x + step <= level.width - GAME.TILE - this.w) this.x += step;
         if (this._retreatTimer > 0) this._retreatTimer--;
         // Vertical: drift toward player but also rise on retreat for variety
         const yBias = wantsDistance ? -8 : Math.max(-30, Math.min(30, dy * 0.05));
@@ -4177,6 +4180,23 @@ export class EnemyManager {
         }
     }
 
+    // A fallen one pays its points and leaves the list. That happens a tick after its death.
+    // The boss who ends a stage has no such tick: the stage clear buries him, or his points
+    // would be lost.
+    // `top` is the upper edge of the picture: the number keeps clear of the TARGET DOWN stamp.
+    _bury(i, player, top = player._cameraY || 0) {
+        const e = this.enemies[i];
+        // Covers an external environmental kill without retaining a
+        // collision entity; add() ignores an already captured death.
+        this.defeats.add(e, sprites);
+        this.enemies.splice(i, 1);
+        player.score += e.score;
+        if (e.behavior === 'boss') particles.floatingText(e.x + e.w / 2, Math.max(e.y - 18, top + 108), '+' + e.score, '#ffe070', 90, -0.4, 2);
+    }
+    buryFallen(player, top) {
+        for (let i = this.enemies.length - 1; i >= 0; i--) if (!this.enemies[i].alive) this._bury(i, player, top);
+    }
+
     update(level, player, partner = null) {
         this.defeats.update();
         particles.updateProjectileImpacts();
@@ -4201,14 +4221,7 @@ export class EnemyManager {
         // Cull off-screen-far enemies optionally (left for now)
         for (let i = this.enemies.length - 1; i >= 0; i--) {
             const e = this.enemies[i];
-            if (!e.alive) {
-                // Covers an external environmental kill without retaining a
-                // collision entity; add() ignores an already captured death.
-                this.defeats.add(e, sprites);
-                this.enemies.splice(i, 1);
-                player.score += e.score;
-                continue;
-            }
+            if (!e.alive) { this._bury(i, player); continue; }
             // R698: enemy AI targets whichever live player is nearer.
             let target = player;
             if (partner) {

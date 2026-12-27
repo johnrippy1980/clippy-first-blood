@@ -96,7 +96,7 @@ const RESULT_SCENES = new Set([SCENE.STAGE_CLEAR, SCENE.GAME_OVER, SCENE.GAME_CO
 const DAILY_MOD_INFO = {
     oneLife:        { label: 'SUDDEN DEATH',  effect: 'ONE LIFE. NO CONTINUES.' },
     doubleDamage:   { label: 'GLASS WORLD',   effect: 'INCOMING DAMAGE x2.' },
-    noPickups:      { label: 'BARE HANDS',    effect: 'NO WEAPON PICKUPS.' },
+    noPickups:      { label: 'BARE HANDS',    effect: 'NO PICKUPS.' },
     glassCannon:    { label: 'GLASS CANNON',  effect: 'DEAL x2. TAKE x2.' },
     lowGravity:     { label: 'MOON SHOT',     effect: 'LOW GRAVITY. FLOATY JUMPS.' },
     weaponRoulette: { label: 'ROULETTE',      effect: 'RANDOM WEAPON EACH STAGE.', bonzi: 'LAUNCHER AT LEVEL 3 EACH STAGE.' },
@@ -2657,6 +2657,16 @@ export class Game {
         this._beginTagSwap(isPanic);
     }
 
+    // TAG: who has fallen is back in the next stage. ENDLESS and BOSS RUSH have none, so there
+    // it is the next wave or boss. He stayed away for the rest of the run, whatever lives were
+    // left, and T did nothing.
+    _reviveMate() {
+        const mate = this.coopMode && !this.duoMode ? this.players[1 - this.activePlayerIdx] : null;
+        if (!this._isDown(mate)) return;
+        mate.resetForStage();
+        mate.state = 'idle';
+    }
+
     // Dead until the next stage. A fall kills without touching hp, so hp alone
     // took a body at the bottom of a pit for a partner ready to step in.
     _isDown(p) {
@@ -2719,9 +2729,7 @@ export class Game {
         this._swapAnimPhase = 'out';
         // Transfer position immediately — incoming will be drawn at the
         // same spot, but offset upward during the drop-in animation.
-        incoming.x = outgoing.x;
-        incoming.y = outgoing.y;
-        incoming.facing = outgoing.facing;
+        incoming.takePlaceOf(outgoing);
         // The collected key belongs to this stage, including after a tag.
         incoming.hasExitKey = incoming.hasExitKey || outgoing.hasExitKey;
         this._poolTotals(outgoing, incoming);
@@ -2741,6 +2749,13 @@ export class Game {
         // What the outgoing fighter set alight is still burning. He has left the
         // field, so the stage card would miss his kill. Pass the fire on too.
         for (const e of this.enemies.enemies) if (e._burnBy === outgoing) e._burnBy = incoming;
+        // So does what he has shot, thrown and stuck on. Only the shots of the one on the field
+        // move: his hung in the air until he came back.
+        for (const list of ['bullets', 'thrownGrenades', '_popups']) (incoming[list] ||= []).push(...(outgoing[list] || []).splice(0));
+        // He lets go of ledge and line, or he would be back there when he returns.
+        outgoing._grappleAnchor = outgoing._grapplePhase = outgoing._ledgeAnchor = null;
+        outgoing.slideTimer = outgoing.rollTimer = outgoing.dashAtkTimer = outgoing.backdashTimer = 0;
+        if (!this._isDown(outgoing)) outgoing.state = 'idle';
         // R568b: panic tag costs 8s cooldown vs normal 5s
         this.tagCooldownT = isPanic ? 480 : this.TAG_COOLDOWN_FRAMES;
         // R568f (slice 6): record the tag for co-op stats.
@@ -3213,6 +3228,7 @@ export class Game {
         this.pauseIndex = 0;
         this._pauseArmed = null;
         this._pauseAnim = 0;
+        this._pausedT = 0;
         this._pauseReturnScene = fromScene;
         // A boss theme may be playing, not the stage's own track.
         this._pauseTrack = audio.currentTrack;
@@ -3300,7 +3316,7 @@ export class Game {
         if (this.coopMode && this.players.some(p => p?.hasExitKey)) {
             for (const p of this.players) if (p) p.hasExitKey = true;
         }
-        this.level.update(lead);
+        this.level.update(lead, mate);
         // R655: keep the EXIT's locked-badge state in sync each frame so the
         // padlock overlay shows exactly while a keyed exit is still locked.
         this.level._exitLocked = !!(this.level.data?.exitKey && this.player && !this.player.hasExitKey);
@@ -3358,7 +3374,10 @@ export class Game {
             // their drop-in target. Velocity already zero from _beginTagSwap.
             this.player.vx = 0;
             this.player.vy = 0;
-            this.player._updateBullets(this.level);     // the bananas he brings fly on
+            // What he brings and what the other has left him flies on.
+            this.player._updateBullets(this.level);
+            this.player._updateGrenades(this.level);
+            this.player._updateBonziPopups(this.level);
         } else if (!p1Down) {
             this.player.update(this.level, this.camera);
         }
@@ -3379,7 +3398,7 @@ export class Game {
             // Arena bosses use the midpoint camera so both stay framed.
             const chaseBoss = this.boss && this.boss.kind === 'HELICOPTER';
             if (this.boss && this.boss.alive && !chaseBoss) {
-                this.camera.followBossArena(lead, this.boss);
+                this.camera.followBossArena(lead, this.boss, mate);
             } else if (mate) {
                 this.camera.followDuo(lead, mate);
             } else {
@@ -3395,7 +3414,7 @@ export class Game {
             // Arena bosses use the midpoint camera so both stay framed.
             const chaseBoss = this.boss && this.boss.kind === 'HELICOPTER';
             if (this.boss && this.boss.alive && !chaseBoss) {
-                this.camera.followBossArena(lead, this.boss);
+                this.camera.followBossArena(lead, this.boss, mate);
             } else if (mate) {
                 this.camera.followDuo(lead, mate);
             } else {
@@ -3435,7 +3454,7 @@ export class Game {
     // Low-HP heartbeat tick. Plays the heartbeat SFX at the AMBIENT-tuned
     // interval when player is at 1 HP. Resets the counter when not in danger.
     _tickPlayHandleHeartbeat() {
-        if (this.player.hp <= 1 && this.player.hp > 0) {
+        if (this._standing().some(p => p.hp <= 1 && p.hp > 0)) {
             this._hbTick = (this._hbTick || 0) + 1;
             if (this._hbTick >= AMBIENT.HEARTBEAT_PERIOD_F) {
                 audio.sfx('heartbeat');
@@ -3501,13 +3520,9 @@ export class Game {
             return false;
         }
         // R698: in duo, triggers fire off the FURTHEST live player — either
-        // one reaching the arena starts the fight for both.
-        let px = this.player.x;
-        if (this._duoLive()) {
-            const p2 = this.players[1];
-            if (this.player._duoDownT != null) px = p2.x;
-            else if (p2._duoDownT == null) px = Math.max(px, p2.x);
-        }
+        // one reaching the arena starts the fight for both. A body that tumbles over the
+        // line starts nothing.
+        const px = Math.max(...this._standing().filter(p => !this._isDown(p)).map(p => p.x));
         const miniTrigger = this.level.data.miniBossTrigger;
         if (!this.miniBossSpawned && miniTrigger != null && px > miniTrigger) {
             this._spawnMiniBoss(px);
@@ -3534,11 +3549,18 @@ export class Game {
             || (this.coopMode && this.players.some(p => p?.hasExitKey));
     }
 
+    // Who is on his feet: in DUO whoever is not down, else the one on the field.
+    _standing() {
+        const up = this._duoLive() ? this.players.filter(p => p._duoDownT == null) : [];
+        return up.length ? up : [this.player];
+    }
+
     _warnMissingExitKey() {
         if ((this._keyWarnCD || 0) > 0) return;
         this._keyWarnCD = 120;
-        particles.floatingText?.(this.player.x + this.player.w / 2,
-            this.player.textY(), 'FIND THE EXIT KEY', '#ffd45c', 90, -0.3, 1);
+        const [p] = this._standing();
+        particles.floatingText?.(p.x + p.w / 2,
+            p.textY(), 'FIND THE EXIT KEY', '#ffd45c', 90, -0.3, 1);
         audio.sfx('doorLocked');
     }
 
@@ -3784,6 +3806,9 @@ export class Game {
         // Generous re-entry window — the fight kept going around this spot.
         pl.iFrames = 90;
         if (this._bossLair) this._spaceBossArrival([pl], false);
+        // Both were down: nobody has kept the picture here, and its edge would drag them to
+        // where they fell. As for one alone, see _respawn().
+        if (!otherLive) this.camera.snapTo(pl.x + pl.w / 2, pl.y + pl.h / 2);
         const cx = pl.x + pl.w / 2;
         const cy = pl.y + pl.h / 2;
         particles.shockRing(cx, cy, 18, 16, '#a8d4ff');
@@ -4777,6 +4802,12 @@ export class Game {
 
     _tickPause() {
         if (this.bossPractice.active) { this.bossPractice.tickPause(); return; }
+        // In DUO the other one is still fighting when the picture stops. His shots must not
+        // choose here, as on the GAME OVER screen, or he resumes the game or quits the run: not
+        // from the keys and the mouse, and from the controller see setDuoActive(). And if both
+        // ask for the pause, it stays one.
+        const age = ++this._pausedT, still = this.coopMode && this.duoMode && this._stillFiring(age) && age < 180;
+        if (still && age < 15) return;
         if (input.isPressed('pause')) {
             // R566p: dedicated pauseExit whoosh (rising bandpass + sub
             // kick) replacing the generic UI 'pause' click. "World resuming."
@@ -4791,7 +4822,7 @@ export class Game {
         const rows = this._pauseOptions();
         if (input.isPressed('up'))   { this.pauseIndex = (this.pauseIndex + rows.length - 1) % rows.length; this._pauseArmed = null; audio.sfx('select'); }
         if (input.isPressed('down')) { this.pauseIndex = (this.pauseIndex + 1) % rows.length; this._pauseArmed = null; audio.sfx('select'); }
-        if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
+        if (!still && (input.isPressed('shoot') || input.isPressed('jump')) || input.isPressed('start')) {
             const sel = rows[this.pauseIndex];
             if (PAUSE_CONFIRM[sel] && this._pauseArmed !== sel) { this._pauseArmed = sel; audio.sfx('select'); return; }
             this._pauseArmed = null;
@@ -6882,7 +6913,8 @@ export class Game {
             const targetW = GAME.W * 2.5;
             // Default: arena starts a little behind the player (lead-in).
             // If level doesn't have room ahead, shift the anchor back.
-            const anchorBack = Math.min(this.player.x - 32, this.level.width - targetW);
+            const [first] = this._standing();      // not the body of one who is out
+            const anchorBack = Math.min(first.x - 32, this.level.width - targetW);
             const arenaX = Math.max(0, anchorBack);
             const arenaW = Math.min(this.level.width - arenaX, targetW);
             const arenaY = this.level.height - GAME.H + 8;
@@ -6893,8 +6925,8 @@ export class Game {
             // straddle the gate-spawn line and the wall lands on top of
             // them. Keeps existing camera + level state — just clamps x.
             const playerArenaX = arenaX + 48;
-            if (this.player && this.player.x < playerArenaX) {
-                this.player.x = playerArenaX;
+            if (first && first.x < playerArenaX) {
+                first.x = playerArenaX;
             }
             // R374: lair spec can declare a painted arenaBg key — swap
             // the parallax bg so the player walks into a visibly
@@ -7043,7 +7075,13 @@ export class Game {
             if (!pl || pl.hp <= 0 || pl._duoDownT != null) continue;
             if (pl.x < left || pl.x + pl.w > right) {
                 const target = Math.min(right - pl.w - index * 24, this.level.width - pl.w - 1);
-                for (let x = target; x >= left; x -= 4) {
+                // Who comes in a little behind the other is let in at the gate, if there is room.
+                // He was put beside the boss, far past his partner.
+                const gate = clearBullets && pl.x < left ? Math.min(target, left + 48 - index * 24) : target;
+                const seats = [];
+                for (let x = gate; x >= left; x -= 4) seats.push(x);
+                for (let x = target; x > gate; x -= 4) seats.push(x);
+                for (const x of seats) {
                     const feet = this._bossFloorY(x + pl.w / 2);
                     const y = feet - pl.h;
                     const samples = [x + 1, x + pl.w / 2, x + pl.w - 1];
@@ -7087,18 +7125,19 @@ export class Game {
         // being one chip away from death the whole time. Gated on bossRushMode
         // so the campaign stage-12 GAUNTLET (which has its own pacing and a
         // shorter queue) is unchanged.
-        if (this.bossRushMode && this.player.hp < this.player.maxHp) {
-            this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
-            const hcx = this.player.x + this.player.w / 2;
+        if (this.bossRushMode) this._reviveMate();
+        for (const p of this._standing()) if (this.bossRushMode && p.hp > 0 && p.hp < p.maxHp) {
+            p.hp = Math.min(p.maxHp, p.hp + 1);
+            const hcx = p.x + p.w / 2;
             audio.sfx('pickup');
-            particles.shockRing(hcx, this.player.y + this.player.h / 2, 18, 12, '#50ff70');
-            particles.floatingText(hcx, this.player.textY(), '+1 HP', '#50ff70', 55, -0.5, 1.2);
+            particles.shockRing(hcx, p.y + p.h / 2, 18, 12, '#50ff70');
+            particles.floatingText(hcx, p.textY(), '+1 HP', '#50ff70', 55, -0.5, 1.2);
         }
         // R232 + R316: reuse the fixed arena center so each gauntlet boss
         // spawns at the same anchor. If the player has wandered past the
         // stored anchor (post-respawn, slow death + reset), recompute so
         // the next gauntlet boss still spawns >= 110px right of player.
-        const playerCx = this.player.x + this.player.w / 2;
+        const playerCx = Math.max(...this._standing().map(p => p.x + p.w / 2));      // away from both in DUO
         const minBossX = playerCx + 110;
         let bx = this._bossArenaX != null ? this._bossArenaX : this._safeBossAnchorX(110);
         if (bx < minBossX) bx = this._safeBossAnchorX(110);
@@ -7238,6 +7277,7 @@ export class Game {
                 // (same clock the campaign trail uses) for the endless board.
                 e.trail.push({ key: 'wave' + e.wave, frame: this.totalTime });
                 this._endlessPersistBest();
+                this._reviveMate();
                 // Between-wave payoff: heal a little, and every 3rd wave drop a
                 // LIFE + a weapon pickup so a long run can sustain. R701: in
                 // duo every LIVE fighter gets the heal; drops anchor on the
@@ -7518,7 +7558,7 @@ export class Game {
     _safeBossAnchorX(minGap = 110) {
         const safeAnchorX = this.level.width - GAME.W * 0.45;
         const leftLimit   = GAME.W * 0.5;
-        const playerCx    = this.player.x + (this.player.w || 0) / 2;
+        const playerCx    = Math.max(...this._standing().map(p => p.x + (p.w || 0) / 2));
         const minBoss     = playerCx + minGap;
         // If the safe anchor is already far enough right, use it.
         if (safeAnchorX >= minBoss) return safeAnchorX;
@@ -7604,6 +7644,10 @@ export class Game {
         this._swapAnimT = 0;
         this._swapAnimPhase = null;
         this._swapOutPlayer = null;
+        // The bananas of that tag went off by themselves here, and its cooldown went on.
+        this._pendingBananaBarrage = null;
+        this.tagCooldownT = 0;
+        if (this._poolAside != null) { this.sharedLives = this._poolAside; this._poolAside = null; }
         // The boards compare runs on NORMAL. Remember any other setting a stage
         // was played on: the menu at the finish only shows the last one chosen.
         this._stageStartDifficulty = this._runDifficulty;   // also for RESTART STAGE
@@ -7864,6 +7908,11 @@ export class Game {
             this.players[1] = null;
             this.activePlayerIdx = 0;
         }
+        // The camera still stood at the end of the stage before, shaking from the last blast.
+        // In DUO nobody may leave the picture, so it dragged both players there: stage 2 began
+        // behind its middle.
+        this.camera.still();
+        this.camera.snapTo(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2);
         // R698: everyone starts a stage on their feet.
         if (this.players[0]) this.players[0]._duoDownT = null;
         if (this.players[1]) this.players[1]._duoDownT = null;
@@ -7972,6 +8021,9 @@ export class Game {
     _setUpEngine(engine) {
         const lives = Math.max(3, (this.coopMode ? this.sharedLives : this.player?.lives) || 0);
         for (const p of engine.players || [engine.player]) p.lives = lives;
+        // In DUO the engines count on the shared pool itself. It is laid aside and comes back
+        // with the next stage.
+        if (this.coopMode && this.duoMode) { this._poolAside = this.sharedLives; this.sharedLives = lives; }
         this._applyDailyRules(engine);
         this._applyRunRelics(engine);
     }
@@ -8004,6 +8056,13 @@ export class Game {
     _onStageClear() {
         if (this._clearScheduled) return;
         this._clearScheduled = true;
+        // The boss's points. The other engines end here too, and pay for themselves; what lies
+        // in the list then is from the stage before.
+        if (!this._stageEngine()) this.enemies.buryFallen(this.player, this.camera.viewY);
+        // A tag that is still running would stand over the results.
+        this._swapAnimT = 0;
+        this._swapAnimPhase = null;
+        this._swapOutPlayer = null;
         // Ghost replay: persist this run's path as the stage's best if it beat
         // the stored clear time. _ghostNewBest drives a "GHOST BEATEN" banner on
         // the stage-clear panel. Only fires for clean campaign stages (the flag
@@ -8206,7 +8265,8 @@ export class Game {
             // kills + the various end-of-stage triggers and merge them into
             // the persistent achievement stats. Single-player runs skip
             // this block entirely so coop counters never accidentally fire.
-            if (this.coopMode && this.coopStageStats) {
+            // Nor do dailies count, for the same reason as below for one player alone.
+            if (this.coopMode && this.coopStageStats && !this.dailyMode) {
                 const css = this.coopStageStats;
                 // R707: engine duos own their players and reset kills per
                 // stage, so no baseline applies — the platformer baseline
@@ -9037,6 +9097,7 @@ export class Game {
             this.player.resetForStage();
         }
         this.sharedLives = this.coopMode ? 6 : 3;
+        this._poolAside = null;
         this._startStage(this.currentStage || 1);
         const nextPlayer = this._gameOverPlayer();
         if (engineScore != null && nextPlayer) nextPlayer.score = engineScore;
@@ -9051,7 +9112,8 @@ export class Game {
         audio.playTrack(STAGES[this.currentStage].music);
         input.endFrame();
         input.pressTimes.clear();
-        input2.releaseAll();
+        input2.endFrame();          // what he holds he keeps, as player 1 does
+        input2.pressTimes.clear();
     }
 
     _tickGameOver() {
@@ -9853,6 +9915,7 @@ export class Game {
         this.players = [null, null];
         this.activePlayerIdx = 0;
         this.sharedLives = this.coopMode ? 6 : 3;
+        this._poolAside = null;
         this.tagCooldownT = 0;
         this._swapAnimT = 0;
         this._swapAnimPhase = null;

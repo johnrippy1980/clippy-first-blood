@@ -64,6 +64,9 @@ started. To test a build instead of the source, give the test the program inside
 npm run test:desktop -- "dist/mac-arm64/Clippy First Blood.app/Contents/MacOS/Clippy First Blood"
 ```
 
+With the program of an older release behind it, that one is played first and the new
+one has to find its saves.
+
 Without an Apple certificate `build/adhoc-sign.cjs` gives the Mac app an **ad-hoc
 signature**. The app icon is `build/icon.png`: `assets/social/icon-512.png` at twice
 the size, every pixel doubled.
@@ -75,9 +78,9 @@ real GitHub-hosted runners, starts both apps, and attaches them to a GitHub
 Release. Raise the version, then tag the same number:
 
 ```bash
-npm version 1.2.0 --no-git-tag-version   # package.json and package-lock.json
-git commit -am "Desktop 1.2.0" && git push
-git tag v1.2.0 && git push origin v1.2.0
+npm version 1.3.0 --no-git-tag-version   # package.json and package-lock.json
+git commit -am "Desktop 1.3.0" && git push
+git tag v1.3.0 && git push origin v1.3.0
 ```
 
 If the tag and `package.json` differ, the build stops. To try a build without

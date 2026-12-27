@@ -16,6 +16,12 @@ function keyIdentity(event) {
     return event.code || event.key.toLowerCase();
 }
 
+// Cmd+A and the like are for the browser, and a Mac never reports that the letter is let go:
+// it walked him to the left until somebody pressed A again.
+function isShortcut(event) {
+    return event.metaKey && event.key !== 'Meta' && !keymap.Meta;
+}
+
 function capturesGameTab(event) {
     // Shift+Tab is always an escape back to the cabinet toolbar. Menu Tab
     // follows browser focus; weapon cycling only owns Tab during gameplay.
@@ -64,6 +70,7 @@ const P2_KEYMAP = {
 };
 
 let _duoActive = false;
+const PAD_REST = 12;      // ticks without a press that no hammering leaves
 
 // ============== R691: key rebinding ==============
 // The CONTROLS menu writes { action: key } overrides into options
@@ -88,28 +95,29 @@ function keyVariants(key) {
     return [key];
 }
 
-let keymap = { ...DEFAULT_KEYMAP };
+let keymap = { ...DEFAULT_KEYMAP };     // now
+let keymapInDuo = keymap;               // player 1's while both play
 
 function rebuildKeymap() {
-    const overrides = options.get('keyBinds') || {};
+    keymapInDuo = keysOfPlayer1(true);
+    keymap = _duoActive ? keymapInDuo : keysOfPlayer1(false);
+}
+
+// R697: in DUO player 2 owns his key cluster. An action that player 1 has put on one of those
+// keys keeps its default keys there: he used to be left without any, to jump or to fire.
+function keysOfPlayer1(duo) {
+    const his = (key) => duo && P2_KEYMAP[key];
+    const overrides = Object.entries(options.get('keyBinds') || {}).filter(([, key]) => !his(key));
     const m = {};
     for (const [k, a] of Object.entries(DEFAULT_KEYMAP)) {
         // A remapped action drops all of its default keys.
-        if (overrides[a] !== undefined) continue;
-        m[k] = a;
+        if (!his(k) && !overrides.some(([moved]) => moved === a)) m[k] = a;
     }
-    for (const key of Object.values(overrides)) {
-        // Steal pass — free the chosen keys from default owners first so
-        // assignment order can't matter.
-        for (const v of keyVariants(key)) delete m[v];
-    }
-    for (const [a, key] of Object.entries(overrides)) {
-        for (const v of keyVariants(key)) m[v] = a;
-    }
-    // R697: while duo co-op is live, P2 owns its key cluster — strip those
-    // keys from P1's map, including any rebind override that landed on them.
-    if (_duoActive) for (const k of Object.keys(P2_KEYMAP)) delete m[k];
-    keymap = m;
+    // Steal pass — free the chosen keys from default owners first so
+    // assignment order can't matter.
+    for (const [, key] of overrides) for (const v of keyVariants(key)) delete m[v];
+    for (const [a, key] of overrides) for (const v of keyVariants(key)) m[v] = a;
+    return m;
 }
 
 // Effective keys for an action, case-deduped ('a'/'A' -> 'A'), in a stable
@@ -117,8 +125,8 @@ function rebuildKeymap() {
 // the keys that one of two players has in DUO: 2 has his own, 1 has the rest.
 export function keysForAction(action, { player = 0 } = {}) {
     const out = [];
-    for (const [k, a] of Object.entries(player === 2 ? P2_KEYMAP : keymap)) {
-        if (a !== action || player === 1 && P2_KEYMAP[k]) continue;
+    for (const [k, a] of Object.entries(player === 2 ? P2_KEYMAP : player === 1 ? keymapInDuo : keymap)) {
+        if (a !== action) continue;
         const canon = k.length === 1 ? k.toUpperCase() : k;
         if (!out.includes(canon)) out.push(canon);
     }
@@ -294,6 +302,7 @@ class Input {
         this.onPadLost = null;    // the controller in use went away
         // R693: pad-button counterpart, serviced by _pollGamepad.
         this._padCaptureCb = null;
+        this._padRest = 0;        // ticks it has still to be let go, see _pollGamepad
         this._padCapturePrev = null;
 
         window.addEventListener('keydown', e => {
@@ -302,6 +311,9 @@ class Input {
             if (e.key === 'Tab' && e.shiftKey) return;
             if (this._captureCb) {
                 e.preventDefault();
+                // The fire key that picked the row is still down. Its repeat is not the answer:
+                // it bound fire to that row, and nothing was left to shoot with.
+                if (e.repeat) return;
                 const cb = this._captureCb;
                 this._captureCb = null;
                 cb(e.key);
@@ -322,11 +334,15 @@ class Input {
             // keyboard. In duo, player 2's keys are theirs whatever is printed on them.
             const letter = latinKey(e);
             const a = _duoActive && P2_KEYMAP[letter] ? undefined : keymap[e.key] ?? keymap[letter];
-            if (!a) return;
+            if (!a || isShortcut(e)) return;
             this._keysDown.set(keyIdentity(e), a);
             if (a === 'shoot' && !e.repeat) this._reclaimAim();
             this._kbHeld.add(a);
-            this._down(a);
+            // The computer repeats a key that is held. When everything was let go in between, as
+            // in DUO at every pause, that is still no new press: whoever keeps firing would end
+            // the pause the other one has just begun.
+            if (e.repeat && !this.held.has(a)) this.held.add(a);
+            else this._down(a);
         });
         window.addEventListener('keyup', e => {
             const id = keyIdentity(e);
@@ -643,6 +659,10 @@ class Input {
         this.gamepadTurnX = 0;
         this.aimStick.x = this.aimStick.y = 0;
         this.aimActive = false;
+        // The controller can be asked what is down on it. The next reading took that for new
+        // presses, and the pause after a change of window ended at once, or quit the run.
+        this._pollGamepad();
+        clearEdges(this);
     }
 
     // R691: arm/disarm the one-shot rebind capture (see keydown handler).
@@ -751,7 +771,16 @@ class Input {
         // CONTROLS menu is reachable with duo off.
         if (_duoActive) return;
         const gp = this._getGamepad();
-        if (!gp) return;
+        if (!gp) { this._padRest = 0; return; }
+        // DUO: player 2 was fighting with it a moment ago, see setDuoActive(). Until he has let
+        // go of it for a fifth of a second only START counts, or his shots would choose in the
+        // menu that player 1 has just opened.
+        if (this._padRest > 0) {
+            const busy = gp.buttons.some((b, i) => i !== 9 && b?.pressed) || [0, 1].some(i => Math.abs(gp.axes[i] || 0) > 0.35);
+            this._padRest = busy ? PAD_REST : this._padRest - 1;
+            for (const a of ['start', 'pause']) this._set(a, gp.buttons[9]?.pressed);
+            return;
+        }
 
         // R693: one-shot button capture for the CONTROLS rebind menu.
         // Mirrors the keyboard capture: while armed, a fresh button press
@@ -951,23 +980,25 @@ class SecondInput {
         this.mouseY = 0;
         this.hasMouse = false;
 
+        // Which of his keys are down is noted at any time (see setDuoActive), but they are
+        // his only while both play.
         window.addEventListener('keydown', e => {
-            if (!_duoActive || isShellControl(e.target)) return;
-            const a = P2_KEYMAP[latinKey(e)];
+            const a = isShellControl(e.target) || isShortcut(e) ? null : P2_KEYMAP[latinKey(e)];
             if (!a) return;
             this._keysDown.set(keyIdentity(e), a);
+            if (!_duoActive) return;
             this._kbHeld.add(a);
-            this._down(a);
+            if (e.repeat && !this.held.has(a)) this.held.add(a);      // no new press, as in Input
+            else this._down(a);
         });
         window.addEventListener('keyup', e => {
-            if (!_duoActive) return;
             const id = keyIdentity(e);
             const a = this._keysDown.get(id);
             if (!a) return;
             this._keysDown.delete(id);
             if ([...this._keysDown.values()].includes(a)) return;
             this._kbHeld.delete(a);
-            if (!this._padHeld.has(a)) this._up(a);
+            if (_duoActive && !this._padHeld.has(a)) this._up(a);
         });
         // Same stuck-key protection as the main source (R198).
         window.addEventListener('blur', () => this.releaseAll());
@@ -1045,10 +1076,12 @@ class SecondInput {
         this._padStartWas = false;
         this.aimStick.x = this.aimStick.y = 0;
         this.aimActive = false;
+        this._pollGamepad();                    // as in Input
+        clearEdges(this);
+        for (const a of ['start', 'pause']) input.pressed.delete(a);
     }
 
     update() {
-        if (!_duoActive) return;
         this._pollGamepad();
     }
 
@@ -1070,6 +1103,7 @@ class SecondInput {
     }
 
     _pollGamepad() {
+        if (!_duoActive) return;
         const gp = input._getGamepad();
         if (!gp) return;
         const dz = 0.35;
@@ -1128,13 +1162,31 @@ export const input2 = new SecondInput();
 
 export function isDuoActive() { return _duoActive; }
 
-// Flip the duo split on/off. Rebuilds P1's keymap (dropping/restoring the
-// P2 cluster) and wipes both sources so no action carries a stale hold
-// across the boundary.
+// Flip the duo split on/off, which happens at every pause, card and menu. Rebuilds P1's keymap
+// (dropping/restoring the P2 cluster) and hands the controller to whoever reads it now.
+// What is held down stays down for whoever it belongs to, and is no new press. All of it used
+// to be forgotten here: START, still down, ended the pause it had just begun, player 2's held
+// fire chose in the menu, and player 1 stood still afterwards with his key pressed.
 export function setDuoActive(on) {
     _duoActive = !!on;
     if (_duoActive && input.activeDevice === 'gamepad') input._useDevice(input._lastNonPadDevice);
     rebuildKeymap();
-    input.releaseAll();
-    input2.releaseAll();
+    input2._releasePad();
+    input._releasePad();
+    for (const id of input2._keysDown.keys()) input._keysDown.delete(id);
+    for (const [source, keys, pointers] of [[input, input._keysDown, input._ptrHeld], [input2, _duoActive ? input2._keysDown : new Map(), []]]) {
+        source._kbHeld = new Set(keys.values());
+        source.held.clear();
+        for (const a of [...source._kbHeld, ...pointers]) source.held.add(a);
+    }
+    input.mouseDx = input.mouseDy = 0;
+    input._padRest = _duoActive ? 0 : PAD_REST;
+    (_duoActive ? input2 : input)._pollGamepad();
+    clearEdges(input);
+    clearEdges(input2);
+}
+
+// Nothing has just been pressed or let go.
+function clearEdges(source) {
+    for (const edges of [source.pressed, source.released, source.pressTimes]) edges.clear();
 }

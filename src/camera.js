@@ -47,21 +47,32 @@ export class Camera {
     // right edge. This biases the camera toward the midpoint between them,
     // weighted slightly toward the boss so the player can't cheese it
     // off-screen by walking left.
-    followBossArena(player, boss) {
+    // `mate` is the second player in DUO: the picture holds both, not only the first, or its
+    // edge pushes the other along the floor (in stage 13 into the pit).
+    followBossArena(player, boss, mate = null) {
         // Decay velocity lookahead — chasing the player's dash pulls the
         // camera off the boss.
         this._leadX += (0 - this._leadX) * 0.12;
         this._leadY += (0 - this._leadY) * 0.12;
-        const pcx = player.x + (player.w || 0) / 2;
+        const pcx = player.x + (player.w || 0) / 2, mcx = mate ? mate.x + (mate.w || 0) / 2 : pcx;
+        const left = Math.min(pcx, mcx), right = Math.max(pcx, mcx);
         const bcx = boss.x + (boss.w || 0) / 2;
-        const midX = pcx * 0.4 + bcx * 0.6;
+        const midX = (left + right) / 2 * 0.4 + bcx * 0.6;
         // The widest arenas seat the boss two screens from the player, and the
         // point between them showed neither. Keep the player in the picture.
-        this.targetX = Math.max(pcx + 40 - GAME.W, Math.min(pcx - 40, midX - GAME.W / 2));
-        const pcy = player.y + (player.h || 0) / 2;
+        this.targetX = right - left > GAME.W - 80 ? (left + right - GAME.W) / 2
+            : Math.max(right + 40 - GAME.W, Math.min(left - 40, midX - GAME.W / 2));
+        const own = player.y + (player.h || 0) / 2;
+        const pcy = mate ? (own + mate.y + (mate.h || 0) / 2) / 2 : own;
         const bcy = boss.y + (boss.h || 0) / 2;
         const midY = pcy * 0.5 + bcy * 0.5;
         this.targetY = midY - GAME.H / 2 - 8;
+        // The same for the height. Stage 8 has walks a picture above the floor.
+        if (mate) {
+            const top = Math.min(player.y, mate.y), low = Math.max(player.y + player.h, mate.y + mate.h);
+            this.targetY = low - top > GAME.H - 48 ? (top + low - GAME.H) / 2
+                : Math.max(low + 24 - GAME.H, Math.min(top - 24, this.targetY));
+        }
     }
 
     // R698: duo co-op — frame the midpoint between both live players.
@@ -76,7 +87,8 @@ export class Camera {
         this.targetX = (ax + bx) / 2 - GAME.W / 2;
         const ay = p1.y + (p1.h || 0) / 2;
         const by = p2.y + (p2.h || 0) / 2;
-        this.targetY = (ay + by) / 2 - GAME.H / 2 - 16;
+        // The 16 give a view of what is above. One picture apart they would hide the lower one.
+        this.targetY = (ay + by) / 2 - GAME.H / 2 - 16 * Math.max(0, 1 - Math.abs(ay - by) / 200);
     }
 
     // R315: hard-snap the camera to a world point so the next follow()
@@ -91,6 +103,9 @@ export class Camera {
         this._leadY = 0;
         this._recomputeView();
     }
+
+    // No tremor any more.
+    still() { this.shakeX = this.shakeY = this.shakeIntensity = this._shakeSustain = 0; }
 
     shake(intensity, decay = CAMERA.SHAKE_DECAY) {
         // Scale every request by the player's SHAKE INTENSITY preference /

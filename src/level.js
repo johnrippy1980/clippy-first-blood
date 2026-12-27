@@ -3173,7 +3173,8 @@ export class Level {
     // the rider's feet to the deck each frame so they never fall through or lag
     // behind the moving solid (the grid collision is resolved BEFORE this runs,
     // so a fast car would otherwise outrun the player's gravity step).
-    _updateLifts(player) {
+    // Whoever stands on it starts it and rides: the player, and in DUO his mate as well.
+    _updateLifts(...players) {
         if (this._lifts.length === 0) return;
         for (const L of this._lifts) {
             const deckTop = L.y;
@@ -3181,22 +3182,22 @@ export class Level {
             // the deck top and it horizontally overlaps the car's tile column.
             const carLeft = L.col * GAME.TILE;
             const carRight = carLeft + GAME.TILE;
-            const riderOn = player && player.alive !== false &&
-                (player.x + player.w) > carLeft && player.x < carRight &&
-                Math.abs((player.y + player.h) - deckTop) <= 3;
+            const riders = players.filter(p => p && p.alive !== false &&
+                (p.x + p.w) > carLeft && p.x < carRight &&
+                Math.abs((p.y + p.h) - deckTop) <= 3);
 
-            if (L.state === 'idle' && riderOn) {
+            if (L.state === 'idle' && riders.length) {
                 L.state = 'descending';
                 audio.sfxFrom('liftRide', carLeft + GAME.TILE / 2);
             }
             if (L.state === 'descending') {
                 L.y = Math.min(L.bottomY, L.y + L.speed);
-                if (riderOn) {
+                for (const p of riders) {
                     // Carry the rider: pin feet to the deck + cancel downward
                     // velocity so they ride smoothly instead of bouncing.
-                    player.y = L.y - player.h;
-                    if (player.vy > 0) player.vy = 0;
-                    player.onGround = true;
+                    p.y = L.y - p.h;
+                    if (p.vy > 0) p.vy = 0;
+                    p.onGround = true;
                 }
                 if (L.y >= L.bottomY) { L.y = L.bottomY; L.state = 'bottom'; }
             }
@@ -3222,11 +3223,11 @@ export class Level {
         }
     }
 
-    update(player = null) {
+    update(player = null, mate = null) {
         this.frame++;
         if (this.frame % 8 === 0) this.tileAnimTick++;
         if (player && this._arcCols.length && !this.arcDisabled) this._hearArcs(player);
-        this._updateLifts(player);
+        this._updateLifts(player, mate);
         // Decay cracks for tiles that aren't being stood on anymore. The player
         // calls `notifyStanding` each tick from `_landed`; we tag those tiles
         // here via `_crackTouched`. Anything not touched this frame heals.

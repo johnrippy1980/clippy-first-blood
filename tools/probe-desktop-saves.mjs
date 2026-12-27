@@ -5,10 +5,11 @@
 // protocol has to carry (modules, painted art, seekable music, crypto.subtle
 // for signed scores) and that a second copy hands over to the first.
 //
-// Run: node tools/probe-desktop-saves.mjs [packed app]   (the window stays hidden)
+// Run: node tools/probe-desktop-saves.mjs [packed app [older packed app]]   (the window stays hidden)
 //   without an argument: the app from source
 //   dist/mac-arm64/Clippy First Blood.app/Contents/MacOS/Clippy First Blood
 //   dist/win-unpacked/Clippy First Blood.exe
+//   with an older one as well, that one is played first: saves must survive the update
 import { _electron as electron } from 'playwright';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -18,14 +19,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const packed = process.argv[2] && resolve(process.argv[2]);
-if (packed && !existsSync(packed)) { console.error(`no such file: ${packed}`); process.exit(1); }
+const [packed, older] = process.argv.slice(2, 4).map((p) => resolve(p));
+for (const p of [packed, older]) if (p && !existsSync(p)) { console.error(`no such file: ${p}`); process.exit(1); }
 const profile = mkdtempSync(join(tmpdir(), 'cfb-desktop-probe-'));
 process.on('exit', () => {
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* Windows can hold on to a file */ }
 });
 const appArgs = [...(packed ? [] : [root]), `--user-data-dir=${profile}`];
-console.log(packed ? `packed app: ${packed}` : 'app from source');
+console.log(packed ? `packed app: ${packed}${older ? `\nupdated from: ${older}` : ''}` : 'app from source');
 const failures = [];
 const check = (name, ok, detail = '') => {
     console.log(`${ok ? '  ok  ' : 'FAIL  '}${name}${detail ? `  (${detail})` : ''}`);
@@ -33,8 +34,8 @@ const check = (name, ok, detail = '') => {
 };
 
 const started = Date.now();
-async function launch(fn) {
-    const app = await electron.launch({ args: appArgs, timeout: 40000, ...(packed && { executablePath: packed }) });
+async function launch(fn, exe = packed) {
+    const app = await electron.launch({ args: appArgs, timeout: 40000, ...(exe && { executablePath: exe }) });
     try {
         const page = await app.firstWindow();
         await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.hide()));
@@ -71,13 +72,13 @@ async function playStageOne(page) {
 }
 
 // Start the app again while it runs: that copy has to quit and bring this one forward.
-async function startSecondCopy(app) {
+async function startSecondCopy(app, exe) {
     await app.evaluate(({ BrowserWindow }) => {
         const [win] = BrowserWindow.getAllWindows();
         win.show = () => { globalThis.broughtForward = true; };   // noted, not shown
         win.focus = () => {};
     });
-    const child = spawn(packed || createRequire(import.meta.url)('electron'), appArgs, { stdio: 'ignore' });
+    const child = spawn(exe || createRequire(import.meta.url)('electron'), appArgs, { stdio: 'ignore' });
     const quit = await new Promise((res) => {
         const late = setTimeout(() => { child.kill(); res(false); }, 20000);
         child.on('exit', () => { clearTimeout(late); res(true); });
@@ -86,14 +87,15 @@ async function startSecondCopy(app) {
 }
 
 const plays = () => window.__achievements.stats.life.stagePlays[1] || 0;
+const firstApp = older || packed;
 const first = await launch(async (page, app) => ({
     ...await carriesEverything(page),
     stage: await playStageOne(page),
     plays: await page.evaluate(plays),
-    copy: await startSecondCopy(app),
+    copy: await startSecondCopy(app, firstApp),
     // The profile folder is named after the app: a new name would lose every save.
     name: await app.evaluate(({ app: a }) => a.getName()),
-}));
+}), firstApp);
 const second = await launch(async (page) => ({
     ...await page.evaluate(() => ({ origin: location.origin, marker: localStorage.getItem('cfb_probe') })),
     plays: await page.evaluate(plays),

@@ -257,7 +257,8 @@ const duo = await page.evaluate(() => {
     clearStage();
     out.each = [g.coopStageStats.clippyKills, g.coopStageStats.bonziKills];
     // An engine stage: the game over screen and CONTINUE use the team's points.
-    g.sharedLives = 0; g.player.score = 10000; enter(7);
+    // (Such a stage starts with three lives at least, so the pool is emptied inside it.)
+    g.player.score = 10000; enter(7); g.sharedLives = 0;
     const team = g._beatEmUp.players;
     team[0].score = 1000; team[1].score = 600;
     for (const q of team) { q.iframes = 0; q.rageUsedThisStage = true; q.hp = 1; g._beatEmUp._hitPlayer(1, q); }
@@ -302,7 +303,9 @@ const picked = await page.evaluate(() => {
     };
     // Won, then paused to look at the options, with the last stage drawn behind.
     pick('duo', 25); win();
-    step(1, 'pause'); step(2);                              // DUO gives player 1 every key back for the menu
+    // DUO gives player 1 every key back for the menu. In its first fifth of a second nothing
+    // counts there: it is meant for the fight (r735-held-keys.mjs).
+    step(1, 'pause'); step(20);
     g.pauseIndex = g._pauseOptions().indexOf('OPTIONS'); step(1, 'start');
     try { out.menu = g.scene; readScreen(); } catch (e) { out.menu = e.message; }
     // The next stage is Bonzi's alone. The engine's kills are nobody's here.

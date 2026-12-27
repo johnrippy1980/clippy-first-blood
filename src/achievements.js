@@ -66,7 +66,8 @@ export const ACHIEVEMENT_LIST = [
     { id: 'boss_rush',     name: 'GAUNTLET',        desc: 'BEAT THE BOSS RUSH STAGE',               icon: 'R',  gate: s => s.stagesCleared.has(12) },
     { id: 'secret_room',   name: 'OFF THE GRID',    desc: 'DISCOVER THE SECRET STAGE',              icon: 'S',  gate: s => s.secretStageDiscovered === true },
     { id: 'second_chance', name: 'CLOSE CALL',      desc: 'TRIGGER BULLET-TIME RESCUE',             icon: 'B',  gate: s => s.bulletTimeUses >= 1 },
-    { id: 'high_score',    name: 'TOP TIER',        desc: 'SCORE OVER 100,000',                     icon: '$',  gate: s => s.bestScore >= 100000 },
+    // 100,000 until R735. Since then the bosses pay, about 90,000 in a campaign.
+    { id: 'high_score',    name: 'TOP TIER',        desc: 'SCORE OVER 200,000',                     icon: '$',  gate: s => s.bestScore >= 200000 },
     { id: 'ghillie',       name: 'GHILLIE SUIT',    desc: 'HIDE FROM 10 ENEMIES IN TALL COVER',     icon: '~',  gate: s => (s.enemiesLost || 0) >= 10, progress: s => [Math.min(s.enemiesLost || 0, 10), 10] },
     { id: 'silent_strike', name: 'SILENT STRIKE',   desc: 'LAND A STEALTH POUNCE KILL',             icon: 'P',  gate: s => (s.pounceKills || 0) >= 1 },
     { id: 'grenadier',     name: 'GRENADIER',       desc: 'KILL 5 WITH GRENADES AS CLIPPY',          icon: '^',  gate: s => (s.grenadeKills || 0) >= 5, progress: s => [Math.min(s.grenadeKills || 0, 5), 5] },
@@ -115,7 +116,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'coop_ghost',    name: 'TWO GHOSTS',       desc: 'CLEAR A CO-OP STAGE WITH ZERO DAMAGE',  icon: 'G',  coopOnly: true, gate: s => (s.coopNoDamageStages || 0) >= 1 },
     { id: 'coop_combo_20', name: 'COMBINED ARMS',    desc: 'CHAIN 20 KILLS IN CO-OP',               icon: 'C',  coopOnly: true, gate: s => (s.coopBestCombo || 0) >= 20, progress: s => [Math.min(s.coopBestCombo || 0, 20), 20] },
     { id: 'coop_no_death', name: 'NO ONE LEFT BEHIND', desc: 'CLEAR THE CAMPAIGN IN CO-OP, ZERO DEATHS', icon: 'O', coopOnly: true, gate: s => s.coopFlawlessCampaign === true },
-    { id: 'coop_high_score', name: 'DREAM TEAM',     desc: 'SCORE OVER 100,000 IN CO-OP',           icon: '$',  coopOnly: true, gate: s => (s.coopBestScore || 0) >= 100000 },
+    { id: 'coop_high_score', name: 'DREAM TEAM',     desc: 'SCORE OVER 200,000 IN CO-OP',           icon: '$',  coopOnly: true, gate: s => (s.coopBestScore || 0) >= 200000 },
     // R705: duo-mode achievements (R698 both-on-screen co-op). Gated on
     // duo-only counters so tag co-op and solo can't trip them. Stage credit
     // uses duoStagesCleared (only added when _duoLive() — engine stages that

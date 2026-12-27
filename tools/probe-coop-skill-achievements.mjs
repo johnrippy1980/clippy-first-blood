@@ -2,7 +2,7 @@
 //   TWO GHOSTS      — gate on coopNoDamageStages >= 1
 //   COMBINED ARMS   — gate on coopBestCombo >= 20 (with progress tuple)
 //   NO ONE LEFT BEHIND — gate on coopFlawlessCampaign === true
-//   DREAM TEAM      — gate on coopBestScore >= 100000
+//   DREAM TEAM      — gate on coopBestScore >= 200000
 // Three layers:
 //  (1) Gating — each new stat trips ONLY its own achievement, and a clean
 //      stats object trips none of them (no single-player leakage).
@@ -44,8 +44,8 @@ const out = await page.evaluate(async () => {
     r.comboGate = def('coop_combo_20').gate({ ...cleanCoop, coopBestCombo: 20 });
     r.comboGate19 = def('coop_combo_20').gate({ ...cleanCoop, coopBestCombo: 19 }); // false
     r.noDeathGate = def('coop_no_death').gate({ ...cleanCoop, coopFlawlessCampaign: true });
-    r.scoreGate = def('coop_high_score').gate({ ...cleanCoop, coopBestScore: 100000 });
-    r.scoreGate99 = def('coop_high_score').gate({ ...cleanCoop, coopBestScore: 99999 }); // false
+    r.scoreGate = def('coop_high_score').gate({ ...cleanCoop, coopBestScore: 200000 });
+    r.scoreGate99 = def('coop_high_score').gate({ ...cleanCoop, coopBestScore: 199999 }); // false
 
     // Cross-leak guard: setting only ghost must NOT trip combo/score/noDeath.
     const onlyGhost = { ...cleanCoop, coopNoDamageStages: 5 };
@@ -60,7 +60,7 @@ const out = await page.evaluate(async () => {
     // --- (3) persistence round-trip ---
     achievements.stats.coopNoDamageStages = 3;
     achievements.stats.coopBestCombo = 24;
-    achievements.stats.coopBestScore = 150000;
+    achievements.stats.coopBestScore = 250000;
     achievements.stats.coopFlawlessCampaign = true;
     achievements._save();
     // Clobber in memory then reload from localStorage.
@@ -93,7 +93,7 @@ const ok = errors.length === 0
     && JSON.stringify(out.comboProgCap) === JSON.stringify([20, 20])
     && out.loadedNoDmg === 3
     && out.loadedCombo === 24
-    && out.loadedScore === 150000
+    && out.loadedScore === 250000
     && out.loadedFlawless === true;
 console.log(ok ? 'COOP SKILL ACHIEVEMENTS OK' : 'COOP SKILL ACHIEVEMENTS FAIL');
 process.exit(ok ? 0 : 1);

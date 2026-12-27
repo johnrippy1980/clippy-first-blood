@@ -22,7 +22,7 @@
 const CHALLENGES = [
     { id: 'oneLife',    name: 'SUDDEN DEATH', desc: 'ONE LIFE. NO CONTINUES.',   mods: { oneLife: true } },
     { id: 'doubleDmg',  name: 'GLASS WORLD',  desc: 'INCOMING DAMAGE DOUBLED.',  mods: { doubleDamage: true } },
-    { id: 'noPickups',  name: 'BARE HANDS',   desc: 'NO WEAPON PICKUPS.',        mods: { noPickups: true } },
+    { id: 'noPickups',  name: 'BARE HANDS',   desc: 'NO PICKUPS.',               mods: { noPickups: true } },
     { id: 'ironMan',    name: 'IRON MAN',     desc: 'ONE LIFE. DOUBLE DAMAGE.',  mods: { oneLife: true, doubleDamage: true } },
     { id: 'austerity',  name: 'AUSTERITY',    desc: 'NO PICKUPS. ONE LIFE.',     mods: { noPickups: true, oneLife: true } },
     { id: 'glassCannon',name: 'GLASS CANNON', desc: 'DEAL 2X. TAKE 2X.',         mods: { glassCannon: true } },

@@ -1,6 +1,6 @@
 {
   "name": "clippy-first-blood",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Contra-style run-and-gun starring Microsoft Clippy on a revenge mission. Vanilla JS + Canvas, no build step.",
   "type": "module",
   "engines": {

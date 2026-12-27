@@ -23,7 +23,7 @@ import { audio } from './audio.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { sprites } from './sprites.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
-import { actionPrompt } from './control_prompts.js';
+import { actionPrompt, duoPrompt } from './control_prompts.js';
 import { drawBossBar, drawHearts, drawHudIcon, drawStamp } from './hud.js';
 import { hitLight } from './enemies.js';
 import { relicDamage, relicHurt, relicSpeed, relicWait } from './relics.js';
@@ -1873,6 +1873,8 @@ export class TurretArena {
     }
 
     _controlHintLines() {
+        // Two of them, each with his own keys: an engine stage has no READY card.
+        if (this.duo) return [1, 2].map(n => `P${n} ${duoPrompt(n, 'move')} AIM  ${duoPrompt(n, 'shoot')} FIRE  ${duoPrompt(n, 'grenade')} BOMB`);
         const prompt = action => actionPrompt(action, { compact: true });
         const actions = input.activeDevice === 'touch'
             ? `HOLD ${prompt('shoot')}  TAP ${prompt('grenade')}`

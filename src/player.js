@@ -608,7 +608,7 @@ export class Player {
                 if (this.y > floor) { this.y = floor; this.vy = 0; }
                 // What he has fired is on its way and flies on without him.
                 this._updateBullets(level);
-                if (this.character === 'bonzi') this._updateBonziPopups(level);
+                this._updateBonziPopups(level);
             } else {
                 this.x += this.vx;
                 this.y += this.vy;
@@ -1053,8 +1053,9 @@ export class Player {
         this._updateBullets(level);
         // Update thrown grenades (arc + collision + detonation)
         this._updateGrenades(level);
-        // R568e: Bonzi's popup-storm windows tick alongside grenades
-        if (this.character === 'bonzi') this._updateBonziPopups(level);
+        // R568e: Bonzi's popup-storm windows tick alongside grenades, also after he has
+        // left the field in TAG and Clippy has taken them over.
+        this._updateBonziPopups(level);
         // Grenade throw input — gated on cooldown to prevent dump-spam.
         this._handleGrenadeInput();
 
@@ -1596,6 +1597,17 @@ export class Player {
         this.y = nextY;
         this.h = height;
         return true;
+    }
+
+    // TAG: he comes in where the other one was, and as low. Where there is room he stands up
+    // by himself. At full height his feet were below a thin platform, through which he fell,
+    // or his head was in the block above him.
+    takePlaceOf(other) {
+        this.x = other.x;
+        this.y = other.y;
+        this.h = other.h;
+        this.facing = other.facing;
+        if (this.h < STAND_HEIGHT) this.state = this.h > PRONE_HEIGHT ? STATE.CROUCH : STATE.CRAWL;
     }
 
     _enterCrouch(level = null) {
@@ -3627,7 +3639,7 @@ export class Player {
         this._drawOverlays(ctx, camera);
         // R568e: Bonzi's special-ability FX layer — GAZE line, popup
         // windows, tantrum tears. Drawn last so they sit above body+bullets.
-        if (this.character === 'bonzi') this._drawBonziSpecials(ctx, camera);
+        if (this.character === 'bonzi' || this._popups?.length) this._drawBonziSpecials(ctx, camera);
     }
 
     _drawBody(ctx, camera, level) {
