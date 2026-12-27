@@ -16,7 +16,8 @@ const card = weapon => (weapon === 'BANANA' && alone() ? ALONE : weapon);
 // Resolve prompts at display time so remaps and device changes remain truthful.
 export function weaponGuide(weapon, { compact = false, device } = {}) {
     if (!ownsWeapon(weapon)) return null;
-    const prompt = action => actionPrompt(action, { compact, device });
+    // On a touchscreen the button has another name while Bonzi plays.
+    const prompt = action => actionPrompt(action, { compact, device, scene: weapon === 'BANANA' ? 'apePlay' : 'play' });
     const fire = prompt('shoot'), down = prompt('down'), special = prompt('grenade');
     const bound = value => value !== '—' && value !== '-';
     const hold = bound(fire) ? `Hold ${fire}` : 'Bind Fire in Controls';
@@ -39,9 +40,9 @@ export function weaponGuide(weapon, { compact = false, device } = {}) {
         CHAINSAW: ['CHAINSAW', compact ? `${hold}. Keep enemies against the blade.`
             : `${hold} to rev and cut. Keep targets in front of the blade; walls block its reach.`],
         BANANA: ['BANANA LAUNCHER', !bound(fire) ? 'Bind Fire in Controls to launch and detonate bananas.'
-            : compact ? `Bananas stick. ${fire} again detonates them.${alone() ? ' Guns make the launcher stronger.' : ''}${bound(special) ? ` ${special}: scream to stun. Hold ${special}: popups.` : ''}`
+            : compact ? `Bananas stick. ${fire} again detonates them.${alone() ? ' Guns make the launcher stronger.' : ''}${bound(special) ? ` ${special} stuns who is near. Hold ${special}: popups.` : ''}`
             : `Bananas stick to enemies and walls. Press ${fire} again to detonate stuck bananas, or wait for the fuse.${bound(special)
-                ? ` ${special} is a scream that stuns nearby enemies, holding ${special} throws popups, and ${special} while firing locks his gaze on a target.` : ''}${alone() ? ' Every gun you pick up makes the launcher stronger, up to level 3.' : ''}`],
+                ? ` ${special} stuns nearby enemies, holding ${special} throws popups, and ${special} while firing locks his gaze on a target.` : ''}${alone() ? ' Every gun you pick up makes the launcher stronger, up to level 3.' : ''}`],
     };
     const [title, text] = guides[weapon];
     return { weapon, title, text, color: WEAPON[weapon].color };

@@ -78,6 +78,7 @@ export class BossPractice {
     }
 
     get entry() { return BOSS_PRACTICE_CATALOG[this.bossIndex]; }
+    get bossName() { return this.entry.kind === 'BONZI' && this.arms === LAUNCHER ? 'COPY OF BONZI' : this.entry.name; }
     get armName() { const { weapon, level } = this.arms[this.weaponIndex]; return weapon === 'BANANA' ? `BANANA LV ${level}` : weapon; }
     get arms() { return this.game._bonziOpen && options.get('hero') === 'bonzi' ? LAUNCHER : GUNS; }
     isUnlocked(entry = this.entry) {
@@ -317,7 +318,7 @@ export class BossPractice {
         const ctx = this.game.ctx;
         drawText(ctx, `${BOSS_PRACTICE_CATALOG.length} PLATFORM BOSSES / SOLO`, 128, 53, '#7295a9', 1, 'center');
         // Boss has a dedicated full-width row; no label/name overlap at 256px.
-        this._row(PRACTICE_SCENES.MENU, 0, this.menuIndex === 0, 68, 'BOSS', `< ${this.entry.name} >`);
+        this._row(PRACTICE_SCENES.MENU, 0, this.menuIndex === 0, 68, 'BOSS', `< ${this.bossName} >`);
         drawText(ctx, this.isUnlocked() ? `${this.bossIndex + 1}/${BOSS_PRACTICE_CATALOG.length}  READY TO PRACTICE` : 'LOCKED / ENCOUNTER IN CAMPAIGN',
             128, 88, this.isUnlocked() ? '#78c6a0' : '#d4927e', 1, 'center');
         this._row(PRACTICE_SCENES.MENU, 1, this.menuIndex === 1, 106, 'WEAPON', this.armName);
@@ -354,13 +355,13 @@ export class BossPractice {
         drawText(ctx, 'PRACTICE / UNRANKED', 7, 5, '#ffe070', 1);
         drawText(ctx, `${(g.stageTime / 60).toFixed(1)}s`, 249, 5, '#d0e9f5', 1, 'right');
         drawText(ctx, this.invulnerable ? 'HP: INVULNERABLE' : `HP ${Math.max(0, p.hp)}/${p.maxHp}`, 7, 18, '#81dca6', 1);
-        drawText(ctx, `${p.weapon}  L1`, 249, 18, '#d0e9f5', 1, 'right');
+        drawText(ctx, `${p.weapon}  L${p.weaponLevel}`, 249, 18, '#d0e9f5', 1, 'right');
         drawBossBar(ctx, boss);
     }
     drawResult() {
         this._panel(this.result?.won ? 'DRILL COMPLETE' : 'TRY AGAIN');
         const ctx = this.game.ctx, r = this.result;
-        drawText(ctx, this.entry.name, 128, 66, '#e2edf5', 1, 'center');
+        drawText(ctx, this.bossName, 128, 66, '#e2edf5', 1, 'center');
         drawText(ctx, `${(r.frames / 60).toFixed(1)}s  /  ${r.damageTaken} DAMAGE TAKEN`, 128, 83, '#9fb6c7', 1, 'center');
         drawText(ctx, PHASES[this.phaseIndex] + (this.invulnerable ? ' / INVULN' : ''), 128, 100, '#81dca6', 1, 'center');
         ['REMATCH', 'CHANGE SETUP', 'MAIN MENU'].forEach((label, i) =>
@@ -369,7 +370,7 @@ export class BossPractice {
     }
     drawPause() {
         this._panel('PRACTICE PAUSED');
-        drawText(this.game.ctx, this.entry.name, 128, 65, '#e2edf5', 1, 'center');
+        drawText(this.game.ctx, this.bossName, 128, 65, '#e2edf5', 1, 'center');
         ['RESUME', 'REMATCH', 'CHANGE SETUP', 'MAIN MENU'].forEach((label, i) =>
             this._row('pause', i, this.pauseIndex === i, 93 + i * 25, label));
         drawText(this.game.ctx, 'NO PENALTY. TAKE YOUR TIME.', 128, 203, '#7295a9', 1, 'center');

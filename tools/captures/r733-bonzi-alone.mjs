@@ -53,8 +53,8 @@ const menu = await page.evaluate(() => {
     choose('toggleCoop'); out.tag = [g.hero, !!row('toggleHero'), g._mainMenuItems()[g.mainMenuIndex].action];
     choose('toggleCoop'); out.duo = [g.duoMode, g._mainMenuItems()[g.mainMenuIndex].action];
     choose('toggleCoop'); out.back = [g.hero, !!row('toggleHero')];
-    // Clippy has reached stage 5 and Bonzi nothing yet, so CONTINUE comes and goes above the cursor.
-    options.set('hero', 'clippy'); g.unlockedStage = 5; const at = () => `${g._mainMenuItems()[g.mainMenuIndex].action}${row('continue') ? ' below CONTINUE' : ''}`;
+    // Clippy has reached stage 5 and Bonzi nothing yet. No row above may come or go, or a second click hits another one.
+    options.set('hero', 'clippy'); g.unlockedStage = 5; const at = () => `${g._mainMenuItems()[g.mainMenuIndex].action} in row ${g.mainMenuIndex + 1}`;
     choose('toggleHero'); out.cursor = [at()]; tick(1, 'shoot'); out.cursor.push(at()); tick(1, 'shoot'); choose('toggleCoop'); out.cursor.push(at()); choose('toggleCoop'); choose('toggleCoop'); out.cursor.push(at()); g.unlockedStage = 1;
     return out;
 });
@@ -63,7 +63,7 @@ check('a hero nobody knows is Clippy', menu.odd === 'clippy', menu.odd);
 check('the menu asks who plays, right under CO-OP', menu.label === 'HERO: CLIPPY' && menu.under === 'toggleCoop', `${menu.label}, under ${menu.under}`);
 check('one press makes it Bonzi, and that is remembered', String(menu.after) === 'bonzi,HERO: BONZI,bonzi,mainMenu' && menu.kept === 'bonzi', `${menu.after}; stored ${menu.kept}`);
 check('co-op has both of them: no such row, and the cursor stays', String(menu.tag) === 'clippy,false,toggleCoop' && String(menu.duo) === 'true,toggleCoop', `${menu.tag}; ${menu.duo}`);
-check('the cursor stays on its row when CONTINUE comes or goes', menu.cursor?.join() === 'toggleHero,toggleHero below CONTINUE,toggleCoop below CONTINUE,toggleCoop', String(menu.cursor));
+check('HERO and CO-OP stay under the cursor and in their place, however often they are pressed', menu.cursor?.[0] === menu.cursor[1] && /^toggleHero/.test(menu.cursor[0]) && menu.cursor[2] === menu.cursor[3] && /^toggleCoop/.test(menu.cursor[2]), String(menu.cursor));
 check('without co-op he is the hero again', String(menu.back) === 'bonzi,true', String(menu.back));
 
 // ---- who plays, in every engine; and co-op as before ----
@@ -122,15 +122,15 @@ const drill = await page.evaluate(async () => {
     out.fighter = [g.player?.character, g.player?.weapon];
     return out;
 });
-check('training explains bananas and specials to him, guns to Clippy', /BANANAS/.test(drill.his) && /SCREAM/.test(drill.his) && !/PICK UP THE GRENADE/.test(drill.his) && /PICK UP THE GRENADE/.test(drill.clippys) && !/BANANAS/.test(drill.clippys), drill.his.match(/ZONE 2[^|]*\|[^|]*/)?.[0]);
+check('training explains bananas and specials to him, guns to Clippy', /BANANAS/.test(drill.his) && /V STUNS WHO IS NEAR/.test(drill.his) && !/PICK UP THE GRENADE/.test(drill.his) && /PICK UP THE GRENADE/.test(drill.clippys) && !/BANANAS/.test(drill.clippys), drill.his.match(/ZONE 2[^|]*\|[^|]*/)?.[0]);
 check('boss practice is his too, with his launcher', /BANANA LV 1/.test(drill.menu) && String(drill.fighter) === 'bonzi,BANANA', `${drill.menu.match(/WEAPON[^|]*\|[^|]*/)?.[0]}; ${drill.fighter}`);
 // ---- the controls dialog beside the game ----
 const dialog = await page.evaluate(() => {
     const read = (hero) => { options.set('hero', hero); g._restartRun(); go('mainMenu'); document.getElementById('help-button').click(); const d = document.getElementById('controls-dialog'), t = d.innerText; d.close(); return t.replace(/\s+/g, ' '); };
     return { bonzi: read('bonzi'), clippy: read('clippy') };
 });
-check('the controls dialog tells each what his keys do', /V Scream/.test(dialog.bonzi) && /launcher stronger/.test(dialog.bonzi) && !/Throw a grenade|Charge the machine gun|Cycle collected/.test(dialog.bonzi)
-    && /V Throw a grenade/.test(dialog.clippy) && /Cycle collected/.test(dialog.clippy) && !/Scream/.test(dialog.clippy), dialog.bonzi.match(/V Scream[^.]*\./)?.[0]);
+check('the controls dialog tells each what his keys do', /V A scream that stuns/.test(dialog.bonzi) && /launcher stronger/.test(dialog.bonzi) && !/Throw a grenade|Charge the machine gun|Cycle collected/.test(dialog.bonzi)
+    && /V Throw a grenade/.test(dialog.clippy) && /Cycle collected/.test(dialog.clippy) && !/scream/i.test(dialog.clippy), dialog.bonzi.match(/V A scream[^.]*\./)?.[0]);
 check('no errors', !errors.length, errors.slice(0, 3).join(' | '));
 
 await browser.close();

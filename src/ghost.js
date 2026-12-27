@@ -86,6 +86,8 @@ class Ghost {
         const r = this._rec;
         this._rec = null;
         if (!r || r.stage !== stage || r.samples.length === 0) return false;
+        // Another tab may have set better ones. (Not instead of ours: storage can be blocked or full.)
+        for (const [n, g] of Object.entries(this._load().stages)) if (!(this._store.stages[n]?.time <= g.time)) this._store.stages[n] = g;
         const prev = this._store.stages[stage];
         if (prev && prev.time > 0 && stageTimeFrames >= prev.time) return false;
         this._store.stages[stage] = {

@@ -162,7 +162,7 @@ export const WEAPON = Object.freeze({
     // walls and enemies, then detonates on a 120-frame timer OR when Bonzi
     // fires a second shot (mass-detonate). Lower DPS than MG but spammable
     // + creates area control. Bonzi auto-equips this; Clippy never holds it.
-    BANANA:  { name: 'BANANA', damage: 1.5, fireRate: 14, bulletSpeed: 3.4, color: '#b860ff', sticky: true, splashR: 22, stickLife: 120, sound: 'bananaFire' },
+    BANANA:  { name: 'BANANA', damage: 1.5, fireRate: 14, bulletSpeed: 3.4, color: '#ffd83a', sticky: true, splashR: 22, stickLife: 120, sound: 'bananaFire' },
 });
 
 // Themes per stage, used for tile palettes + parallax + music.

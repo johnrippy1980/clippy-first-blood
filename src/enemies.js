@@ -96,7 +96,7 @@ const SOUNDS = {
 // A shot that ends in the scenery, and how loud. What is not named here is a round, a disc
 // or a clip: a tick on the wall.
 const LANDS = {
-    missile: ['explosion', 0.55], vial: ['vialBreak', 1], syringe: ['vialBreak', 1], banana: ['bananaStick', 1],
+    missile: ['explosion', 0.55], vial: ['vialBreak', 1], syringe: ['vialBreak', 1], banana: ['bananaStick', 1], banana_green: ['bananaStick', 1],
     popup: ['popupPop', 1], imac: ['hitCrystal', 1], chair: ['bossHit', 0.8], shard: ['hitCrystal', 0.4],
     paper: ['hitPaper', 0.3], strip: ['hitPaper', 0.3], ink: [], sweat: [], scream: [], bolt: [], apple: [],
 };
@@ -627,7 +627,7 @@ class Bullet {
         if (this._bonziShot) {
             ctx.save();
             ctx.fillStyle = '#100b21';
-            if (this._bonziShot === 'banana') {
+            if (this._bonziShot.startsWith('banana')) {
                 ctx.fillRect(dx - 3, dy - 3, 7, 6);
                 ctx.fillStyle = this.color;
                 ctx.fillRect(dx - 2, dy - 2, 2, 3);
@@ -2360,8 +2360,10 @@ class Boss extends Enemy {
                         const tx = target.x + (i - (count - 1) / 2) * spacing;
                         const b = new Bullet(cx, cy, (tx - cx) / flight,
                             (target.y - cy - gravity * flight * (flight + 1) / 2) / flight, 1);
-                        b._gravity = gravity; b._bonziShot = 'banana';
-                        b.color = '#e5c86a'; b.life = 120;
+                        // Unripe when Bonzi is on the other side: his own are yellow.
+                        const green = !!globalThis.__game?._withBonzi;
+                        b._gravity = gravity; b._bonziShot = green ? 'banana_green' : 'banana';
+                        b.color = green ? '#8fbf4a' : '#e5c86a'; b.life = 120;
                         globalEnemyBullets.push(b);
                     }
                     fire = 'bananaFire';

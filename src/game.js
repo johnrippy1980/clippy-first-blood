@@ -736,7 +736,7 @@ export class Game {
         if (this._aheadAsked) return;
         this._aheadAsked = true;
         const plan = !navigator.connection?.saveData;
-        const opts = { bonzi: this._withBonzi, cardFor: (n) => STAGE_CARD_KEYS[n], plan };
+        const opts = { bonzi: this._withBonzi, hero: this.hero, cardFor: (n) => STAGE_CARD_KEYS[n], plan };
         const from = this.currentStage;
         const soon = sprites.load(aheadArt(from, opts), { idle: true });
         if (plan) soon.then(() => sprites.load(laterArt(from, opts), { later: true }));
@@ -1394,7 +1394,7 @@ export class Game {
         const all = [
             // On top, so that it is what the menu opens on for someone coming back.
             { label: 'CONTINUE: STAGE ' + STAGES[this._furthestStage()].displayId, action: 'continue', group: 'PLAY',
-              gate: () => this._furthestStage() !== 1 },
+              gate: () => this.unlockedStage > 1 || this._furthestStage() !== 1 },
             { label: 'START GAME',     action: 'start',        group: 'PLAY' },
             { label: achievements.stats.bonziDefeated ? 'BONZI: HOW TO PLAY' : 'FIND BONZI',
               action: 'bonziHint', group: 'PLAY' },
@@ -1438,10 +1438,12 @@ export class Game {
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             audio.sfx('menu');
             const sel = items[this.mainMenuIndex];
-            // Who plays decides whether CONTINUE is above; the cursor stays on this row.
+            // Rows come and go with who plays; the cursor stays on this one.
             const stay = () => { this.mainMenuIndex = this._mainMenuItems().findIndex(i => i.action === sel.action); };
             switch (sel.action) {
-                case 'continue': this._startFromSelect(this._furthestStage()); break;
+                case 'continue':
+                    if (this._furthestStage() !== 1) { this._startFromSelect(this._furthestStage()); break; }
+                    // Nothing cleared as Bonzi yet: the same as START GAME, a run that counts.
                 case 'start':
                     this.bonziSightings.reset();
                     // Mint a fresh leaderboard run: new id, empty checkpoint
@@ -1922,7 +1924,7 @@ export class Game {
         ctx.fillRect(0, 2, GAME.W, 1);
         ctx.fillRect(0, 23, GAME.W, 1);
         drawTextOutlined(ctx, 'DAILY: ' + c.name, GAME.W / 2, 5, '#ffe070', '#1a0a00', 1, 'center');
-        drawText(ctx, c.desc, GAME.W / 2, 15, '#d8c8a0', 1, 'center');
+        drawText(ctx, this.hero === 'bonzi' ? c.desc.replace('RANDOM WEAPON', 'LAUNCHER AT LEVEL 3') : c.desc, GAME.W / 2, 15, '#d8c8a0', 1, 'center');
     }
 
     // R619: Daily Challenge briefing. Two options — START (begin the run) and
@@ -2240,7 +2242,7 @@ export class Game {
             ['AIM LOCK', promptKey('aimlock')], ['CHARGE MG', promptKey('down') + ' + ' + promptKey('shoot')],
         ];
         if (this.hero === 'bonzi') {
-            const key = promptKey('grenade');
+            const key = actionPrompt('grenade', { compact: true, scene: 'apePlay' });
             rows.splice(4, 5, ['SCREAM: STUN', key], ['POPUP STORM', 'HOLD ' + key], ['LOCK ON', promptKey('shoot') + ' + ' + key],
                 ['SHIELD', promptKey('shield')], ['AIM LOCK', promptKey('aimlock')]);
         }
@@ -2830,7 +2832,7 @@ export class Game {
                 y: p.y + 8,
                 vx, vy,
                 damage: dmg,
-                color: tier >= 3 ? '#ffd83a' : '#b860ff',   // T3 = golden bananas
+                color: WEAPON.BANANA.color,
                 weapon: 'BANANA',
                 banana: !piercing,    // piercing bananas skip the stick path
                 piercing,
@@ -3356,6 +3358,7 @@ export class Game {
             // their drop-in target. Velocity already zero from _beginTagSwap.
             this.player.vx = 0;
             this.player.vy = 0;
+            this.player._updateBullets(this.level);     // the bananas he brings fly on
         } else if (!p1Down) {
             this.player.update(this.level, this.camera);
         }
@@ -4588,7 +4591,7 @@ export class Game {
         // gameplay area stays unobstructed. Player can still read the tip
         // by glancing up without losing sight of Clippy.
         // {jump}, {special}... become the key, button or touch label in use.
-        const lines = (this.hero === 'bonzi' && active.bonzi || active.lines).map(l => l.replace(/\{(\w+)\}/g, (_, action) => promptKey(action)));
+        const lines = (this.hero === 'bonzi' && active.bonzi || active.lines).map(l => l.replace(/\{(\w+)\}/g, (_, action) => actionPrompt(action, { compact: true, scene: controlScene(this) })));
         const lineH = 8;
         const padX = 4, padY = 3;
         const panelW = Math.max(132, ...lines.map(l => textWidth(l) + padX * 2 + 1));
@@ -5312,6 +5315,7 @@ export class Game {
         const favStage = favStageId ? (STAGES[parseInt(favStageId, 10)]?.name || '---') : '---';
         // Clippy's best, and Bonzi's when he has one of his own.
         const both = (his, bonzis) => (his ? _formatTime(his) : '---') + (bonzis ? ' / BONZI ' + _formatTime(bonzis) : '');
+        const ranked = (time, rank) => (time ? `${_formatTime(time)} ${rank}`.trim() : '---');
         const achTotal = ACHIEVEMENT_LIST.length;
         const achGot = achievements.unlocked.size;
         const achPct = achTotal ? Math.floor((achGot / achTotal) * 100) : 0;
@@ -5328,7 +5332,10 @@ export class Game {
             ['FAVORITE STAGE',  favStage],
             ['RECORDS', null],
             ['BEST SCORE',      String(s.bestScore || 0)],
-            ['BEST CAMPAIGN',   s.bestCampaignTime
+            ['BEST CAMPAIGN',   s.bonziBestCampaignTime
+                // As much as fits: 21 letters.
+                ? `${ranked(s.bestCampaignTime, s.bestCampaignRank)}/BONZI ${ranked(s.bonziBestCampaignTime, s.bonziBestCampaignRank)}`
+                : s.bestCampaignTime
                 ? _formatTime(s.bestCampaignTime) + (s.bestCampaignRank ? '  RANK ' + s.bestCampaignRank : '')
                 : '---'],
             ['BOSS RUSH BEST',  both(s.bestBossRushTime, s.bonziBestBossRushTime)],
@@ -6432,7 +6439,11 @@ export class Game {
     }
     // Bonzi can only be chosen once Clippy is through, so he goes by what he cleared himself.
     _furthestStage() {
-        if (this.hero === 'bonzi') return CAMPAIGN.find(n => !achievements.stats.bonziStagesCleared.has(n)) ?? 13;
+        if (this.hero === 'bonzi') {
+            // The first one he has not cleared, counted from where he began.
+            const has = n => achievements.stats.bonziStagesCleared.has(n), open = n => !has(n);
+            return CAMPAIGN.slice(Math.max(0, CAMPAIGN.findIndex(has))).find(open) ?? CAMPAIGN.find(open) ?? 13;
+        }
         const n = Math.min(13, this.unlockedStage);
         return this._branchPlayed(n) ? BRANCH_STAGE[n] : n;
     }
@@ -6458,7 +6469,7 @@ export class Game {
         this.stageSelectScroll = Math.max(0, Math.min(last, this._isNewStage(stage) ? row : row - 2));
         this.scene = SCENE.STAGE_SELECT;
     }
-    // What is kept for each hero alone: a ghost and the best times of two modes.
+    // What is kept for each hero alone: a ghost, the best times and the best rank.
     _ghostSlot(n) { return this.hero === 'bonzi' ? `${n}:bonzi` : n; }
     _bestKey(of) { return this.hero === 'bonzi' ? 'bonziBest' + of : 'best' + of; }
     // A run's trail for the boards. One of Bonzi's says so in its first entry, which is
@@ -7354,7 +7365,8 @@ export class Game {
             const baseMax = engine ? p.maxHp : 4;
             const newMax = Math.max(1, baseMax + p.relicMaxHpBonus);
             // A heart more comes full: JUGGERNAUT used to start its first stage at 4 of 5.
-            p.hp = engine ? newMax : Math.min(newMax, p.hp + Math.max(0, newMax - p.maxHp));
+            // Not for one who is down for good in DUO.
+            p.hp = engine ? newMax : Math.min(newMax, p.hp + (p.hp > 0 ? Math.max(0, newMax - p.maxHp) : 0));
             p.maxHp = newMax;
         }
     }
@@ -8512,6 +8524,9 @@ export class Game {
             let nextStage;
             if (this.currentStage === 1 && this.stageStats.damageTaken === 0 && !achievements.stats.secretStageDiscovered) {
                 achievements.stats.secretStageDiscovered = true;
+                // Stage 1 is won, so stage 2 is earned: who leaves in there finds a CONTINUE.
+                this.unlockedStage = Math.max(this.unlockedStage, 2);
+                achievements.stats.furthestStage = Math.max(achievements.stats.furthestStage || 1, 2);
                 achievements._save();
                 nextStage = 14;
                 this._secretDiscoveryCard = true;
@@ -9519,6 +9534,7 @@ export class Game {
     // The run is over. As long as there are stages the player has never started, the
     // last screen says that they are open, what they are and where.
     _leaveEnding() {
+        this._creditsSkipped = false;       // or the next credits would race from the start
         const more = this._newStages().length > 0;
         if (more) this._postGameNews = false;      // the title need not say it again
         this._restartRun();
@@ -9566,8 +9582,9 @@ export class Game {
     _drawCredits() {
         const ctx = this.ctx;
         // Keep last epilogue scene as the backdrop, heavily dimmed
-        if (sprites.has('epi_mac_siri')) {
-            const img = sprites.images.get('epi_mac_siri');
+        const last = this._epilogueBeats().at(-1).key;
+        if (sprites.has(last)) {
+            const img = sprites.images.get(last);
             const scale = Math.max(GAME.W / img.width, GAME.H / img.height);
             const dw = img.width * scale;
             const dh = img.height * scale;
@@ -9606,7 +9623,7 @@ export class Game {
         ctx.fillStyle = 'rgba(8, 4, 14, 0.94)';
         ctx.fillRect(0, GAME.H - 14, GAME.W, 14);
         if (this.storyTimer % 60 < 40) {
-            drawText(ctx, goPrompt(this._creditsSkipped ? 'FOR TITLE' : 'TO SKIP'),
+            drawText(ctx, goPrompt(!this._creditsSkipped ? 'TO SKIP' : this._newStages().length ? 'TO CONTINUE' : 'FOR TITLE'),
                      GAME.W / 2, GAME.H - 10, DIM, 1, 'center');
         }
     }
@@ -9646,14 +9663,15 @@ export class Game {
         // the pre-run high score counts as a new score record.
         const preBest = this._preRunBestScore ?? s.bestScore;
         if (score > 0 && score > preBest) flags.score = true;
-        if (time > 0 && (s.bestCampaignTime === 0 || time < s.bestCampaignTime)) {
-            s.bestCampaignTime = time;
+        const best = this._bestKey('CampaignTime'), rank = this._bestKey('CampaignRank');
+        if (time > 0 && (!s[best] || time < s[best])) {
+            s[best] = time;
             flags.time = true;
         }
         const order = { D: 0, C: 1, B: 2, A: 3, S: 4 };
-        const prevRank = order[s.bestCampaignRank] ?? -1;
+        const prevRank = order[s[rank]] ?? -1;
         if ((order[letter] ?? 0) > prevRank) {
-            s.bestCampaignRank = letter;
+            s[rank] = letter;
             flags.rank = true;
         }
         if (flags.time || flags.rank) achievements._save();

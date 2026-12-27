@@ -106,8 +106,12 @@ export function pauseHelp(scene) {
     const controls = SCENE_CONTROLS[scene], touch = input.activeDevice === 'touch';
     const line = action => `${actionPrompt(action, { compact: true, scene })} ${controls[action][2].toUpperCase()}`;
     const buttons = touch ? [] : ['jump', 'shoot', 'grenade', 'shield'].filter(a => controls[a]).map(line);
-    if (scene === 'apePlay') buttons.push(`HOLD ${actionPrompt('grenade', { compact: true, scene })} POPUPS`);
-    return [controls.aim && line('aim'), buttons.slice(0, scene === 'apePlay' ? 3 : 2).join(' / '), buttons.slice(scene === 'apePlay' ? 3 : 2).join(' / ')].filter(Boolean);
+    // Bonzi has one more, on two lines of three if they fit the panel. If not, he goes without.
+    const hold = scene === 'apePlay' && `HOLD ${actionPrompt('grenade', { compact: true, scene })} POPUPS`;
+    const three = hold && [buttons.slice(0, 3), [...buttons.slice(3), hold]].every(l => l.join(' / ').length <= 29);
+    if (three) buttons.push(hold);
+    const n = three ? 3 : 2;
+    return [controls.aim && line('aim'), buttons.slice(0, n).join(' / '), buttons.slice(n).join(' / ')].filter(Boolean);
 }
 
 // WASD and Space do what the arrows and Z do, and suit a hand that is not on the mouse.

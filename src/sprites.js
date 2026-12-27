@@ -1256,10 +1256,17 @@ export const BONZI_MANIFEST = {
     // 19 sprites covering banana goo states, GAZE reticule, POPUP STORM
     // window variants, DIAL-UP SCREAM expanding rings, CRYING TANTRUM tear
     // animation, and the boss-form Bonzi sprite (red-eyed antagonist pose).
-    'banana_flight':     'r729/player/banana_flight.png',
-    'banana_stuck':      'banana_stuck.png',
-    'banana_pulse':      'banana_pulse.png',
-    'banana_detonate':   'banana_detonate.png',
+    // R734: bananas, yellow. The four of the flying one are a sixteenth of a turn apart.
+    'banana_flight':     'r734/bonzi/banana_1.png',
+    'banana_flight_2':   'r734/bonzi/banana_2.png',
+    'banana_flight_3':   'r734/bonzi/banana_3.png',
+    'banana_flight_4':   'r734/bonzi/banana_4.png',
+    'banana_stuck':      'r734/bonzi/stuck.png',
+    'banana_pulse':      'r734/bonzi/swollen.png',
+    'banana_detonate':   'r734/bonzi/hot.png',
+    'banana_burst_1':    'r734/bonzi/burst_1.png',
+    'banana_burst_2':    'r734/bonzi/burst_2.png',
+    'banana_burst_3':    'r734/bonzi/burst_3.png',
     'gaze_reticule':     'gaze_reticule.png',
     'popup_warning':     'r729/player/popup_warning.png',
     'popup_visitor':     'r729/player/popup_visitor.png',

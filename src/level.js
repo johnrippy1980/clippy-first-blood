@@ -1625,7 +1625,7 @@ function makeTraining() {
                                           'DASH THROUGH THE CABINETS', '{down} + {special}: BACKDASH'] },
             { x:  74 * GAME.TILE, lines: ['ZONE 6 — GRENADE',          'PICK UP THE GRENADE',
                                           '{grenade} TO THROW',        'THE BLAST CLEARS CRATES'],
-              bonzi: ['ZONE 6 — SPECIALS', '{grenade}: SCREAM, STUNS THEM', 'HOLD {grenade}: POPUP STORM', '{shoot} + {grenade}: LOCK ON'] },
+              bonzi: ['ZONE 6 — SPECIALS', '{grenade} STUNS WHO IS NEAR', 'HOLD {grenade}: POPUP STORM', '{shoot} + {grenade}: LOCK ON'] },
             { x:  90 * GAME.TILE, lines: ['ZONE 7 — STEALTH POUNCE',   'HIDE IN THE CAVE',
                                           'JUMP STRAIGHT UP',          '{special} MID-AIR: STAB DOWN'] },
             { x: 102 * GAME.TILE, lines: ['TRAINING COMPLETE',         'WALK THROUGH THE DOOR',

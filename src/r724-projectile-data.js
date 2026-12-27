@@ -1,5 +1,12 @@
 // Real generated raster frames. Rebuild with tools/prepare-r724-boss-projectiles.mjs.
 export const R724_PROJECTILE_MANIFEST = {
+  "r724_banana_green_flight_1": "r734/bonzi/green_flight_1.png",
+  "r724_banana_green_flight_2": "r734/bonzi/green_flight_2.png",
+  "r724_banana_green_flight_3": "r734/bonzi/green_flight_3.png",
+  "r724_banana_green_flight_4": "r734/bonzi/green_flight_4.png",
+  "r724_banana_green_impact_1": "r734/bonzi/green_impact_1.png",
+  "r724_banana_green_impact_2": "r734/bonzi/green_impact_2.png",
+  "r724_banana_green_impact_3": "r734/bonzi/green_impact_3.png",
   "r724_banana_flight_1": "r724/boss-projectiles/banana_flight_1.png",
   "r724_banana_flight_2": "r724/boss-projectiles/banana_flight_2.png",
   "r724_banana_flight_3": "r724/boss-projectiles/banana_flight_3.png",
@@ -38,6 +45,39 @@ export const R724_PROJECTILE_MANIFEST = {
 };
 
 export const R724_PROJECTILE_DATA = {
+  "banana_green": {
+    "flight": [
+      "r724_banana_green_flight_1",
+      "r724_banana_green_flight_2",
+      "r724_banana_green_flight_3",
+      "r724_banana_green_flight_4"
+    ],
+    "impact": [
+      "r724_banana_green_impact_1",
+      "r724_banana_green_impact_2",
+      "r724_banana_green_impact_3"
+    ],
+    "framesEach": 5,
+    "impactFramesEach": 4,
+    "flightPivot": [
+      8,
+      8
+    ],
+    "impactPivot": [
+      12,
+      12
+    ],
+    "facing": 1,
+    "rotation": "none",
+    "flightCanvas": [
+      16,
+      16
+    ],
+    "impactCanvas": [
+      24,
+      24
+    ]
+  },
   "banana": {
     "flight": [
       "r724_banana_flight_1",

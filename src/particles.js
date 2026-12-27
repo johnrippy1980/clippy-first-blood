@@ -178,12 +178,12 @@ class ShockRing {
 // over its lifetime, anchored to a world point. Used by particles.explosion().
 class SpriteBurst {
     constructor() { this.alive = false; }
-    init(x, y, scale = 1, framesEach = 4, prefix = 'ambient_explosion') {
+    init(x, y, scale = 1, framesEach = 4, prefix = 'ambient_explosion', frames = 4) {
         this.x = x; this.y = y;
         this.scale = scale;
-        // 4 frames × framesEach ticks each = total life
         this.framesEach = framesEach;
-        this.life = framesEach * 4;
+        this.frames = frames;
+        this.life = framesEach * frames;
         this.maxLife = this.life;
         // R646: painted FX packs can override the default fireball frames.
         // If the requested prefix's frame 1 isn't loaded, fall back to the
@@ -197,7 +197,7 @@ class SpriteBurst {
     }
     draw(ctx, camera) {
         const elapsed = this.maxLife - this.life;
-        const frameIdx = Math.min(4, Math.floor(elapsed / this.framesEach) + 1);
+        const frameIdx = Math.min(this.frames, Math.floor(elapsed / this.framesEach) + 1);
         const img = sprites.images.get(`${this.prefix || 'ambient_explosion'}_${frameIdx}`);
         if (!img) return;
         const dx = Math.round(this.x - camera.viewX);
@@ -365,17 +365,16 @@ class ParticleSystem {
         return b;
     }
     // R416: painted sprite burst alongside particles for that arcade impact.
-    spriteBurst(x, y, scale = 1, framesEach = 4, prefix = 'ambient_explosion') {
-        this._takeBurst().init(x, y, scale, framesEach, prefix);
+    spriteBurst(x, y, scale = 1, framesEach = 4, prefix = 'ambient_explosion', frames = 4) {
+        this._takeBurst().init(x, y, scale, framesEach, prefix, frames);
     }
 
     // R646: explosion variant that prefers a painted FX pack (e.g. the
     // homing-rocket impact). Identical debris/spark layering to explosion();
     // only the anchoring sprite frames differ. Falls back to the stock
     // fireball when the pack's frames aren't loaded (handled in init()).
-    explosionFx(x, y, prefix, color = '#ff8050', count = 24) {
-        const scale = count >= 22 ? 1.0 : 0.7;
-        this.spriteBurst(x, y, scale, 5, prefix);
+    explosionFx(x, y, prefix, color = '#ff8050', count = 24, { frames = 4, scale = count >= 22 ? 1.0 : 0.7 } = {}) {
+        this.spriteBurst(x, y, scale, 5, prefix, frames);
         for (let i = 0; i < count; i++) {
             const a = (Math.PI * 2 * i) / count + Math.random() * 0.3;
             const sp = 0.8 + Math.random() * 2;

@@ -40,7 +40,7 @@ export function initShell(game, canvas) {
     }
     const syncKeys = () => {
         document.querySelectorAll('[data-key]').forEach(el => {
-            el.textContent = key(el.dataset.key, el.dataset.view || (dialog.contains(el) ? 'play' : controlScene(game)));
+            el.textContent = key(el.dataset.key, el.dataset.view || (dialog.contains(el) ? (game.hero === 'bonzi' ? 'apePlay' : 'play') : controlScene(game)));
             el.setAttribute('aria-label', el.textContent);
         });
         for (const el of document.querySelectorAll('[data-mouse-hand]')) {

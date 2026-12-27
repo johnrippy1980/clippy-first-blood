@@ -215,7 +215,7 @@ exists and that packages and lists agree.
   - `input.js`, `control_prompts.js` — keyboard, mouse, controller, touch, and their labels
   - `audio.js`, `recorded.js`, `music_levels.js` — mixer, sound effects, music
   - `hud.js`, `camera.js`, `particles.js`, `pickups.js`, `pixelfont.js`
-  - `achievements.js`, `options.js`, `ghost.js`, `leaderboard.js` — what is saved
+  - `achievements.js`, `options.js`, `ghost.js`, `leaderboard.js` — what is saved. Progress is kept twice and the two copies are put together, so an old tab or an older version cannot undo it
 - `api/` — leaderboard (Vercel function + Neon Postgres)
 - `assets/` — sprites, painted backgrounds, music, sound effects
 - `sourceart/` — PNG masters of the large paintings

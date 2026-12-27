@@ -167,8 +167,8 @@ check('WASD and Space stand in the side guide and in the "?" guide', more.both.l
 check('only as far as they are still bound', more.noA.join() === Array(2).fill('Playing with the mouse? Space jumps.').join() && !more.none.length && more.back === 2, JSON.stringify([more.noA, more.none]));
 check('not with a controller, and not in DUO', more.both.length && !more.handPad.length && !more.handDuo.length, JSON.stringify([more.handPad, more.handDuo]));
 check('the first grenade does not stop the picture when the READY card is off', more.grenade === 'drawn', more.grenade);
-const SIGNS = { keyboard: ['C', 'V'], pad: ['B', 'Y'], playstation: ['CIRCLE', 'TRI'], touch: ['DASH', 'BOMB'], rebound: ['K', 'V'], one: ['C', 'V'], two: ['H', 'R'], twoPad: ['B', 'Y'] };
-for (const [who, [a, b]] of Object.entries(SIGNS)) check(`the signs over him name the right buttons (${who})`, more.signs[who] === `${a} TO POUNCE | ${b} TO THROW`, more.signs[who]);
+const SIGNS = { keyboard: ['C', 'V'], pad: ['B', 'Y'], playstation: ['CIRCLE', 'TRI'], touch: ['DASH', 'BOMB'], rebound: ['K', 'V'], one: ['C', 'V'], two: ['H'], twoPad: ['B'] };      // player 2 is Bonzi, who throws none
+for (const [who, [a, b]] of Object.entries(SIGNS)) check(`the signs over him name the right buttons (${who})`, more.signs[who] === `${a} TO POUNCE | ${b ? `${b} TO THROW` : ''}`, more.signs[who]);
 for (const [stage, w] of Object.entries(STAGES)) check(`stage ${stage}: player 2 is told his part`, more.p2[stage] === w.p2, more.p2[stage]);
 await desk.context().close();
 

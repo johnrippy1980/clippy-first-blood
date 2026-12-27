@@ -25,7 +25,7 @@ await page.route('**/src/pixelfont.js', async (route) => {
     await route.fulfill({ response: r, body: (await r.text()).replace(/(export function drawText\([^{]*\{)/, `$1${log}`) });
 });
 async function open(save) {
-    if (save) await page.evaluate((s) => { const a = window.__achievements; Object.assign(a.stats, s.stats); Object.assign(a.stats.life.stagePlays, s.plays || {}); a._save(); }, save);
+    if (save) await page.evaluate((s) => { const a = window.__achievements; localStorage.clear();      /* another player: a save never goes backwards */ Object.assign(a.stats, s.stats); Object.assign(a.stats.life.stagePlays, s.plays || {}); a._save(); }, save);
     await page.goto('http://localhost:8765/?art=lazy', { waitUntil: 'commit' });
     await page.waitForFunction(() => window.__game?.assetsReady && window.__game.scene === 'title', null, { timeout: 40000 });
     await page.evaluate(async () => {
@@ -94,6 +94,7 @@ const sign = await page.evaluate(async () => {
     const g = window.__game; window.__leaderboard.name = null; try { localStorage.removeItem('clippy_lb_name'); } catch { /* none yet */ }
     lastDeath('x', { endless: true });
     let asked = 0;
+    for (let i = 0; i < 300 && !g._namePrompt; i++) await new Promise((r) => { setTimeout(r, 10); });      // the board's answer, on a busy computer too
     for (let i = 0; i < 25; i++) { press('x'); await new Promise((r) => { setTimeout(r, 2); }); if (g._namePrompt) asked++; }
     const out = { asked, scene: g.scene, hammered: g._lbInitials?.join('') };
     tick(20); for (const k of 'bob') press(k, 3);

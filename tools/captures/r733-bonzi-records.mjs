@@ -55,9 +55,12 @@ const cont = await page.evaluate(() => {
     const out = [cont()]; options.set('hero', 'bonzi'); out.push(cont());
     achievements.stats.bonziStagesCleared.add(1).add(2).add(3); out.push(cont());
     achievements.stats.bonziStagesCleared.add(25); out.push(cont());
+    // Begun at stage 5 from STAGE SELECT: on from there, and at the end back to what is missing.
+    const from = (...n) => { achievements.stats.bonziStagesCleared.clear(); for (const s of n) achievements.stats.bonziStagesCleared.add(s); out.push(cont()); };
+    from(5); from(1, 5, 6); from(5, 6, 7, 8, 9, 10, 11, 12, 13);
     achievements.stats.bonziStagesCleared.clear(); return out;
 });
-check('CONTINUE goes by how far this hero has come', cont.join(' | ') === 'CONTINUE: STAGE 13 |  | CONTINUE: STAGE 3B | CONTINUE: STAGE 04', cont.join(' | '));
+check('CONTINUE goes by how far this hero has come', cont.map((c) => c?.slice(16)).join() === '13,01,3B,04,06,02,01', cont.join(' | '));
 
 // ---- the trail of a run says who ran, and the server takes it ----
 const trails = await page.evaluate(async () => {

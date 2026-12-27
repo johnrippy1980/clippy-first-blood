@@ -4,12 +4,46 @@
 // update we re-check unlock predicates against the stats object.
 
 import { audio } from './audio.js';
+import { dailyChallenge } from './daily.js';
 
 const STORAGE_KEY = 'clippy_achievements';
+// A second copy of the save. A tab that still runs an older version of the game, or a step
+// back to one, writes the first copy anew from the fields it knows and from what it knew
+// when it was opened. What that loses is still in here. Both are put together when the
+// game is opened and each time it saves, so nobody's progress goes backwards.
+const SECOND_KEY = 'clippy_achievements_2';
+const RANKS = ['', 'D', 'C', 'B', 'A', 'S'];
+const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const kind = v => (v instanceof Set || Array.isArray(v) ? 'list' : v === null ? 'null' : typeof v);
+
+// The better of two values of a save, field by field.
+function better(a, b, name = '') {
+    if (a == null || b == null) return a ?? b;
+    if (kind(a) !== kind(b)) return b;
+    if (Array.isArray(a)) return [...new Set([...a, ...b])];
+    if (isMap(a)) return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(k => [k, better(a[k], b[k], k)]));
+    if (name.endsWith('CampaignRank')) return RANKS.indexOf(b) > RANKS.indexOf(a) ? b : a;
+    if (typeof a === 'number') {
+        return !name.endsWith('Time') ? Math.max(a, b) : a && b ? Math.min(a, b) : a || b;      // the faster; 0 is none
+    }
+    return a || b;
+}
+function together(mine, kept) {
+    const all = better(mine, kept);
+    // A streak can end. Not the longer one counts but the later.
+    // A day after tomorrow comes from a clock that was wrong; it would win for good.
+    const late = dailyChallenge.nextDayKey(), day = ({ stats: { lastDailyDay: d } }) => (!d || d > late ? '' : d);
+    const { dailyStreak, lastDailyDay } = (day(kept) > day(mine) ? kept : mine).stats;
+    return { ...all, stats: { ...all.stats, dailyStreak, lastDailyDay } };
+}
 
 // The road from START GAME to the credits, 3B and 4B included.
 export const CAMPAIGN = [1, 2, 3, 25, 4, 23, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 const asBonzi = s => CAMPAIGN.filter(n => s.bonziStagesCleared?.has?.(n)).length;
+const inCoop = s => CAMPAIGN.filter(n => s.coopStagesCleared?.has?.(n)).length;
+// 4B never has two fighters on the screen, so it does not count here.
+const DUO_CAMPAIGN = CAMPAIGN.filter(n => n !== 23);
+const inDuo = s => DUO_CAMPAIGN.filter(n => s.duoStagesCleared?.has?.(n)).length;
 
 export const ACHIEVEMENT_LIST = [
     { id: 'first_blood',   name: 'FIRST BLOOD',     desc: 'KILL YOUR FIRST ENEMY',                 icon: '!',  gate: s => s.totalKills >= 1 },
@@ -65,7 +99,7 @@ export const ACHIEVEMENT_LIST = [
     // stat counter so single-player progress never trips them. coopOnly:true
     // tells the gallery to render them in the co-op sub-section.
     { id: 'coop_stage_1',  name: 'TWO PAPERCLIPS',   desc: 'CLEAR STAGE 1 IN CO-OP',                icon: '2',  coopOnly: true, gate: s => s.coopStagesCleared?.has?.(1) },
-    { id: 'coop_campaign', name: 'PROFESSIONAL PARTNERSHIP', desc: 'CLEAR THE FULL CAMPAIGN IN CO-OP', icon: '#',  coopOnly: true, gate: s => s.coopStagesCleared?.has?.(13) },
+    { id: 'coop_campaign', name: 'PROFESSIONAL PARTNERSHIP', desc: 'CLEAR THE FULL CAMPAIGN IN CO-OP', icon: '#',  coopOnly: true, gate: s => inCoop(s) >= CAMPAIGN.length, progress: s => [inCoop(s), CAMPAIGN.length] },
     { id: 'coop_sync_hp',  name: 'SYNCED HEARTBEAT', desc: 'BOTH PLAYERS AT 1 HP, BOTH SURVIVE',    icon: 'V',  coopOnly: true, gate: s => (s.coopSyncedSurvives || 0) >= 1 },
     { id: 'coop_tag_boss', name: 'TAG TEAM CHAMPIONS', desc: 'CLEAR A BOSS WITH 4+ TAG SWAPS',      icon: 'T',  coopOnly: true, gate: s => (s.coopTagBossWins || 0) >= 1 },
     { id: 'coop_carry',    name: 'CARRY ON',         desc: 'CLEAR A STAGE AFTER 5+ PARTNER DEATHS', icon: 'C',  coopOnly: true, gate: s => (s.coopCarryClears || 0) >= 1 },
@@ -89,7 +123,7 @@ export const ACHIEVEMENT_LIST = [
     // count only deliberate partner contact (boosted burn), not the passive
     // countdown that self-revives every downed player.
     { id: 'duo_stage_1',   name: 'BOTH BARRELS',     desc: 'CLEAR STAGE 1 IN DUO',                  icon: '2',  coopOnly: true, gate: s => s.duoStagesCleared?.has?.(1) },
-    { id: 'duo_campaign',  name: 'SIDE BY SIDE',     desc: 'CLEAR THE FULL CAMPAIGN IN DUO',        icon: '#',  coopOnly: true, gate: s => s.duoStagesCleared?.has?.(13) },
+    { id: 'duo_campaign',  name: 'SIDE BY SIDE',     desc: 'CLEAR THE FULL CAMPAIGN IN DUO',        icon: '#',  coopOnly: true, gate: s => inDuo(s) >= DUO_CAMPAIGN.length, progress: s => [inDuo(s), DUO_CAMPAIGN.length] },
     { id: 'duo_revive',    name: 'HANDS-ON RESCUE',  desc: 'TOUCH-REVIVE A DOWNED PARTNER',         icon: 'V',  coopOnly: true, gate: s => (s.duoTouchRevives || 0) >= 1 },
     { id: 'duo_revive_10', name: 'FIELD MEDIC',      desc: 'TOUCH-REVIVE 10 DOWNED PARTNERS',       icon: 'M',  coopOnly: true, gate: s => (s.duoTouchRevives || 0) >= 10, progress: s => [Math.min(s.duoTouchRevives || 0, 10), 10] },
     { id: 'duo_endless_10',name: 'DOUBLE OVERTIME',  desc: 'SURVIVE TO WAVE 10 IN DUO ENDLESS',     icon: 'X',  coopOnly: true, gate: s => (s.bestDuoEndlessWave || 0) >= 10, progress: s => [Math.min(s.bestDuoEndlessWave || 0, 10), 10] },
@@ -201,6 +235,8 @@ class Achievements {
             bonziStagesCleared: new Set(),
             bonziBestBossRushTime: 0,
             bonziBestTimeTrialTime: 0,
+            bonziBestCampaignTime: 0,
+            bonziBestCampaignRank: '',
             bonziSightings: 0,
             // R695: lifetime totals for the STATS screen. Unlike the
             // run-cumulative snapshot fields above (totalKills etc., which
@@ -228,9 +264,11 @@ class Achievements {
 
     _load() {
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return;
-            const data = JSON.parse(raw);
+            const raw = localStorage.getItem(STORAGE_KEY), kept = this._kept();
+            if (!raw && !kept) return;
+            let data = null;
+            try { data = JSON.parse(raw); } catch (e) { if (!kept) throw e; }
+            if (!isMap(data?.stats)) data = kept || data || {};      // gone or damaged: the second copy it is
             // R226 migration: pre-version saves used the old 8-stage numbering
             // where stage 4=BOARDROOM, ..., 8=CLOUD, 9=RECYCLE BIN, etc. After
             // inserting THE PIPELINE at id=4 everything ≥4 shifts up by one.
@@ -278,6 +316,15 @@ class Achievements {
                 }
                 data.stats.stageBestScores = shifted;
             }
+            if (isMap(data.stats)) {
+                if (sv < 728) {
+                    data.stats.bestCampaignTime = 0;      // it measured something else
+                    // Such a save has no furthestStage. Ask the stages played now, or the second copy answers.
+                    data.stats.furthestStage ??= Math.max(1, ...Object.keys(data.stats.life?.stagePlays || {}).map(Number).filter(n => n >= 1 && n <= 13));
+                }
+                this._sound(data);
+                if (kept) data = together(data, kept);
+            }
             if (Array.isArray(data.unlocked)) {
                 for (const id of data.unlocked) {
                     if (ACHIEVEMENT_LIST.some(a => a.id === id)) this.unlocked.add(id);
@@ -318,7 +365,7 @@ class Achievements {
                 this.stats.lastDailyDay = data.stats.lastDailyDay || '';
                 // Before R728 the clock skipped the five engine stages, so an
                 // older best time could never be beaten. Let the next run set it.
-                this.stats.bestCampaignTime = sv >= 728 ? data.stats.bestCampaignTime || 0 : 0;
+                this.stats.bestCampaignTime = data.stats.bestCampaignTime || 0;
                 this.stats.bestCampaignRank = data.stats.bestCampaignRank || '';
                 // R279: konami unlock persists across sessions so the
                 // user doesn't have to re-enter the code every time.
@@ -351,7 +398,8 @@ class Achievements {
                 this.stats.bestDuoEndlessWave    = Math.max(0, data.stats.bestDuoEndlessWave | 0);
                 this.stats.bonziDefeated         = data.stats.bonziDefeated === true;
                 if (Array.isArray(data.stats.bonziStagesCleared)) this.stats.bonziStagesCleared = new Set(data.stats.bonziStagesCleared.filter(Number.isInteger));
-                for (const k of ['bonziBestBossRushTime', 'bonziBestTimeTrialTime']) this.stats[k] = Math.max(0, data.stats[k] | 0);
+                for (const k of ['bonziBestBossRushTime', 'bonziBestTimeTrialTime', 'bonziBestCampaignTime']) this.stats[k] = Math.max(0, data.stats[k] | 0);
+                this.stats.bonziBestCampaignRank = RANKS.includes(data.stats.bonziBestCampaignRank) ? data.stats.bonziBestCampaignRank : '';
                 this.stats.bonziSightings        = Math.max(0, Math.min(999, Number(data.stats.bonziSightings) || 0));
                 // R695: lifetime STATS-screen totals. Type-guard each field —
                 // a save written by a pre-695 build simply has no life block.
@@ -384,9 +432,19 @@ class Achievements {
         }
     }
 
+    // The second copy, if there is one.
+    _kept(key = SECOND_KEY) {
+        try { const k = JSON.parse(localStorage.getItem(key)); return isMap(k?.stats) ? this._sound(k) : null; } catch (e) { return null; }
+    }
+    // A copy without the fields that are not what they should be.
+    _sound(data) {
+        for (const k of Object.keys(data.stats)) if (k in this.stats && kind(data.stats[k]) !== kind(this.stats[k])) delete data.stats[k];
+        return data;
+    }
+
     _save() {
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            const kept = this._kept(), first = this._kept(STORAGE_KEY), mine = {
                 // R705 added the duo stat block — additive with zero/empty
                 // defaults. R728 changed what bestCampaignTime measures, and
                 // _load drops the value from any save older than that.
@@ -437,11 +495,18 @@ class Achievements {
                     bonziStagesCleared:     Array.from(this.stats.bonziStagesCleared),
                     bonziBestBossRushTime:  this.stats.bonziBestBossRushTime,
                     bonziBestTimeTrialTime: this.stats.bonziBestTimeTrialTime,
+                    bonziBestCampaignTime:  this.stats.bonziBestCampaignTime,
+                    bonziBestCampaignRank:  this.stats.bonziBestCampaignRank,
                     bonziSightings:        this.stats.bonziSightings || 0,
                     // R695: lifetime STATS-screen totals.
                     life: this.stats.life,
                 },
-            }));
+            };
+            let all = kept ? together(mine, kept) : mine;
+            if (first?.schemaVersion >= 728) all = together(all, first);      // what an older tab has won since
+            const save = JSON.stringify(all);
+            localStorage.setItem(STORAGE_KEY, save);
+            localStorage.setItem(SECOND_KEY, save);
         } catch (e) {}
     }
 

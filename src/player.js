@@ -163,6 +163,20 @@ export const RAGE_BARKS = {
 };
 export const rageBark = (who) => RAGE_BARKS[who][(Math.random() * RAGE_BARKS[who].length) | 0];
 
+// A picture in one of four turns, clockwise. `foot`: it stands on (x, y) with that many
+// pixels of its lower edge in what it stands on; without it (x, y) is its middle.
+function drawTurned(ctx, img, x, y, turns, foot = null) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.translate(x + (img.width & 1) / 2, y + (img.width & 1) / 2);
+    ctx.rotate(turns * Math.PI / 2);
+    ctx.drawImage(img, -img.width / 2, foot == null ? -img.height / 2 : foot - img.height - (img.width & 1) / 2);
+    ctx.restore();
+}
+// How a banana sits on what it hit: its peel on the ground (0), on a wall to the left (1),
+// on the ceiling (2) or on a wall to the right (3).
+const sitsOn = b => (Math.abs(b.vx) > Math.abs(b.vy) ? (b.vx > 0 ? 3 : 1) : b.vy < 0 ? 2 : 0);
+
 // Shots deal damage along _damageOrigin()'s line but have to look as if they
 // leave the painted barrel. `lead` is the sideways gap between the two, which a
 // tracer closes in flight; `barrel` is how far it travels before it clears the
@@ -455,6 +469,7 @@ export class Player {
         this._grenadeCooldown = 0;
         // Bonzi's specials: ready again, nothing in flight from the last stage.
         this._gazeCooldown = this._screamCooldown = this._popupCooldown = 0;
+        this._bonziKeyHeld = false;         // let go while he was down: nothing goes off now
         this._gazeTimer = 0;
         this._gazeTarget = null;
         this._popups = [];
@@ -1865,10 +1880,10 @@ export class Player {
                 fire(ndx * sp * cos - ndy * sp * sin, ndx * sp * sin + ndy * sp * cos);
             }
         } else if (this.weapon === 'BANANA') {
-            // Single goo blob, slight arc-up so it feels lobbed rather than
-            // hitscan. The blob marks itself as banana on creation; sticky
-            // behavior is handled by onBulletHit + _updateBullets.
-            fire(ndx * sp, ndy * sp - 0.6);
+            // Straight to where he aims. It used to climb all the way, over crates and
+            // whatever stands on the ground, and past the crosshair. The blob marks itself
+            // as banana on creation; sticky behavior is handled by onBulletHit + _updateBullets.
+            fire(ndx * sp, ndy * sp);
             const b = this.bullets[this.bullets.length - 1];
             b.banana = true;
             b.life = 90;   // travel time before forced auto-detonate in air
@@ -2318,7 +2333,9 @@ export class Player {
             // so it doesn't drift off as the enemy moves. Auto-detonates when
             // stuckLife reaches 0.
             if (b.stuck && b.banana) {
-                if (b._stickTarget && b._stickTarget.alive) {
+                // Somebody else has killed what it stuck to: it drops.
+                if (b._stickTarget && !b._stickTarget.alive) { Object.assign(b, { _stickTarget: null, stuck: false, vx: 0, vy: 3, life: 90 }); continue; }
+                if (b._stickTarget) {
                     b.x = b._stickTarget.x + b._stickTarget.w / 2 + (b._stickOffX || 0);
                     b.y = b._stickTarget.y + b._stickTarget.h / 2 + (b._stickOffY || 0);
                 }
@@ -2389,6 +2406,8 @@ export class Player {
                 } else if (b.banana) {
                     // R568d: banana sticks to walls. Plant flush against the
                     // surface and start the 2s countdown.
+                    // Down is blocked on the ground, up at a ceiling, sideways at a wall.
+                    b._sits = level.isSolid(b.prevX, b.y) ? (b.vy < 0 ? 2 : 0) : level.isSolid(b.x, b.prevY) ? (b.vx > 0 ? 3 : 1) : sitsOn(b);
                     b.x = b.prevX; b.y = b.prevY;
                     b.vx = 0; b.vy = 0;
                     b.stuck = true;
@@ -2501,6 +2520,11 @@ export class Player {
     // gives shoulder-charge a 2× damage modifier (read elsewhere).
     _handleBonziSpecials() {
         if (this.state === STATE.DIE || this.state === STATE.POUNCE) return;
+        // Not asked for a while: a pause, a card, he was down or off the field. A key let go
+        // meanwhile does not set anything off now.
+        const now = globalThis.__game?.bootTimer || 0, away = now - (this._specialsAt ?? now) > 20;
+        this._specialsAt = now;
+        if (away && !this.input.isHeld('grenade')) this._bonziKeyHeld = false;
         // Tick all the per-ability cooldowns down
         if (this._gazeCooldown > 0) this._gazeCooldown--;
         if (this._screamCooldown > 0) this._screamCooldown--;
@@ -2941,9 +2965,9 @@ export class Player {
                 if (wl.drop) game.pickups.spawn(wcx - 4, wcy - 4, wl.drop);
             }
         }
-        // FX: purple goo splash + shock ring
-        particles.explosion(bx, by, '#b860ff', 14);
-        particles.shockRing(bx, by, 10, 12, '#d090ff');
+        // FX: pulp and peel, and a shock ring
+        particles.explosionFx(bx, by, 'banana_burst', w.color, 10, { frames: 3, scale: 1 });
+        particles.shockRing(bx, by, 10, 12, '#fff0a0');
         audio.sfxFrom('bananaDetonate', bx);
         this.requestShake = Math.max(this.requestShake || 0, 1.4);
     }
@@ -2959,6 +2983,7 @@ export class Player {
         if (bullet.banana && !bullet.stuck && !killed && enemy) {
             bullet.stuck = true;
             bullet.stuckLife = WEAPON.BANANA.stickLife;
+            bullet._sits = sitsOn(bullet);
             bullet.stuckLifeMax = bullet.stuckLife;
             bullet._stickTarget = enemy;
             bullet._stickOffX = bullet.x - (enemy.x + enemy.w / 2);
@@ -3620,7 +3645,7 @@ export class Player {
         const hidden = this.grassHidden || this.waterHidden || this.state === STATE.COVER;
         const canPounce = hidden && this._pounceTarget && this.state !== STATE.POUNCE;
         // The first grenade, for those who skip the READY card, which names the button.
-        const canThrow = this.grenades > 0 && !this._everThrewGrenade && !options.get('showReady')
+        const canThrow = this.character !== 'bonzi' && this.grenades > 0 && !this._everThrewGrenade && !options.get('showReady')
             && !hidden && !naming && !canHide && this.state !== STATE.POUNCE && this.state !== STATE.DIE;
         // R217: idle bark bubble. Renders BEFORE other prompts so the
         // POUNCE / cover prompts (which are conditional on enemy state)
@@ -4171,11 +4196,11 @@ export class Player {
                         key = 'banana_stuck';
                     }
                     if (sprites.has(key)) {
-                        const img = sprites.images.get(key);
-                        ctx.drawImage(img, bx - (img.width >> 1), by - (img.height >> 1));
+                        // Its peel lies on whatever it hit: ground, wall or ceiling.
+                        drawTurned(ctx, sprites.images.get(key), bx, by, b._sits || 0, 4);
                     } else {
                         // Fallback to procedural blob if asset missing
-                        ctx.fillStyle = '#b860ff';
+                        ctx.fillStyle = b.color;
                         ctx.fillRect(bx - 4, by - 4, 8, 8);
                     }
                     continue;
@@ -4232,33 +4257,15 @@ export class Player {
                 ctx.globalAlpha = 1;
                 ctx.fillStyle = '#ffe070';
                 ctx.fillRect(bx - 1, by - 1, 3, 3);
-            } else if (b.banana) {
-                // R568k: painted banana flight sprite. Flip horizontally if
-                // travelling left so the teardrop point leads the motion.
+            } else if (b.weapon === 'BANANA') {     // those of the tag-in that pierce as well
+                // It tumbles the way it flies: four painted steps, then a quarter turn.
                 if (sprites.has('banana_flight')) {
-                    const img = sprites.images.get('banana_flight');
-                    const flipH = b.vx < 0;
-                    ctx.save();
-                    if (flipH) {
-                        ctx.translate(bx + (img.width >> 1), by - (img.height >> 1));
-                        ctx.scale(-1, 1);
-                        ctx.drawImage(img, 0, 0);
-                    } else {
-                        ctx.drawImage(img, bx - (img.width >> 1), by - (img.height >> 1));
-                    }
-                    ctx.restore();
-                    // Faded trailing droplet for arc readability
-                    if (b.prevX != null) {
-                        const tx = Math.round(b.prevX + trailX - camera.viewX);
-                        const ty = Math.round(b.prevY + trailY - camera.viewY);
-                        ctx.globalAlpha = 0.4;
-                        ctx.fillStyle = '#a050ff';
-                        ctx.fillRect(tx - 1, ty - 1, 2, 2);
-                        ctx.globalAlpha = 1;
-                    }
+                    const turn = options.get('reducedMotion') ? 0 : Math.floor(b.life / 3) * (b.vx < 0 ? 1 : -1);
+                    const step = ((turn % 16) + 16) % 16, name = step & 3 ? `banana_flight_${(step & 3) + 1}` : 'banana_flight';
+                    drawTurned(ctx, sprites.images.get(name) || sprites.images.get('banana_flight'), bx, by, step >> 2);
                 } else {
                     // Fallback procedural blob
-                    ctx.fillStyle = '#a050ff';
+                    ctx.fillStyle = b.color;
                     ctx.fillRect(bx - 2, by - 2, 5, 5);
                 }
             } else {
@@ -4821,13 +4828,13 @@ export class Player {
         let norm = Math.hypot(dx, dy);
         if (norm < 0.001) { dx = this.aim.x; dy = this.aim.y; norm = Math.hypot(dx, dy) || 1; }
         dx /= norm; dy /= norm;
-        // Preserve Bonzi's GAZE assist, now relative to the actual emitter.
+        // Bonzi's GAZE, relative to the actual emitter.
         if (this._gazeTimer > 0 && this._gazeTarget?.alive) {
             const tx = this._gazeTarget.x + this._gazeTarget.w / 2 - muzzle.x;
             const ty = this._gazeTarget.y + this._gazeTarget.h / 2 - muzzle.y;
             const distance = Math.hypot(tx, ty) || 1;
-            dx = dx * 0.7 + tx / distance * 0.3;
-            dy = dy * 0.7 + ty / distance * 0.3;
+            // Straight at it, as LOCK ON promises. What is behind him he has to turn to.
+            if (dx * tx + dy * ty > 0) { dx = tx / distance; dy = ty / distance; }
         }
         norm = Math.hypot(dx, dy) || 1;
         return { x: dx / norm, y: dy / norm };

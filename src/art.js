@@ -203,12 +203,15 @@ export function stageArt(n, { bonzi = false } = {}) {
 
 // Worth fetching once stage n is under way: the rest of this stage, then the
 // next one. `plan` false (data saver) keeps it to what this stage will show.
-export function aheadArt(n, { bonzi = false, cardFor = () => null, plan = true } = {}) {
+// `bonzi`: he is on the field, alone or as the partner. `hero`: who plays alone, and
+// so whose ending it is.
+export function aheadArt(n, { bonzi = false, hero = 'clippy', cardFor = () => null, plan = true } = {}) {
     const names = [...(PLATES[n] || []), ...(PLATES[n] ? replyCards() : []), ...matching('relic_.*'), ...(EXIT_CARDS[n] || [])];
     if (plan) {
         const next = NEXT[n];
         if (next) names.push(cardFor(next), ...stageArt(next, { bonzi }));
-        if (n === 13 || n === 22) names.push(...(bonzi ? HIS_ENDING : ENDING_ART));
+        if (n === 13 || n === 22) names.push(...(hero === 'bonzi' ? HIS_ENDING : ENDING_ART));
+        if (n === 26 && hero === 'bonzi') names.push('card_recyclebin_2026');      // his page after P8
     }
     return [...new Set(names.filter(Boolean))];
 }
