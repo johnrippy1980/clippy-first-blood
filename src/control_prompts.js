@@ -20,6 +20,10 @@ const SCENE_CONTROLS = {
     play: { move: ['Arrows', 'Move / aim', 'move'], jump: ['Jump', 'Jump', 'jump'], shoot: ['Fire', 'Hold to fire', 'fire'],
         shield: ['Shield', 'Hold shield', 'shield'], grenade: ['Bomb', 'Grenade', 'grenade'],
         special: ['Dash', 'Special / dash', 'dash'], cycle: ['Swap', 'Swap weapon', 'swap'] },
+    // Bonzi has one weapon, and his specials are on the grenade button.
+    apePlay: { move: ['Arrows', 'Move / aim', 'move'], jump: ['Jump', 'Jump', 'jump'], shoot: ['Fire', 'Hold to fire', 'fire'],
+        shield: ['Shield', 'Hold shield', 'shield'], grenade: ['Scream', 'Scream / hold: popups', 'scream'],
+        special: ['Dash', 'Ram / dash', 'dash'] },
     doomPlay: { move: ['Arrows', 'Walk / turn', 'walk'], jump: ['Use', 'Open doors', 'open doors'], shoot: ['Fire', 'Hold to fire', 'fire'],
         shield: ['Map', 'Show the map', 'map'], cycle: ['Swap', 'Swap weapon', 'swap'] },
     turretPlay: { aim: ['Arrows', 'Aim', 'aim'], shoot: ['Fire', 'Hold to fire', 'fire'], grenade: ['Bomb', 'Throw a bomb', 'bomb'] },
@@ -35,9 +39,10 @@ export const sceneControls = scene => SCENE_CONTROLS[scene];
 
 // Which of them counts now. It stays the stage's own while the game is paused.
 export function controlScene(game) {
-    if (game.bossPractice?.active || !['doomPlay', 'turretPlay', 'beatPlay', 'fpsPlay', 'pause', 'bossIntro'].includes(game.scene)) return 'play';
+    const platform = (game.player?.character || game.hero) === 'bonzi' ? 'apePlay' : 'play';
+    if (game.bossPractice?.active || !['doomPlay', 'turretPlay', 'beatPlay', 'fpsPlay', 'pause', 'bossIntro'].includes(game.scene)) return platform;
     return game._doomMode ? 'doomPlay' : game._turretMode ? 'turretPlay' : game._fpsMode ? 'fpsPlay'
-        : game._beatMode ? (game._beatEmUp?.meleeMode ? 'beatPlay' : 'beatGun') : 'play';
+        : game._beatMode ? (game._beatEmUp?.meleeMode ? 'beatPlay' : 'beatGun') : platform;
 }
 
 export function padButtonPrompt(index, { compact = false } = {}) {
@@ -101,7 +106,8 @@ export function pauseHelp(scene) {
     const controls = SCENE_CONTROLS[scene], touch = input.activeDevice === 'touch';
     const line = action => `${actionPrompt(action, { compact: true, scene })} ${controls[action][2].toUpperCase()}`;
     const buttons = touch ? [] : ['jump', 'shoot', 'grenade', 'shield'].filter(a => controls[a]).map(line);
-    return [controls.aim && line('aim'), buttons.slice(0, 2).join(' / '), buttons.slice(2).join(' / ')].filter(Boolean);
+    if (scene === 'apePlay') buttons.push(`HOLD ${actionPrompt('grenade', { compact: true, scene })} POPUPS`);
+    return [controls.aim && line('aim'), buttons.slice(0, scene === 'apePlay' ? 3 : 2).join(' / '), buttons.slice(scene === 'apePlay' ? 3 : 2).join(' / ')].filter(Boolean);
 }
 
 // WASD and Space do what the arrows and Z do, and suit a hand that is not on the mouse.

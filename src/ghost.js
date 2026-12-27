@@ -11,7 +11,8 @@
 // Scope: per-stage best, by stage clear time (frames). Only clean campaign
 // runs record (the caller gates out daily/training/boss-rush/warp), so a
 // ghost is always a fair pace to chase. Persisted to localStorage, one best
-// path per stage.
+// path per stage and hero: Clippy's under the number of the stage, Bonzi's under
+// '1:bonzi'. (Another STORE_VERSION would throw away every ghost there is.)
 
 const STORE_KEY = 'clippy_ghosts';
 const STORE_VERSION = 1;

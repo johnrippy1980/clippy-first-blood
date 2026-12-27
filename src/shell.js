@@ -16,7 +16,7 @@ const SCENE_LABELS = {
     options: 'Personal preferences', controls: 'Control assignments', stageIntro: 'Next assignment',
     stageClear: 'Assignment complete', stageCard: 'Moving up the ladder', gameOver: 'Employment interrupted',
     bossPractice: 'Boss practice / Choose your fight', bossPracticeResult: 'Boss practice / Results',
-    gameComplete: 'All paperwork filed', relicPick: 'Choose an upgrade', dailyBrief: 'Daily briefing',
+    gameComplete: 'All paperwork filed', postGame: 'Overtime / New stages are open', relicPick: 'Choose an upgrade', dailyBrief: 'Daily briefing',
     bonziHint: 'Personnel file / Secret recruit',
 };
 export function initShell(game, canvas) {
@@ -47,6 +47,7 @@ export function initShell(game, canvas) {
             el.textContent = mouseHandHelp(dialog.contains(el) ? 'play' : controlScene(game), duo());
             el.hidden = !el.textContent;
         }
+        for (const el of dialog.querySelectorAll('[data-hero]')) el.hidden = el.dataset.hero !== game.hero;      // who plays alone
         for (const el of dialog.querySelectorAll('[data-duo]')) {
             const row = el.closest('tr'), action = el.dataset.duo;
             el.textContent = duoPrompt(Number(row.dataset.player), action, { pad: row.dataset.pad !== undefined, compact: action === 'move' });
@@ -58,7 +59,7 @@ export function initShell(game, canvas) {
             ? ' Hold to fire. Right stick aims.' : input.activeDevice === 'touch'
             ? ' Hold to fire. Use the arrows to aim.' : ' Hold to fire. Mouse aims; click fires.'));
         const notes = dialog.querySelectorAll('.controller-note p');
-        notes[0].textContent = `Controller mapping: left stick / D-pad moves, ${actionPrompt('jump', {device:'gamepad'})} jumps, ${actionPrompt('shoot', {device:'gamepad'})} fires, ${actionPrompt('special', {device:'gamepad'})} uses special, ${actionPrompt('grenade', {device:'gamepad'})} throws grenades, ${actionPrompt('shield', {device:'gamepad'})} shields, ${actionPrompt('aimlock', {device:'gamepad'})} locks aim. Right stick aims. ${actionPrompt('pause', {device:'gamepad'})} pauses. Remap in Options → Controls.`;
+        notes[0].textContent = `Controller mapping: left stick / D-pad moves, ${actionPrompt('jump', {device:'gamepad'})} jumps, ${actionPrompt('shoot', {device:'gamepad'})} fires, ${actionPrompt('special', {device:'gamepad'})} uses special, ${actionPrompt('grenade', {device:'gamepad'})} ${game.hero === 'bonzi' ? 'screams' : 'throws grenades'}, ${actionPrompt('shield', {device:'gamepad'})} shields, ${actionPrompt('aimlock', {device:'gamepad'})} locks aim. Right stick aims. ${actionPrompt('pause', {device:'gamepad'})} pauses. Remap in Options → Controls.`;
         // There is no dedicated aim-lock touch button; do not imply a missing
         // touch control exists just because the keyboard action is available.
         const aimHelp = dialog.querySelector('[data-key="aimlock"]')?.closest('p');

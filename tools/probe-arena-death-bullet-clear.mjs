@@ -37,7 +37,7 @@ const result = await page.evaluate(async (base) => {
       if (!Cls) return [className, 'SKIP (no export; keys=' + Object.keys(mod).join(',') + ')'];
       // Instantiate without running the real constructor (it needs a Game host).
       const inst = Object.create(Cls.prototype);
-      const p = { x: 100, y: 100, w: 16, h: 24, hp: 1, maxHp: 5, lives: 0,
+      const p = { character: 'clippy', x: 100, y: 100, w: 16, h: 24, hp: 1, maxHp: 5, lives: 0,
                   iframes: 0, rageFrames: 0, rageUsedThisStage: true, kills: 0, score: 0 };
       inst.player = p;
       inst.players = [p];   // R707/R709: the engines loop over every fighter

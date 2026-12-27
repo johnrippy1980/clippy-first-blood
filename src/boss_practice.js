@@ -32,7 +32,9 @@ export const BOSS_PRACTICE_CATALOG = Object.freeze([
     ['BONZI', 'BONZI', 26, 'bg_boardroom'],
 ].map(([kind, name, stage, arenaBg]) => Object.freeze({ kind, name, stage, arenaBg })));
 const ENCOUNTERS_KEY = 'clippy_boss_encounters_v1';
-const WEAPONS = Object.keys(WEAPON).filter(k => k !== 'BANANA');
+// What the WEAPON row offers: every gun, or Bonzi's launcher at its three levels.
+const GUNS = Object.keys(WEAPON).filter(k => k !== 'BANANA').map(weapon => ({ weapon, level: 1 }));
+const LAUNCHER = [1, 2, 3].map(level => ({ weapon: 'BANANA', level }));
 const PHASES = ['FULL FIGHT', 'PHASE 1 ONLY', 'PHASE 2'];
 const WORLD_KEYS = ['player', 'players', 'activePlayerIdx', 'level', 'camera', 'enemies', 'pickups',
     'parallax', 'boss', 'currentStage', 'coopMode', 'duoMode', 'dailyMode', 'endlessMode', 'trainingMode',
@@ -76,6 +78,8 @@ export class BossPractice {
     }
 
     get entry() { return BOSS_PRACTICE_CATALOG[this.bossIndex]; }
+    get armName() { const { weapon, level } = this.arms[this.weaponIndex]; return weapon === 'BANANA' ? `BANANA LV ${level}` : weapon; }
+    get arms() { return this.game._bonziOpen && options.get('hero') === 'bonzi' ? LAUNCHER : GUNS; }
     isUnlocked(entry = this.entry) {
         const g = this.game;
         return this.encounters.has(entry.kind) || achievements.stats.stagesCleared.has(entry.stage)
@@ -95,6 +99,7 @@ export class BossPractice {
         this.game.transitionTarget = null;
         this.game.scene = PRACTICE_SCENES.MENU;
         this.menuIndex = 0;
+        this.weaponIndex = Math.min(this.weaponIndex, this.arms.length - 1);     // the other hero may have had more
         audio.prepare(PACKAGE.platform, 'gorilla', 'world');     // no stage start fetches them for a drill
         consumeEdges();
     }
@@ -115,7 +120,7 @@ export class BossPractice {
         audio.playTrack('title');
         consumeEdges();
     }
-    get art() { return practiceArt(this.entry, this.entry.arenaBg || BOSS_LAIRS[this.entry.kind]?.arenaBg); }
+    get art() { return practiceArt(this.entry, this.entry.arenaBg || BOSS_LAIRS[this.entry.kind]?.arenaBg, this.arms === LAUNCHER); }
     start() {
         if (!this.isUnlocked()) { audio.sfx('select'); return false; }
         // Practice drops straight into the fight, so it has to wait here. The
@@ -149,7 +154,8 @@ export class BossPractice {
         g.parallax.setTheme(STAGES[entry.stage].theme);
         g.parallax.bgKeyOverride = entry.arenaBg || BOSS_LAIRS[entry.kind]?.arenaBg || null;
         g.parallax.setOwlRoosts([]);
-        g.player = new Player(80, 170);
+        g.coopMode = g.duoMode = false;      // one hero, whoever is set in the main menu
+        g.player = new Player(80, 170, g.hero);
         g.player.godMode = this.invulnerable;
         g.player.damageTakenMult = difficultyMults().taken;
         g.player.grenades = 3;
@@ -188,16 +194,16 @@ export class BossPractice {
         return true;
     }
     _equip() {
-        const p = this.game.player, weapon = WEAPONS[this.weaponIndex];
+        const p = this.game.player, { weapon, level } = this.arms[this.weaponIndex];
         p.weapon = weapon;
-        p.weaponLevel = 1;
+        p.weaponLevel = level;
         p.weaponTimer = -1;
         p.weaponInventory = [weapon];
         p._gunFalls = 0;        // he gets it straight back
     }
     _change(dir) {
         if (this.menuIndex === 0) this.bossIndex = cycle(this.bossIndex, dir, BOSS_PRACTICE_CATALOG.length);
-        if (this.menuIndex === 1) this.weaponIndex = cycle(this.weaponIndex, dir, WEAPONS.length);
+        if (this.menuIndex === 1) this.weaponIndex = cycle(this.weaponIndex, dir, this.arms.length);
         if (this.menuIndex === 2) this.phaseIndex = cycle(this.phaseIndex, dir, PHASES.length);
         if (this.menuIndex === 3) this.invulnerable = !this.invulnerable;
         audio.sfx('select');
@@ -239,7 +245,7 @@ export class BossPractice {
         else g.enemies.update(g.level, g.player);
         this.damageTaken += Math.max(0, hp - g.player.hp);
         // The selected drill weapon remains equipped after damage.
-        if (g.player.hp > 0 && g.player.weapon !== WEAPONS[this.weaponIndex]) this._equip();
+        if (g.player.hp > 0 && g.player.weapon !== this.arms[this.weaponIndex].weapon) this._equip();
         g.camera.followBossArena(g.player, g.boss);
         if (g.player.requestShake) { g.camera.shake(g.player.requestShake); g.player.requestShake = 0; }
         g.camera.update();
@@ -314,7 +320,7 @@ export class BossPractice {
         this._row(PRACTICE_SCENES.MENU, 0, this.menuIndex === 0, 68, 'BOSS', `< ${this.entry.name} >`);
         drawText(ctx, this.isUnlocked() ? `${this.bossIndex + 1}/${BOSS_PRACTICE_CATALOG.length}  READY TO PRACTICE` : 'LOCKED / ENCOUNTER IN CAMPAIGN',
             128, 88, this.isUnlocked() ? '#78c6a0' : '#d4927e', 1, 'center');
-        this._row(PRACTICE_SCENES.MENU, 1, this.menuIndex === 1, 106, 'WEAPON', WEAPONS[this.weaponIndex]);
+        this._row(PRACTICE_SCENES.MENU, 1, this.menuIndex === 1, 106, 'WEAPON', this.armName);
         this._row(PRACTICE_SCENES.MENU, 2, this.menuIndex === 2, 130, 'PHASE', PHASES[this.phaseIndex]);
         this._row(PRACTICE_SCENES.MENU, 3, this.menuIndex === 3, 154, 'INVULNERABLE', this.invulnerable ? 'ON' : 'OFF');
         this._row(PRACTICE_SCENES.MENU, 4, this.menuIndex === 4, 178,

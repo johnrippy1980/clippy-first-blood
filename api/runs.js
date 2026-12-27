@@ -78,7 +78,7 @@ export default async function handler(req, res) {
                 const key = partitionKey(mode, req.query.day);
                 if (!key) return res.status(400).json({ error: 'bad_key' });
                 const partRows = await withSchema((sql) => sql`
-                    SELECT name, score, time_frames, stages_cleared, verified, created_at
+                    SELECT name, score, time_frames, stages_cleared, verified, created_at, COALESCE(checkpoints->0->>'key' = 'bonzi', false) AS bonzi
                     FROM cfb_runs
                     WHERE mode = ${mode} AND daily_key = ${key} AND verified = true
                     ORDER BY score DESC
@@ -89,20 +89,20 @@ export default async function handler(req, res) {
 
             const rows = await withSchema((sql) => (TIME_RANKED.has(mode)
                 ? sql`
-                    SELECT name, score, time_frames, stages_cleared, verified, created_at
+                    SELECT name, score, time_frames, stages_cleared, verified, created_at, COALESCE(checkpoints->0->>'key' = 'bonzi', false) AS bonzi
                     FROM cfb_runs
                     WHERE mode = ${mode} AND verified = true
                     ORDER BY time_frames ASC
                     LIMIT ${limit}`
                 : WAVE_RANKED.has(mode)
                 ? sql`
-                    SELECT name, score, time_frames, stages_cleared, verified, created_at
+                    SELECT name, score, time_frames, stages_cleared, verified, created_at, COALESCE(checkpoints->0->>'key' = 'bonzi', false) AS bonzi
                     FROM cfb_runs
                     WHERE mode = ${mode} AND verified = true
                     ORDER BY stages_cleared DESC, score DESC
                     LIMIT ${limit}`
                 : sql`
-                    SELECT name, score, time_frames, stages_cleared, verified, created_at
+                    SELECT name, score, time_frames, stages_cleared, verified, created_at, COALESCE(checkpoints->0->>'key' = 'bonzi', false) AS bonzi
                     FROM cfb_runs
                     WHERE mode = ${mode} AND verified = true
                     ORDER BY score DESC

@@ -26,7 +26,8 @@ import { achievements } from './achievements.js';
 import { sprites, loopOf } from './sprites.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { particles } from './particles.js';
-import { RAGE_BARKS } from './player.js';
+import { rageBark } from './player.js';
+import { callHim } from './heroes.js';
 import { drawBossBar, drawDangerFace, drawHearts, drawHudIcon, drawLives, weaponIcon } from './hud.js';
 import { drawHurtEdge } from './combat_cues.js';
 import { hitLight } from './enemies.js';
@@ -56,8 +57,9 @@ const BULLET_FIRE_COOLDOWN = 6;
 // to 6) is used as soon as it exists; until then the poses given with each hero
 // stand in for it. "Gun" is for the stage where his gun is not jammed.
 const moves = (who, ground) => ({
-    newIdle:    [`r729_${who}_idle`],
-    newRun:     [1, 2, 3, 4, 5, 6].map(n => `r729_${who}_run_${n}`),
+    // R729 painted these two anew for Clippy only.
+    newIdle:    who === 'clippy' && ['r729_clippy_idle'],
+    newRun:     who === 'clippy' && [1, 2, 3, 4, 5, 6].map(n => `r729_clippy_run_${n}`),
     rise:       [`r720_${who}_jump_rise`],
     fall:       [`r720_${who}_jump_fall`],
     jab:        [`r722_${who}_backdash_1`],
@@ -75,7 +77,8 @@ const POSES = {
         idleGun: ['r722_clippy_backdash_4'], runGun: ['r722_clippy_backdash_1', 'r722_clippy_backdash_4'],
     }),
     bonzi: moves('bonzi', {
-        idle: ['r720_bonzi_idle'], run: [1, 2, 3, 2].map(n => `r720_bonzi_walk_${n}`),
+        // without a gun his fists are up
+        idle: ['r725_bonzi_hurt_recover'], run: [1, 2, 3, 2].map(n => `r720_bonzi_walk_${n}`),
         idleGun: ['r720_bonzi_idle'], runGun: [1, 2, 3, 2].map(n => `r720_bonzi_walk_${n}`),
     }),
 };
@@ -213,6 +216,8 @@ export class BeatEmUp {
     _makePlayer(pIdx) {
         return {
             pIdx,
+            // Looks and voice go by who it is, keys and points by pIdx.
+            character: pIdx === 1 ? 'bonzi' : this.game?.hero || 'clippy',
             x: 24 + pIdx * 20,
             y: (STREET_TOP + STREET_BOTTOM) / 2 + (pIdx ? 14 : 0),
             w: PLAYER_W, h: PLAYER_H,
@@ -278,7 +283,7 @@ export class BeatEmUp {
     _heard(name, who, gain = 1) { audio.sfxFrom(name, who.x + who.w / 2, gain); }
 
     // In duo the second fighter is the gorilla: other feet, another voice.
-    _isBonzi(p) { return this.duo && p.pIdx === 1; }
+    _isBonzi(p) { return p.character === 'bonzi'; }
 
     // R307 / R361 — ambient layer helpers
     _tickAmbience() {
@@ -445,7 +450,7 @@ export class BeatEmUp {
         for (const p of this.players) {
             if (!(p._fallT > 0)) continue;
             p._fallT--;
-            if (p._fallT === 44) audio.sfxFrom('bodyFall', p._fallX);
+            if (p._fallT === 44 && !this._isBonzi(p)) audio.sfxFrom('bodyFall', p._fallX);      // his last cry ends on that
             if (p._fallT === 0 && !this.duo && p.lives >= 0) audio.sfx('respawn');
         }
         if (this.phase === 'clear') {
@@ -636,7 +641,7 @@ export class BeatEmUp {
         p._latePress = null;
         const pressed = a => src.isPressed(a) || !!late?.has(a);
         // R418: rage tick + 1.5× movement boost
-        if (p.rageFrames > 0 && --p.rageFrames === 0 && p.pIdx !== 1) audio.sfx('rageEnd');       // he can be hurt again
+        if (p.rageFrames > 0 && --p.rageFrames === 0 && !this._isBonzi(p)) audio.sfx('rageEnd');       // he can be hurt again
         const rageMul = (p.rageFrames > 0 ? 1.5 : 1) * relicSpeed(p);
         p.vx = ax.x * PLAYER_SPEED_X * rageMul;
         // R409: depth-axis (y) movement only when grounded — once you
@@ -853,7 +858,7 @@ export class BeatEmUp {
             // `punch` thud; hook/roundhouse use the heavier `kick` (deeper
             // sub + bone-crack snap). Was reusing `hit`/`bossHit` which
             // were generic — heavy strikes now feel actually heavy.
-            const ape = this.duo && p.pIdx === 1;
+            const ape = this._isBonzi(p);
             if (onFlesh) audio.sfxFrom(ape ? (isHeavy ? 'gorillaKick' : 'gorillaPunch') : isHeavy ? 'kick' : 'punch', fist);
             if (onSteel) audio.sfxFrom(isHeavy ? 'kickMetal' : 'punchMetal', fist);
             this._hitStopFrames = Math.max(this._hitStopFrames || 0, isHeavy ? 4 : 2);
@@ -1331,7 +1336,7 @@ export class BeatEmUp {
         particles.floatingText?.(sx, p.y - 12, 'RAGE!!', '#ff3030', 70, -0.35, 1.4);
         // R418b: bark so the player reads WHY they're invuln. Both rise together, so
         // neither is printed over the other.
-        const bark = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0], half = textWidth(bark) / 2 + 4;
+        const bark = rageBark(p.character), half = textWidth(bark) / 2 + 4;
         particles.floatingText?.(Math.max(half, Math.min(GAME.W - half, sx)), p.y - 28, bark, '#ffe070', 150, -0.35, 1);
         for (let i = 0; i < 16; i++) {
             const a = (i / 16) * Math.PI * 2;
@@ -1345,7 +1350,7 @@ export class BeatEmUp {
     // up and fades, like the platformer boss barks.
     _barkBoss(e, pool) {
         if (Math.random() > 0.33) return;
-        const text = pool[(Math.random() * pool.length) | 0];
+        const text = callHim(pool[(Math.random() * pool.length) | 0], this.game?.hero);
         const drawX = e.x - this.scroll + e.w / 2;
         const drawY = e.y - 6;
         particles.floatingText?.(drawX, drawY, text, '#ff8060', 60, -0.5, 1);
@@ -1354,6 +1359,7 @@ export class BeatEmUp {
     _onPlayerDeath() {
         this._leaveBody(this.player);
         audio.sfx('playerDeath');
+        if (this._isBonzi(this.player)) this._heard('gorillaDie', this.player);
         this.player._fallT = 72;            // _drawBody lays him down after 28 to 30 ticks, see update()
         this.player._fallX = this._body.x;
         this.player.lives--;
@@ -1374,7 +1380,7 @@ export class BeatEmUp {
     // Only a picture: he collapses where he was hit while the new life starts.
     _leaveBody(p) {
         this._body = { x: p.x + p.w / 2, y: p.y + p.h, facing: p.facing, t: 0,
-                       poses: POSES[this.duo && p.pIdx === 1 ? 'bonzi' : 'clippy'].down };
+                       poses: POSES[p.character].down };
     }
 
     // R707: duo death — mirrors the platformer's R698 down/revive rules.
@@ -1677,7 +1683,7 @@ export class BeatEmUp {
                 ctx.fillRect(0, 0, GAME.W, GAME.H);
             }
             if (t > 60) {
-                const text = this.data.clearText || 'STAGE CLEAR';
+                const text = (this.game?.hero === 'bonzi' && this.data.bonziClearText) || this.data.clearText || 'STAGE CLEAR';
                 // Too long for one line: broken in the middle
                 const words = text.split(' '), half = Math.ceil(words.length / 2);
                 const lines = textWidth(text) * 2 > GAME.W - 8 ? [words.slice(0, half).join(' '), words.slice(half).join(' ')] : [text];
@@ -1795,7 +1801,7 @@ export class BeatEmUp {
 
     // The name of the picture for what a hero is doing right now.
     _heroPose(p) {
-        const set = POSES[this.duo && p.pIdx === 1 ? 'bonzi' : 'clippy'];
+        const set = POSES[p.character];
         const at = (list, t) => list[Math.min(list.length - 1, Math.floor(t * list.length))];
         if (p._duoDownT != null) return set.down[2];
         if (p._hurtT > 0) return at(set.hurt, 1 - p._hurtT / HURT_T);
@@ -1804,7 +1810,7 @@ export class BeatEmUp {
         const gun = !this.meleeMode || p._armed;
         const moving = (Math.abs(p.vx) + Math.abs(p.vy)) > 0.1;
         const fresh = moving ? set.newRun : set.newIdle;
-        const list = fresh.every(n => sprites.has(n)) && (!gun || playerFrameData.get(fresh[0])?.grip) ? fresh
+        const list = fresh && fresh.every(n => sprites.has(n)) && (!gun || playerFrameData.get(fresh[0])?.grip) ? fresh
             : moving ? (gun ? set.runGun : set.run) : (gun ? set.idleGun : set.idle);
         return list[Math.floor(p.runFrame * list.length / 4) % list.length];
     }

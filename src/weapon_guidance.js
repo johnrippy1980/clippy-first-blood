@@ -6,6 +6,11 @@ export const WEAPON_TIP_STORAGE = 'clippy_weapon_tips_v1';
 export const WEAPON_TIP_FRAMES = 240;
 const WAIT_LIMIT = 900;
 const ownsWeapon = weapon => Object.hasOwn(WEAPON, weapon);
+// Alone the guns Bonzi cannot hold make his launcher stronger. That is worth a card of its
+// own, also for those who met the launcher in co-op.
+const ALONE = 'BANANA alone';
+const alone = () => globalThis.__game?.hero === 'bonzi';
+const card = weapon => (weapon === 'BANANA' && alone() ? ALONE : weapon);
 
 // The same facts drive the persistent cabinet advice and short first-use card.
 // Resolve prompts at display time so remaps and device changes remain truthful.
@@ -34,9 +39,9 @@ export function weaponGuide(weapon, { compact = false, device } = {}) {
         CHAINSAW: ['CHAINSAW', compact ? `${hold}. Keep enemies against the blade.`
             : `${hold} to rev and cut. Keep targets in front of the blade; walls block its reach.`],
         BANANA: ['BANANA LAUNCHER', !bound(fire) ? 'Bind Fire in Controls to launch and detonate bananas.'
-            : compact ? `Bananas stick. ${fire} again detonates them.${bound(special) ? ` ${special}: scream to stun. Hold ${special}: popups.` : ''}`
+            : compact ? `Bananas stick. ${fire} again detonates them.${alone() ? ' Guns make the launcher stronger.' : ''}${bound(special) ? ` ${special}: scream to stun. Hold ${special}: popups.` : ''}`
             : `Bananas stick to enemies and walls. Press ${fire} again to detonate stuck bananas, or wait for the fuse.${bound(special)
-                ? ` ${special} is a scream that stuns nearby enemies, holding ${special} throws popups, and ${special} while firing locks his gaze on a target.` : ''}`],
+                ? ` ${special} is a scream that stuns nearby enemies, holding ${special} throws popups, and ${special} while firing locks his gaze on a target.` : ''}${alone() ? ' Every gun you pick up makes the launcher stronger, up to level 3.' : ''}`],
     };
     const [title, text] = guides[weapon];
     return { weapon, title, text, color: WEAPON[weapon].color };
@@ -66,7 +71,7 @@ export class WeaponGuidance {
         try {
             this.storage = storage ?? globalThis.localStorage;
             const saved = JSON.parse(this.storage?.getItem(WEAPON_TIP_STORAGE) || '[]');
-            if (Array.isArray(saved)) this.seen = new Set(saved.filter(ownsWeapon));
+            if (Array.isArray(saved)) this.seen = new Set(saved.filter(k => k === ALONE || ownsWeapon(k)));
         } catch (_) { /* Advice still works when browser storage is unavailable. */ }
         this.clear();
     }
@@ -74,7 +79,7 @@ export class WeaponGuidance {
     clear() { this.pending = null; this.active = null; this.player = null; }
 
     pickup(player, weapon) {
-        if (!player || !ownsWeapon(weapon) || this.seen.has(weapon)) return;
+        if (!player || !ownsWeapon(weapon) || this.seen.has(card(weapon))) return;
         // One pending card, always for the current equipment. Rapid pickups
         // never create a queue of instructions for weapons no longer held.
         this.player = player;
@@ -99,7 +104,7 @@ export class WeaponGuidance {
                 const weapon = this.pending.weapon;
                 this.active = { weapon, remaining: WEAPON_TIP_FRAMES, age: 0 };
                 this.pending = null;
-                this.seen.add(weapon);
+                this.seen.add(card(weapon));
                 try { this.storage?.setItem(WEAPON_TIP_STORAGE, JSON.stringify([...this.seen])); } catch (_) {}
             }
         } else if (this.active) {

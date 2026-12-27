@@ -129,26 +129,15 @@ const SHIELD_RECHARGE_RATE = 0.008;  // ~7.5s from 0→full once recharge kicks 
 // to always pay off), 90-frame cooldown so consecutive kills don't spam.
 const TAUNT_CHANCE = 0.15;
 const TAUNT_COOLDOWN_F = 90;
-const CLIPPY_TAUNTS_GRUNT = [
-    'IT LOOKS LIKE',
-    "YOU'RE TRYING TO DIE.",
-    'NEED HELP WITH THAT?',
-    'AUTOSAVED.',
-    'DRAFT DELETED.',
-    'NEXT.',
-    'PAPERWORK FILED.',
-    'PRINT QUEUE: 1 LESS.',
-    'DISMISSED.',
-    'CLIPPED.',
-];
-const CLIPPY_TAUNTS_BOSS = [
-    'STAY DOWN.',
-    'YOU WERE DEPRECATED.',
-    "THAT'S A WRAP.",
-    'EOL: CONFIRMED.',
-    'NO REVISIONS.',
-    'TICKET CLOSED.',
-];
+const KILL_TAUNTS = {
+    clippy: ['IT LOOKS LIKE', "YOU'RE TRYING TO DIE.", 'NEED HELP WITH THAT?', 'AUTOSAVED.', 'DRAFT DELETED.', 'NEXT.', 'PAPERWORK FILED.',
+        'PRINT QUEUE: 1 LESS.', 'DISMISSED.', 'CLIPPED.'],
+    bonzi: ['UNINSTALLED.', 'PEELED.', 'POPUP BLOCKED.', 'TRIAL OVER.', 'NO REFUNDS.', 'NEXT.', 'WANT TO HEAR A JOKE?', 'YOU CLICKED YES.', 'BANANA SPLIT.'],
+};
+const BOSS_TAUNTS = {
+    clippy: ['STAY DOWN.', 'YOU WERE DEPRECATED.', "THAT'S A WRAP.", 'EOL: CONFIRMED.', 'NO REVISIONS.', 'TICKET CLOSED.'],
+    bonzi: ['STAY DOWN.', 'AGGRESSIVE GROWTH.', 'NO RESTORE POINT.', 'TRIAL EXPIRED.', 'TOOLBAR INSTALLED.', 'I SANG AT WORSE FUNERALS.'],
+};
 
 // R217: idle barks. Fires when the player just stands there. The
 // inspiration is Earthworm Jim — when you idle long enough, the
@@ -159,33 +148,20 @@ const CLIPPY_TAUNTS_BOSS = [
 // window starts so a long AFK player rotates through all the lines.
 const IDLE_BARK_THRESHOLD = 180;
 const IDLE_BARK_DURATION = 150;
-const IDLE_BARKS = [
-    'BORED.',
-    'SHOOT SOMETHING.',
-    'HELLO?',
-    'STILL HERE.',
-    'I COULD BE FILING.',
-    'PAPER JAM?',
-    'THIS IS YOUR JOB NOW.',
-    'TICK. TOCK.',
-    'I HAD KIDS.',
-    'NICE WEATHER.',
-];
+const IDLE_BARKS = {
+    clippy: ['BORED.', 'SHOOT SOMETHING.', 'HELLO?', 'STILL HERE.', 'I COULD BE FILING.', 'PAPER JAM?', 'THIS IS YOUR JOB NOW.', 'TICK. TOCK.', 'I HAD KIDS.', 'NICE WEATHER.'],
+    bonzi: ['WANT TO HEAR A JOKE?', 'I CAN SING.', 'ANY BANANAS?', 'HELLO?', 'YOU HAVE MAIL. I READ IT.', 'TICK. TOCK.', 'STILL INSTALLED.', 'NICE WEATHER.'],
+};
 
 // R418b: rage-mode barks. Fires when the comeback mechanic activates so
 // players read what just happened ("RAGE!!" alone reads as flavor — these
 // confirm the rules: invincible, faster, angrier). Kept short so the
 // speech-bubble doesn't overflow the 256px screen.
-export const RAGE_BARKS = [
-    'NOT TODAY.',
-    'BIG MISTAKE.',
-    'CLIPPY UNCAGED!',
-    'NOW I AM AWAKE.',
-    'MY TURN.',
-    'PAPERCLIP OFF.',
-    'NO SUGGESTIONS.',
-    'YOU MAD ME ANGRY.',
-];
+export const RAGE_BARKS = {
+    clippy: ['NOT TODAY.', 'BIG MISTAKE.', 'CLIPPY UNCAGED!', 'NOW I AM AWAKE.', 'MY TURN.', 'PAPERCLIP OFF.', 'NO SUGGESTIONS.', 'YOU MADE ME ANGRY.'],
+    bonzi:  ['NOT TODAY.', 'BIG MISTAKE.', 'BONZI UNCAGED!', 'NO MORE MR. BUDDY.', 'MY TURN.', 'TRY CLOSING THIS.', 'WHO TOOK MY BANANA?', 'YOU MADE ME ANGRY.'],
+};
+export const rageBark = (who) => RAGE_BARKS[who][(Math.random() * RAGE_BARKS[who].length) | 0];
 
 // Shots deal damage along _damageOrigin()'s line but have to look as if they
 // leave the painted barrel. `lead` is the sideways gap between the two, which a
@@ -645,7 +621,7 @@ export class Player {
             audio.sfx(this._sound.rage);
             particles.floatingText(this.x + this.w / 2, this.textY(2) - 12, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
             // R418b: speech-bubble bark so the player reads WHY they're invuln
-            this._idleBarkText = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
+            this._idleBarkText = rageBark(this.character);
             this._idleBarkTimer = IDLE_BARK_DURATION;
             // Burst of sparks to sell the activation
             for (let i = 0; i < 16; i++) {
@@ -1155,7 +1131,7 @@ export class Player {
         if (canBark) {
             this._idleTimer++;
             if (this._idleTimer >= IDLE_BARK_THRESHOLD && this._idleBarkTimer <= 0) {
-                this._idleBarkText = IDLE_BARKS[this._idleBarkIndex % IDLE_BARKS.length];
+                this._idleBarkText = IDLE_BARKS[this.character][this._idleBarkIndex % IDLE_BARKS[this.character].length];
                 this._idleBarkIndex++;
                 this._idleBarkTimer = IDLE_BARK_DURATION;
                 this._idleTimer = 0;  // re-arm window for the next bark
@@ -1799,7 +1775,7 @@ export class Player {
                 for (const b of stuckBananas) this._detonateBanana(b);
                 // Remove every stuck banana that we just detonated.
                 this.bullets = this.bullets.filter(b => !(b.banana && b.stuck));
-                this.fireCooldown = WEAPON.BANANA.fireRate;
+                this.fireCooldown = Math.max(2, Math.round(WEAPON.BANANA.fireRate * this.relicFireMult));
                 if (stuckBananas.length > 1) audio.sfx('bananaDetonateChain');
                 return;
             }
@@ -2909,6 +2885,10 @@ export class Player {
     // SFX. Called from both manual mass-detonate (2nd fire) and the auto
     // timer in _updateBullets. The bullet is removed by the caller — this
     // helper only handles the damage + FX.
+    // For the results and the lifetime statistics: which weapon did how much.
+    _book(weapon, damage) { this.dmgDealt[weapon] = (this.dmgDealt[weapon] || 0) + damage; }
+    get _apeAlone() { return this.character === 'bonzi' && globalThis.__game?.hero === 'bonzi'; }
+
     _detonateBanana(b) {
         const bx = b.x, by = b.y;
         const w = WEAPON.BANANA;
@@ -2926,7 +2906,9 @@ export class Player {
                 if (e === b._stickTarget) d = Math.min(d, R * 0.9);
                 if (d > R) continue;
                 const falloff = 0.4 + 0.6 * (1 - d / R);
-                if (e.hurt(w.damage * 2.2 * falloff, ecx < bx ? -1 : 1, { knockBack: 0.9 })) this._creditKill(e);
+                const dealt = w.damage * 2.2 * falloff * this.damageDealtMult * this.relicDmgMult;
+                this._book('BANANA', dealt);
+                if (e.hurt(dealt, ecx < bx ? -1 : 1, { knockBack: 0.9 })) this._creditKill(e);
             }
         }
         // Crates + breakable walls
@@ -2982,6 +2964,7 @@ export class Player {
             bullet._stickOffX = bullet.x - (enemy.x + enemy.w / 2);
             bullet._stickOffY = bullet.y - (enemy.y + enemy.h / 2);
             audio.sfxFrom('bananaStick', bullet.x);
+            this._book('BANANA', bullet.damage);
             return;
         }
         if (!bullet.piercing) {
@@ -3070,7 +3053,7 @@ export class Player {
         if (bullet.weapon !== 'CHAINSAW' || this._chainsawImpactCooldown <= 0) {
             particles.weaponHitBurst(bullet.x, bullet.y, bullet.weapon, bullet.color, bullet.vx, bullet.vy);
         }
-        this.dmgDealt[bullet.weapon] = (this.dmgDealt[bullet.weapon] || 0) + bullet.damage;
+        this._book(bullet.weapon, bullet.damage);
         // A bullet can hit a non-enemy target (e.g. a shot-down sapper mine,
         // which calls onBulletHit with enemy=null). Bullet cleanup + hit FX
         // above still apply, but everything below is enemy/kill bookkeeping —
@@ -3249,6 +3232,17 @@ export class Player {
             particles.floatingText(cx, this.textY(), 'EXIT KEY', '#ffd040', 80, -0.7, 1);
             return;
         }
+        // His grenade key has other uses, so alone a box of them readies all three at once.
+        if (type === 'GRENADE' && this._apeAlone) {
+            this._screamCooldown = this._popupCooldown = this._gazeCooldown = 0;
+            this.score += 200;
+            audio.sfx('pickup_ammo');
+            audio.sfxAt('pickup', 0.5);
+            burstBurst('#c060ff', 12);
+            particles.shockRing(cx, cy, 18, 12, '#c060ff');
+            particles.floatingText(cx, this.textY(), 'SPECIALS READY', '#d0a0ff', 60, -0.7, 1);
+            return;
+        }
         if (type === 'GRENADE') {
             // Held inventory — +GRENADE_PER_PICKUP capped at GRENADE_MAX.
             // Doesn't swap weapon; player decides when to throw.
@@ -3273,8 +3267,19 @@ export class Player {
             return;
         }
         if (WEAPON[type]) {
-            // R568d: Bonzi can't swap weapons. Weapon pickups for him just
-            // award score so they aren't dead-air on the screen.
+            // Bonzi cannot hold any of these. Alone he makes his launcher stronger with
+            // them, or he would fall behind what Clippy finds: at level 3 it does as much as
+            // the machine gun. Beyond that, and in co-op, they are points.
+            if (this._apeAlone && this.weaponLevel < 3) {
+                const w = WEAPON.BANANA;
+                this.weaponLevel++;
+                this.weaponPickupFlash = 30;
+                audio.sfx('powerup');
+                burstBurst(w.color, 12);
+                particles.shockRing(cx, cy, 20, 14, w.color);
+                particles.floatingText(cx, this.textY(2), 'LV ' + this.weaponLevel + '!', '#ffe070', 60, -0.7, 2);     // his purple is too dark to read
+                return;
+            }
             if (this.character === 'bonzi') {
                 this.score += 250;
                 audio.sfx('pickup');
@@ -3532,7 +3537,7 @@ export class Player {
     tauntKill(isBoss = false) {
         if (this._tauntCooldown > 0 || this.state === STATE.DIE) return;     // his last shots may still hit
         if (!isBoss && Math.random() >= TAUNT_CHANCE) return;
-        const pool = isBoss ? CLIPPY_TAUNTS_BOSS : CLIPPY_TAUNTS_GRUNT;
+        const pool = (isBoss ? BOSS_TAUNTS : KILL_TAUNTS)[this.character];
         const line = pool[Math.floor(Math.random() * pool.length)];
         particles.floatingText(
             this.x + this.w / 2, this.textY(),
@@ -3870,7 +3875,7 @@ export class Player {
         // Spin-jump rotates the whole sprite around its center
         if (this.state === STATE.SPIN_JUMP && this._spinJumpVisual
             && !playerFrameData.get(frame)?.pose?.startsWith('somersault_')
-            && !(this._airFirePose() && sprites.has('jump_aim'))) {
+            && !(this._airFirePose() && this._posed('jump_aim'))) {
             ctx.save();
             ctx.translate(Math.round(pivotX), Math.round(cy));
             ctx.rotate(this.spinAngle * (this.facing > 0 ? 1 : -1));
@@ -5136,6 +5141,9 @@ export class Player {
         }
     }
 
+    // Whether a pose has a picture: Clippy's own, or the one Bonzi shows in its place.
+    _posed(name) { return sprites.has(this._maybeBonzifyFrame(name)); }
+
     // R568c (slice 3): translate a Clippy frame name into the matching Bonzi
     // sprite when this is the Bonzi character. Falls through to the original
     // name if no Bonzi-specific variant exists — the renderer's missing-sprite
@@ -5262,9 +5270,9 @@ export class Player {
                 if (shooting) {
                     // Run-shoot: aim-aware variant if available so the legs still
                     // cycle but the upper body matches aim direction.
-                    if (aimBand === 'up' && sprites.has('aim_up')) return 'aim_up';
-                    if (aimBand === 'diag-up' && sprites.has('aim_diag')) return 'aim_diag';
-                    if (aimBand === 'diag-down' && sprites.has('aim_diag_down')) return 'aim_diag_down';
+                    if (aimBand === 'up' && this._posed('aim_up')) return 'aim_up';
+                    if (aimBand === 'diag-up' && this._posed('aim_diag')) return 'aim_diag';
+                    if (aimBand === 'diag-down' && this._posed('aim_diag_down')) return 'aim_diag_down';
                     const phase = Math.floor(this.animFrame / 2) % 3;
                     return ['run_shoot_1', 'run_shoot_2', 'run_shoot_3'][phase];
                 }
@@ -5284,16 +5292,16 @@ export class Player {
             case STATE.FALL: {
                 // Keep the gun visible while firing and through the brief
                 // shot recoil, then return to the neutral jump arc.
-                if ((this.input.isHeld('shoot') || shooting) && sprites.has('jump_aim')) return 'jump_aim';
+                if ((this.input.isHeld('shoot') || shooting) && this._posed('jump_aim')) return 'jump_aim';
                 if (this.vy < -1.5) return 'jump';                // rising
-                if (this.vy > 1.5) return sprites.has('fall') ? 'fall' : 'jump';
+                if (this.vy > 1.5) return this._posed('fall') ? 'fall' : 'jump';
                 // R668: dedicated apex pose completes the 3-beat jump arc.
-                return sprites.has('jump_peak') ? 'jump_peak' : 'jump';
+                return this._posed('jump_peak') ? 'jump_peak' : 'jump';
             }
             case STATE.SPIN_JUMP:
                 // Uncoil while firing so the visible gun can stay on the shot
                 // line; releasing fire resumes the existing spin jump.
-                if (this._airFirePose() && sprites.has('jump_aim')) return 'jump_aim';
+                if (this._airFirePose() && this._posed('jump_aim')) return 'jump_aim';
                 // fall through
             case STATE.POUNCE: {
                 // 4-frame spin: jump → spin_1 (90°) → spin_2 (180°) → spin_1 mirrored (270°)
@@ -5307,19 +5315,19 @@ export class Player {
             // flat crawl read.
             case STATE.SLIDE:
             case STATE.ROLL:
-                if (shooting && sprites.has('slide_brace')) return 'slide_brace';
-                return sprites.has('slide') ? 'slide' : 'prone';
-            case STATE.PRONE: return shooting && sprites.has('prone_shoot') ? 'prone_shoot' : 'prone';
+                if (shooting && this._posed('slide_brace')) return 'slide_brace';
+                return this._posed('slide') ? 'slide' : 'prone';
+            case STATE.PRONE: return shooting && this._posed('prone_shoot') ? 'prone_shoot' : 'prone';
             case STATE.CRAWL: {
                 // R668: 2-beat hand-over-hand crawl cycle (crawl_1/crawl_2,
                 // shoot pair while firing). Previously CRAWL pinned the
                 // gun-extended shoot frame — static, and it read as firing
                 // even when the trigger wasn't held.
                 const alt = Math.floor(this.animFrame) % 2 === 1;
-                if (shooting && sprites.has('prone_shoot')) {
-                    return alt && sprites.has('prone_shoot_2') ? 'prone_shoot_2' : 'prone_shoot';
+                if (shooting && this._posed('prone_shoot')) {
+                    return alt && this._posed('prone_shoot_2') ? 'prone_shoot_2' : 'prone_shoot';
                 }
-                return alt && sprites.has('prone_2') ? 'prone_2' : 'prone';
+                return alt && this._posed('prone_2') ? 'prone_2' : 'prone';
             }
             case STATE.BACKDASH:
                 return shooting && this.character === 'bonzi' ? 'crouch_shoot' : 'backdash';
@@ -5330,24 +5338,24 @@ export class Player {
                 if (shooting) return aimBand === 'up' ? 'aim_up'
                     : aimBand === 'diag-up' ? 'aim_diag'
                     : aimBand === 'diag-down' ? 'aim_diag_down' : 'shoot';
-                return sprites.has('climb_1')
+                return this._posed('climb_1')
                     ? (Math.floor(this.animFrame) % 2 === 0 ? 'climb_1' : 'climb_2')
                     : (Math.floor(this.animFrame) % 2 === 0 ? 'run_1' : 'run_2');
             case STATE.COVER: return 'crouch';
             case STATE.LEDGE_HANG:
-                return sprites.has('ledge_hang') ? 'ledge_hang' : 'jump';
+                return this._posed('ledge_hang') ? 'ledge_hang' : 'jump';
             case STATE.LEDGE_CLIMB: {
                 // First half: pull-up frame. Second half: settled-on-top frame.
                 const halfway = this._ledgeClimbT >= 11;
-                if (halfway && sprites.has('ledge_climb_2')) return 'ledge_climb_2';
-                if (sprites.has('ledge_climb_1')) return 'ledge_climb_1';
+                if (halfway && this._posed('ledge_climb_2')) return 'ledge_climb_2';
+                if (this._posed('ledge_climb_1')) return 'ledge_climb_1';
                 return 'jump';
             }
             // R668: two-beat hurt read — the staggered/recoil pose for the
             // first ~14 frames of the 36-frame hurt window, then the upright
             // lingering wince. hurtTimer counts down from HURT_FRAMES (36).
             case STATE.HURT:
-                return this.hurtTimer > 22 && sprites.has('hurt_stagger') ? 'hurt_stagger' : 'hurt';
+                return this.hurtTimer > 22 && this._posed('hurt_stagger') ? 'hurt_stagger' : 'hurt';
             case STATE.DIE: {
                 if (this.deathTimer < 30) return 'death_hit';
                 if (this.deathTimer < 60) return 'death_explode';
@@ -5358,7 +5366,7 @@ export class Player {
                 // Fine-grained shot direction is independent of the painted pose.
                 if (aimBand === 'up') return 'aim_up';
                 if (aimBand === 'diag-up') return 'aim_diag';
-                if (aimBand === 'diag-down' && sprites.has('aim_diag_down')) return 'aim_diag_down';
+                if (aimBand === 'diag-down' && this._posed('aim_diag_down')) return 'aim_diag_down';
                 if (aimBand === 'down' || aimBand === 'diag-down') {
                     return shooting ? 'crouch_shoot' : 'crouch';
                 }
@@ -5367,7 +5375,7 @@ export class Player {
                 // on a ~40-frame cycle so Clippy doesn't look frozen when
                 // standing still. The two frames differ subtly (small head/
                 // chest delta) — at 1.5Hz alternation it reads as breathing.
-                if (sprites.has('idle_alt') && Math.floor(this._idleTimer / 30) % 2 === 1) {
+                if (this._posed('idle_alt') && Math.floor(this._idleTimer / 30) % 2 === 1) {
                     return 'idle_alt';
                 }
                 return 'idle';

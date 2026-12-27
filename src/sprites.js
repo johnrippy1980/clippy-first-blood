@@ -583,6 +583,12 @@ export const SCENE_MANIFEST = {
     // R568m: post-Bonzi-defeat forced-alliance cinematic backdrops.
     'story_bonzi_realize': 'scene_bonzi_realize.webp',
     'story_bonzi_teamup':  'scene_bonzi_teamup.webp',
+    // R733: his own run (tools/process-r733-bonzi.py)
+    'story_bonzi_hired':   'scene_story_bonzi_hired.webp',
+    'story_bonzi_tower':   'scene_story_bonzi_tower.webp',
+    'epi_bonzi_beach':     'scene_epi_bonzi_beach.webp',
+    'ending_bonzi':        'scene_ending_bonzi.webp',
+    'bonzi_card':          'bonzi_card.webp',
     // Per-stage entrance cinematic cards — displayed between stage clear and
     // the next stage intro. Each shows Clippy arriving at the next location.
     // R226: card filenames retain their pre-renumber number-prefix for git
@@ -871,9 +877,8 @@ export const CLIPPY_MANIFEST = {
     'r729_back_clippy_jump':  'r729/corridor/clippy_jump.png',
     'r729_back_clippy_hurt':  'r729/corridor/clippy_hurt.png',
     'r729_back_clippy_down':  'r729/corridor/clippy_down.png',
-    'r729_back_bonzi_idle':   'r729/corridor/bonzi_idle.png',
-    'r729_back_bonzi_run_1':  'r729/corridor/bonzi_run_1.png',
-    'r729_back_bonzi_run_2':  'r729/corridor/bonzi_run_2.png',
+    ...Object.fromEntries(['idle', 'run_1', 'run_2', 'run_3', 'run_4', 'jump', 'hurt', 'down']
+        .map((n) => [`r729_back_bonzi_${n}`, `r733/bonzi/back_${n}.png`])),
     // R711: Clippy victory pose — game-complete cameo (see _drawGameComplete).
     'clippy_victory':    'clippy_victory.png',
     // R264: FPS-arena enemy sprites — Dr. Spindler's lab theme.
@@ -1198,8 +1203,9 @@ export const PROJECTILE_MANIFEST = {
 // icons are 14x8 cuts of the same paintings as the guns in his hands.
 export const HUD_MANIFEST = {
     ...Object.fromEntries(['grenade', 'tag', 'key', 'life', 'chair', 'rubble'].map((n) => [`hud_${n}`, `r729/hud/${n}.png`])),
-    ...Object.fromEntries(['clippy_hurt', 'clippy_low', 'clippy_rage', 'bonzi_hurt', 'bonzi_low', 'bonzi_rage']
-        .map((n) => [`face_${n}`, `r729/hud/face_${n}.png`])),
+    ...Object.fromEntries(['hurt', 'low', 'rage'].flatMap((n) => [
+        [`face_clippy_${n}`, `r729/hud/face_clippy_${n}.png`], [`face_bonzi_${n}`, `r733/bonzi/face_${n}.png`]])),
+    hud_life_bonzi: 'r733/bonzi/life.png',
     ...Object.fromEntries(['mg', 'shotgun', 'spread', 'laser', 'flame', 'homing', 'thunder', 'chainsaw', 'banana']
         .map((n) => [`weapon_icon_${n}`, `r729/player/weapon_icon_${n}.png`])),
 };
@@ -1394,7 +1400,10 @@ export const ENEMY_MANIFEST = {
     // His face in the status bar: fresh (he glances left and right), worse with every
     // heart, furious, and berserk (rage at the last heart).
     ...Object.fromEntries(['full', 'left', 'right', 'hurt1', 'hurt2', 'bloody_med', 'bloody_heavy', 'rage', 'berserk']
-        .map((n) => [`doom_face_${n}`, `r729/hud/status_${n}.png`])),
+        .flatMap((n) => [[`doom_face_${n}`, `r729/hud/status_${n}.png`], [`r733_bonzi_face_${n}`, `r733/bonzi/status_${n}.png`]])),
+    // The same guns in Bonzi's arms (tools/process-r733-bonzi.py).
+    ...Object.fromEntries(['mg', 'shotgun', 'chainsaw', 'bfg'].flatMap((g) => ['', '_fire', '_recover']
+        .map((s) => [`r733_bonzi_weapon_${g}${s}`, `r733/bonzi/weapon_${g}${s}.png`]))),
     'holepunch_walk_2': 'r729/enemies/holepunch_walk_2.png',
     'holepunch_attack': 'r729/enemies/holepunch_attack.png',
     'holepunch_hurt':   'r729/enemies/holepunch_hurt.png',
@@ -1538,7 +1547,7 @@ export const ENEMY_MANIFEST = {
     'turret_crosshair':  'r729_crosshair.png',        // 24x24, the size it is shown at
     'r729_turret_nest':  'r729_turret_nest.png',      // sandbags and ammunition box
     'r729_turret_gun':   'r729_turret_gun.png',       // Clippy at the gun, 21 turns, barrel apart
-    'r729_turret_gun_bonzi': 'r729_turret_gun_bonzi.png',
+    'r729_turret_gun_bonzi': 'r733/bonzi/turret_gun.png',
     'r729_turret_bits':  'r729_turret_bits.png',      // thrown monitor, grenade, brass, sparks, smoke
     'r729_crt_walk':     'r729_crt_walk.png',         // walking monitors: 13 sizes, 4 screens, 2 steps, wreck
     'r729_crtron_idle':   'r729_crtron_idle.png',

@@ -11,6 +11,7 @@ import {
     sprites, CLIPPY_MANIFEST, ENEMY_MANIFEST, WEAPON_MANIFEST, PROJECTILE_MANIFEST,
     BONZI_MANIFEST, SCENE_MANIFEST, BG_MANIFEST, loopOf,
 } from './sprites.js';
+import { BONZI } from './heroes.js';
 import { HUD_MANIFEST } from './sprites.js';
 
 // Later manifests win when two use the same name, so the order matters.
@@ -42,7 +43,7 @@ export const ACHIEVEMENT_ART = {
     coop_ghost: 'r722_bonzi_backdash_3', coop_combo_20: 'r724_banana_impact_2', coop_no_death: 'r720_bonzi_ledge_pullup',
     coop_high_score: 'r720_bonzi_air_fire', duo_stage_1: 'clippy_card_SHOTGUN', duo_campaign: 'r720_bonzi_walk_2',
     duo_revive: 'r725_clippy_grapple_reach', duo_revive_10: 'pickup_life', duo_endless_10: 'r722_bonzi_dash_attack_3',
-    new_management: 'bonzi_boss_plate', endless_5: 'drone', endless_10: 'scavenger', endless_20: 'brawler',
+    new_management: 'bonzi_boss_plate', bonzi_campaign: 'r720_bonzi_air_fire_up', endless_5: 'drone', endless_10: 'scavenger', endless_20: 'brawler',
     relic_first: 'relic_berserker', relic_10: 'relic_juggernaut',
 };
 
@@ -62,6 +63,7 @@ export const TITLE_ART = ['title_bg'];
 export const LOGO_ART = ['title_logo', 'title_logo_small'];
 // The last one is the painting of stage 1, shown right after the story.
 export const STORY_ART = ['story_fired', 'story_home', 'story_bomb', 'story_boardroom', 'story_hill', 'story_tower', 'story_list', 'card_jungle_2026'];
+const HIS_ENDING = ['ending_bonzi', 'r720_clippy_idle', ...BONZI.epilogue.map(p => p.key)];
 export const ENDING_ART = ['ending', 'r720_bonzi_idle', 'epi_laughingstock', 'epi_memes', 'epi_comeback', 'epi_mac_siri'];
 
 // Clippy, his guns, effects and pickups, plus the few
@@ -72,7 +74,11 @@ const shared = () => [
     ...matching('proj_.*|fx_.*|ambient_explosion_.*|pickup_.*|tile_(?:crate|ladder|ladder_steel|spike|exit)|wall_break'),
     ...matching('shot_(?:round|paper|missile).*'),   // what the small enemies and the chopper fire
 ];
-const bonzi = () => matching('r72[025]_bonzi_.*|r720_weapon_banana|banana_.*|popup_.*|scream_ring.*|tear_.*|gaze_reticule|bonzi_.*|r724_popup_impact_.*');
+// Bonzi, alone or as the partner. What he needs besides in the stages of another kind:
+// the gun with him behind it, and the guns and faces of the first-person stages.
+const ape = () => matching('r72[025]_bonzi_.*|r720_weapon_banana|banana_.*|popup_.*|scream_ring.*|tear_.*|gaze_reticule|bonzi_.*|r724_popup_impact_.*');
+
+const APE_AT = { 25: () => ['r729_turret_gun_bonzi'], 16: () => matching('r733_bonzi_.*'), 23: () => matching('r733_bonzi_.*') };
 
 const ENEMY_EXTRAS = {
     mortar: '|r725_mortar.*|r725_hazard.*',
@@ -191,18 +197,18 @@ const NEXT = { 1: 2, 2: 3, 3: 25, 25: 4, 4: 23, 23: 5, 5: 6, 6: 7, 7: 8, 8: 9, 9
 
 export const nextStage = (n) => NEXT[n] || null;
 
-export function stageArt(n, { coop = false } = {}) {
-    return [...new Set([...(STAGE[n] ? STAGE[n]() : shared()), ...(coop ? bonzi() : []), ...(coop && n === 25 ? ['r729_turret_gun_bonzi'] : [])])];
+export function stageArt(n, { bonzi = false } = {}) {
+    return [...new Set([...(STAGE[n] ? STAGE[n]() : shared()), ...(bonzi ? [...ape(), ...(APE_AT[n]?.() || [])] : [])])];
 }
 
 // Worth fetching once stage n is under way: the rest of this stage, then the
 // next one. `plan` false (data saver) keeps it to what this stage will show.
-export function aheadArt(n, { coop = false, cardFor = () => null, plan = true } = {}) {
+export function aheadArt(n, { bonzi = false, cardFor = () => null, plan = true } = {}) {
     const names = [...(PLATES[n] || []), ...(PLATES[n] ? replyCards() : []), ...matching('relic_.*'), ...(EXIT_CARDS[n] || [])];
     if (plan) {
         const next = NEXT[n];
-        if (next) names.push(cardFor(next), ...stageArt(next, { coop }));
-        if (n === 13 || n === 22) names.push(...ENDING_ART);
+        if (next) names.push(cardFor(next), ...stageArt(next, { bonzi }));
+        if (n === 13 || n === 22) names.push(...(bonzi ? HIS_ENDING : ENDING_ART));
     }
     return [...new Set(names.filter(Boolean))];
 }
@@ -215,6 +221,6 @@ export function laterArt(n, opts) {
     return [...new Set(names)];
 }
 
-export function practiceArt(entry, arenaBg) {
-    return [...new Set([...shared(), ...fighter(entry.kind), ...known([loopOf(arenaBg)]), ...stageArt(entry.stage).filter((n) => /^(?:ground|plat|bg)_/.test(n))])];
+export function practiceArt(entry, arenaBg, bonzi = false) {
+    return [...new Set([...shared(), ...(bonzi ? ape() : []), ...fighter(entry.kind), ...known([loopOf(arenaBg)]), ...stageArt(entry.stage).filter((n) => /^(?:ground|plat|bg)_/.test(n))])];
 }

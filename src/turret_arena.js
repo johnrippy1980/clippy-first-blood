@@ -222,6 +222,8 @@ export class TurretArena {
     _makeGunner(pIdx) {
         return {
             pIdx,
+            // Looks and voice go by who it is, keys and points by pIdx.
+            character: pIdx === 1 ? 'bonzi' : this.game?.hero || 'clippy',
             hp: this._playerMaxHp,
             maxHp: this._playerMaxHp,
             lives: 3,
@@ -777,7 +779,8 @@ export class TurretArena {
         if (v.barkCD <= 0) {
             v.barkCD = v.phase === 2 ? 120 : 180;
             v.barkIdx = (v.barkIdx + 1) % VOLTRON_BARKS.length;
-            this.bossBark = { text: VOLTRON_BARKS[v.barkIdx], age: 0, maxAge: 120 };
+            const line = VOLTRON_BARKS[v.barkIdx];
+            this.bossBark = { text: this.game?.hero === 'bonzi' ? line.replace('YOUR PAPERCLIP IS', 'GORILLAS ARE') : line, age: 0, maxAge: 120 };
             audio.sfx?.('crtHum');          // his voice is what comes out of a tube
         }
         // Attack cadence
@@ -942,7 +945,7 @@ export class TurretArena {
                 if (this.game) this.game.stageStats.damageTaken += dmg;
                 this.player.iframes = 60;
                 this.screenShake = Math.max(this.screenShake, 10);
-                audio.sfx?.('playerHit');
+                audio.sfx?.(this.player.character === 'bonzi' ? 'gorillaHurt' : 'playerHit');
                 if (this.player.hp <= 0) this._onRigDown();
             }
         }
@@ -963,7 +966,7 @@ export class TurretArena {
         if (this.game) this.game.stageStats.damageTaken += dmg;
         p.iframes = 60;
         this.screenShake = Math.max(this.screenShake, 5);
-        audio.sfx?.('playerHit');
+        audio.sfx?.(this.player.character === 'bonzi' ? 'gorillaHurt' : 'playerHit');
         if (p.hp <= 0) this._onRigDown();
     }
 
@@ -1092,7 +1095,7 @@ export class TurretArena {
         this.screenShake = Math.max(this.screenShake, 6);
         this.explosions.push({ x: depthX(m.lane, 1), y: RAIL_Y - 24, age: 0, maxAge: 20, size: 44, front: true });
         this._heard('explode', depthX(m.lane, 1));
-        audio.sfx?.('playerHit');
+        audio.sfx?.(this.player.character === 'bonzi' ? 'gorillaHurt' : 'playerHit');
         if (p.hp <= 0) this._onRigDown();
     }
 
@@ -1382,7 +1385,7 @@ export class TurretArena {
     // under the breech, so it can jump back with every shot.
     _drawGun(p) {
         const ctx = this.ctx, g = this._gunPose(p), n = Math.abs(g.turn);
-        const img = sprites.images.get(p.pIdx === 1 ? 'r729_turret_gun_bonzi' : 'r729_turret_gun');
+        const img = sprites.images.get(p.character === 'bonzi' ? 'r729_turret_gun_bonzi' : 'r729_turret_gun');
         if (img) {
             const at = 49 - g.back - (p.muzzleFlashT || 0), a = n * GUN_STEP;
             ctx.save();

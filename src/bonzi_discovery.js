@@ -3,18 +3,18 @@ export function bonziDiscovery({ cleared = false, recruited = false, seen = fals
     tagLabel = 'T', touch = false } = {}) {
     if (recruited) return {
         phase: 'recruited', title: 'BONZI RECRUITED', actionLabel: 'BACK TO MAIN MENU',
-        lines: ['SELECT CO-OP IN THE MAIN MENU.', 'TAG: ONE PLAYER, TWO CHARACTERS.',
-            touch ? 'TAP TAG TO SWAP ON PLATFORM STAGES.' : `${tagLabel} SWAPS CLIPPY AND BONZI.`,
-            'DUO: TWO PLAYERS TOGETHER.', 'THEN SELECT START GAME.'],
+        lines: ['HERO: BONZI IN THE MAIN MENU', 'PLAYS THE WHOLE GAME AS HIM.',
+            touch ? 'CO-OP: TAG. TAP TAG TO SWAP THEM.' : `CO-OP: TAG. ${tagLabel} SWAPS THE TWO.`,
+            'CO-OP: DUO. TWO PLAYERS TOGETHER.', 'THEN SELECT START GAME.'],
         shellTitle: 'Bonzi is on your side.',
         shellText: touch
-            ? 'Choose CO-OP: TAG, then Start Game. Tap Tag to swap Clippy and Bonzi during platform stages. DUO is for two players.'
-            : `Choose CO-OP: TAG, then Start Game. ${tagLabel} swaps Clippy and Bonzi. DUO is for two players.`,
+            ? 'Set HERO: BONZI in the main menu and play alone as him. CO-OP: TAG swaps the two when you tap Tag, DUO is for two players.'
+            : `Set HERO: BONZI in the main menu and play alone as him. CO-OP: TAG swaps the two with ${tagLabel}, DUO is for two players.`,
     };
     if (cleared) return {
         phase: 'available', title: 'BONZI IS WAITING', actionLabel: 'SHOW THE COMPETITION',
         lines: ['YOUR SHIFT IS OVER. HIS IS NOT.', 'STAGE SELECT: P8', 'THE COMPETITION',
-            'BEAT BONZI TO RECRUIT HIM.', 'UNLOCK TAG AND TWO-PLAYER CO-OP.'],
+            'BEAT BONZI TO RECRUIT HIM.', 'THEN PLAY AS HIM, ALONE OR IN CO-OP.'],
         shellTitle: 'Bonzi is waiting.',
         shellText: 'The Competition is open: Stage Select → P8. Beat Bonzi to unlock him as your playable partner.',
     };

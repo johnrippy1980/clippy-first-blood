@@ -35,7 +35,7 @@ export function buildShareCanvas(stats) {
 
     // The painted ending, as on the final screen: he stands in the upper half with
     // nothing printed on him, and everything else goes below his feet.
-    const img = sprites.images.get('ending');
+    const img = sprites.images.get(stats.hero === 'bonzi' ? 'ending_bonzi' : 'ending');
     if (img) {
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
@@ -80,7 +80,8 @@ export function buildShareCanvas(stats) {
     }
 
     // Who, by which path, and a word when this run set a record.
-    drawText(ctx, (stats.name ? 'RUN BY ' + stats.name + '  ' : '') + 'PATH: ' + (stats.path || ''), 8, 192, stats.accent || '#ff5050', 1, 'left');
+    const by = stats.hero === 'bonzi' ? 'BONZI' + (stats.name ? ': ' + stats.name : '') + '  ' : stats.name ? 'RUN BY ' + stats.name + '  ' : '';
+    drawText(ctx, by + 'PATH: ' + (stats.path || ''), 8, 192, stats.accent || '#ff5050', 1, 'left');
     if (stats.newBest) drawText(ctx, 'NEW BEST', 248, 192, '#ffe070', 1, 'right');
     // Footer URL / CTA.
     ctx.fillStyle = 'rgba(0,0,0,0.55)';

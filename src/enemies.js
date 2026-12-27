@@ -7,6 +7,7 @@ import { particles, pixelRing } from './particles.js';
 import { drawEnemyFrame, sprites, getSpriteDims } from './sprites.js';
 import { drawText } from './pixelfont.js';
 import { options } from './options.js';
+import { callHim } from './heroes.js';
 import { r720EnemyPose } from './r720-enemy-art.js';
 import { EnemyDefeatSprites } from './r722-enemy-defeat.js';
 import { R723_BOSS_DATA, r723BossPose, r723BossReleasePoint } from './r723-boss-art.js';
@@ -18,6 +19,7 @@ import { drawHazard } from './r725-hazard-art.js';
 // to drive the GHILLIE SUIT achievement. Reset each time EnemyManager.clear()
 // fires (i.e. on stage start).
 let _lostBubblesFired = 0;
+const hero = () => globalThis.__game?.hero;      // who plays alone
 
 // Pool of "where did the player go?" lines that enemies cycle through when
 // the player ducks behind cover or into water. Picked at random per bubble
@@ -1450,7 +1452,7 @@ class Enemy {
         }
         if (this._lostBubble && this._lostBubble.life > 0) return;
         const i = Math.floor(Math.random() * LOST_TARGET_LINES.length);
-        this._lostBubble = { text: LOST_TARGET_LINES[i], life: 150 };
+        this._lostBubble = { text: callHim(LOST_TARGET_LINES[i], hero()), life: 150 };
         this._lostBubbleCooldown = 240; // ~4s before this enemy bubbles again
         _lostBubblesFired++;
     }
@@ -1973,7 +1975,7 @@ class Boss extends Enemy {
         this.contactDmg = tpl.contactDmg;
         this.phase = 1;
         this.tagline = tpl.tagline;
-        this.name = tpl.name;
+        this.name = this.kind === 'BONZI' && hero() === 'bonzi' ? 'COPY OF BONZI' : tpl.name;
         this.color = tpl.color;
         this.sprite = tpl.sprite || 'cabinet';
         if (VANISHES.has(kind)) this.gibPalette = null;   // no splinters of steel from them
@@ -2203,7 +2205,7 @@ class Boss extends Enemy {
         if (this._pendingBark) {
             this._pendingBark.delay--;
             if (this._pendingBark.delay <= 0) {
-                particles.shout(this, 9, this._pendingBark.text, this._pendingBark.color, 90, -0.35);
+                particles.shout(this, 9, callHim(this._pendingBark.text, hero()), this._pendingBark.color, 90, -0.35);
                 this._pendingBark = null;
             }
         }
@@ -2214,14 +2216,14 @@ class Boss extends Enemy {
         if (tpl.barks?.taunt && this.timer > 90 && this.timer % 300 === 0) {
             const lines = tpl.barks.taunt;
             const line = lines[(this.timer / 300 | 0) % lines.length];
-            particles.shout(this, 9, line, this.phase === 2 ? '#ff8060' : '#e0e0ff', 75, -0.3);
+            particles.shout(this, 9, callHim(line, hero()), this.phase === 2 ? '#ff8060' : '#e0e0ff', 75, -0.3);
         }
         // R220: contextual barks. lowHp fires ONCE when the boss drops
         // below 30% — a "you're winning, I notice" beat. Tinted red and
         // brighter than the periodic taunts so it lands as different.
         if (tpl.barks?.lowHp && !this._lowHpBarkFired && this.hp <= this.maxHp * 0.3) {
             this._lowHpBarkFired = true;
-            particles.shout(this, 9, tpl.barks.lowHp, '#ff5050', 110, -0.4);
+            particles.shout(this, 9, callHim(tpl.barks.lowHp, hero()), '#ff5050', 110, -0.4);
         }
         // Pattern execution + telegraph. Last 8 frames before the pattern
         // fires, ramp _telegraph from 0 → 1 so the draw can paint a brief
@@ -4015,7 +4017,7 @@ export class EnemyManager {
                 && (e._mockBarkCD || 0) <= 0) {
                 const lines = BOSS_TEMPLATES[e.kind].barks.mockHit;
                 const idx = (e._mockBarkIndex = ((e._mockBarkIndex || 0) + 1)) % lines.length;
-                particles.shout(e, 9, lines[idx], '#ff8060', 70, -0.35);
+                particles.shout(e, 9, callHim(lines[idx], hero()), '#ff8060', 70, -0.35);
                 e._mockBarkCD = 90;
             }
             // Training/godMode soft-separate: hurt() short-circuited, but

@@ -121,6 +121,13 @@ Tests get every picture loaded up front (the game notices it is being automated)
 so a probe can jump straight to any stage. Add `?art=lazy` to load pictures on
 demand, the way players get them. The `r728-art-loading` probe covers that path.
 
+To see a stage, or the whole run, played by a bot as Clippy and as Bonzi side by side:
+
+```bash
+node tools/captures/r733-hero-sweep.mjs --stages 1-27 --jobs 3 --out /tmp/heroes   # a sheet of pictures per stage
+node tools/captures/r733-hero-sweep.mjs --run --hero bonzi --out /tmp/heroes       # START GAME to the credits
+```
+
 ## Pictures
 
 The title loads only its own painting. Each stage loads its set behind the stage
@@ -194,6 +201,7 @@ exists and that packages and lists agree.
   - `game.js` — top-level scene state machine
   - `shell.js`, `style.css` — the page around the game: toolbar, guide, touch buttons
   - `player.js` — state machine, physics, weapons
+  - `heroes.js` — Bonzi alone: his story, his answers, what bosses call him
   - `enemies.js` — grunt AI + phased bosses
   - `boss_lair.js` — boss-arena gating, painted gates, lair tints + decorations
   - `boss_practice.js` — practice any boss you have met
@@ -220,7 +228,8 @@ exists and that packages and lists agree.
 - Fixed-timestep accumulator loop @ 60Hz
 - Tile collision: AABB sweep X+Y separately, one-way platforms
 - Scene state machine: BOOT → TITLE → STORY → STAGE_INTRO → READY → PLAY / FPS_PLAY / BEAT_PLAY → BOSS_INTRO → STAGE_CLEAR → STAGE_CARD → ... → GAME_COMPLETE → EPILOGUE
-- 27 stages: a 15-stage campaign (1-13, plus 3B and 4B), the Recycle Bin secret, Training, eight post-game stages (P1-P8, Time Trial among them), and the Boss Rush and Endless modes
+- 27 stages: a 15-stage campaign (1-13, plus 3B and 4B), the Recycle Bin secret, Training, eight post-game stages (P1-P8, Time Trial among them; they open with the ending, and P5 to P7 are the true final), and the Boss Rush and Endless modes
+- Two heroes: Clippy, and Bonzi once he has been beaten in P8. The menu row HERO plays the whole game as him, with a CONTINUE, best times and ghosts of his own; in TAG and DUO both are there. `game.hero` says who plays alone, `player.character` who is on the screen
 - Five kinds of play: platformer (default), corridor shooter, brawler, turret defense, first-person
 - Web Audio for effects (recordings, computed where one is missing) + HTML5 audio for music (cross-faded tracks)
 

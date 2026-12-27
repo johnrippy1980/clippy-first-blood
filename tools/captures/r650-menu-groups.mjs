@@ -40,8 +40,8 @@ check('opened MAIN MENU', scene === 'mainMenu', 'scene=' + scene);
 
 // --- Group integrity: read the live filtered list ---
 const items = await page.evaluate(() => window.__game._mainMenuItems().map(it => ({ label: it.label, action: it.action, group: it.group || null })));
-// R730: CONTINUE on top once a later stage was reached.
-check('fully-unlocked list has 18 rows', items.length === 18, 'n=' + items.length);
+// R730: CONTINUE on top once a later stage was reached. R733: who plays, under CO-OP.
+check('fully-unlocked list has 19 rows', items.length === 19, 'n=' + items.length);
 
 // Every non-BACK row must carry a group; BACK must be group-less.
 const back = items[items.length - 1];
@@ -58,7 +58,7 @@ check('exactly 3 section headers', seq.length === 3, 'headers=' + seq.length);
 
 // Expected group membership (teeth: a row silently moving groups fails here).
 const byGroup = g => grouped.filter(it => it.group === g).map(it => it.action);
-check('PLAY = continue/start/bonziHint/toggleCoop/stageSelect', byGroup('PLAY').join(',') === 'continue,start,bonziHint,toggleCoop,stageSelect', byGroup('PLAY').join(','));
+check('PLAY = continue/start/bonziHint/toggleCoop/toggleHero/stageSelect', byGroup('PLAY').join(',') === 'continue,start,bonziHint,toggleCoop,toggleHero,stageSelect', byGroup('PLAY').join(','));
 check('MODES = training/bossPractice/bossRush/timeTrial/endless/daily',
   byGroup('MODES').join(',') === 'training,bossPractice,bossRush,timeTrial,endless,daily', byGroup('MODES').join(','));
 check('EXTRAS = leaderboard/options/achievements/stats/gallery/soundtrack',

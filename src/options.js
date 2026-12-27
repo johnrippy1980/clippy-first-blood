@@ -33,6 +33,8 @@ const DEFAULTS = {
     // HP for newcomers; 'hard' raises both for veterans. Non-'normal' runs are
     // excluded from the Any%/weekly/endless boards (non-comparable, like Daily).
     difficulty: 'normal',
+    // Who plays when one plays alone: 'clippy', or 'bonzi' once he is beaten (game.hero).
+    hero: 'clippy',
     // R691: key-rebind overrides — { action: key } set from the CONTROLS
     // menu. Empty = shipped defaults. An override REPLACES that action's
     // whole default key set (input.js rebuilds the effective keymap).

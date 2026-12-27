@@ -150,6 +150,7 @@ export class DoomEngine {
         }
         // Player state (in tile coordinates; angle in radians)
         this.player = {
+            character: game?.hero || 'clippy',      // whose arms, face and voice
             x: startX,
             y: startY,
             angle: stageData.doomStart?.angle || 0,
@@ -365,7 +366,7 @@ export class DoomEngine {
             this._fire();
         } else if (input.isPressed?.('shoot') && w.ammo <= 0) audio.sfx?.('grenadeFail');   // click: empty
         if (p.muzzleFlash > 0) p.muzzleFlash--;
-        if (p.rageFrames > 0 && --p.rageFrames === 0) audio.sfx?.('rageEnd');      // he can be hurt again
+        if (p.rageFrames > 0 && --p.rageFrames === 0 && p.character !== 'bonzi') audio.sfx?.('rageEnd');      // he can be hurt again
         if (p.iframes > 0) p.iframes--;
         // The saw's motor ticks over for as long as he holds it. While it cuts, that is
         // heard instead (_fire), and the two fade into each other.
@@ -1083,7 +1084,7 @@ export class DoomEngine {
         // free on every clear since medals shipped. Same one-line fix as
         // the other engines.
         if (this.game) this.game.stageStats.damageTaken += dmg;
-        audio.sfx?.('hurt');
+        audio.sfx?.(p.character !== 'bonzi' ? 'hurt' : p.hp > 0 ? 'gorillaHurt' : 'gorillaDie');
         // R438: arm damage indicator timer (30f visible)
         this._damageIndicatorT = 30;
         // The first hit is when a keyboard player wants to know how to dodge.
@@ -1101,7 +1102,7 @@ export class DoomEngine {
         p.rageUsedThisStage = true;
         audio.sfx?.('powerup');
         // The hit still makes him groan. Then he loses his temper.
-        this._after(10, () => audio.sfx?.('rageRoar'));
+        this._after(10, () => audio.sfx?.(p.character === 'bonzi' ? 'bonziTagIn' : 'rageRoar'));
         this._toast('RAGE!!');
     }
 
@@ -1115,7 +1116,7 @@ export class DoomEngine {
         // R566m: dramatic player-death sting (replaces generic enemy `die`). The last
         // life too: it used to end without a sound.
         audio.sfx?.('playerDeath');
-        audio.sfxAt?.('bodyFall', left < 0 ? 1 : 0.6);
+        if (p.character !== 'bonzi') audio.sfxAt?.('bodyFall', left < 0 ? 1 : 0.6);     // Bonzi's last cry ends on that
         if (left < 0) {
             const game = (typeof window !== 'undefined') ? window.__game : null;
             game?._fadeTo?.('gameOver');
@@ -1697,7 +1698,7 @@ export class DoomEngine {
         if (this.player.iframes > 50) {
             const ctx = this.ctx;
             ctx.save();
-            ctx.globalAlpha = (this.player.iframes - 50) / 10 * 0.4;
+            ctx.globalAlpha = Math.min(1, (this.player.iframes - 50) / 10) * 0.4;      // a new life starts with 120
             ctx.fillStyle = '#ff2020';
             ctx.fillRect(0, 0, W, VIEW_H);
             ctx.restore();
@@ -2073,11 +2074,9 @@ export class DoomEngine {
         const wKeys = ['mg', 'shotgun', 'chainsaw', 'bfg'];
         const activeKey = wKeys[p.weaponIdx];
         // R463: 3-frame cycle based on muzzle flash phase (12f total)
-        let sprKey;
-        if (p.muzzleFlash > 6) sprKey = `doom_weapon_${activeKey}_fire`;
-        else if (p.muzzleFlash > 0) sprKey = `doom_weapon_${activeKey}_recover`;
-        else sprKey = `doom_weapon_${activeKey}`;
-        const img = sprKey && sprites.images?.get(sprKey);
+        const own = `${p.character === 'bonzi' ? 'r733_bonzi' : 'doom'}_weapon_${activeKey}`;
+        const sprKey = own + (p.muzzleFlash > 6 ? '_fire' : p.muzzleFlash > 0 ? '_recover' : '');
+        const img = sprites.images?.get(sprKey);
         const baseY = VIEW_H - 4;
         // R586: lower-ready rest pose. The weapon sat too high (barrel tip
         // dead-center, blocking the corridor). Push it down + bias right so it
@@ -2597,31 +2596,22 @@ export class DoomEngine {
         // Up to the divider; beside a two-digit health there is room for SAW only
         drawText(ctx, w.name === 'CHAINSAW' && p.maxHp > 9 ? 'SAW' : w.name, leftX + 84, y + 27, '#80a0c0', 1, 'right');
 
-        // --- CENTER PANEL: bloody Clippy face ---
+        // --- CENTER PANEL: his face, worse with every heart ---
         // R492: HP-tier face escalation. Uses extended bloody frames when
         // they're loaded; falls back to original 5-frame set otherwise.
         // R729: by the share of his health, on every difficulty, and only ever worse.
         const share = p.hp / p.maxHp;
-        let faceKey = 'doom_face_full';
-        if (p.rageFrames > 0 && p.hp <= 1) faceKey = 'doom_face_berserk'; // R492 new
-        else if (p.rageFrames > 0) faceKey = 'doom_face_rage';
-        else if (share <= 2 / 6) faceKey = 'doom_face_bloody_heavy'; // R492 new
-        else if (share <= 3 / 6) faceKey = 'doom_face_bloody_med'; // R492 new
-        else if (share <= 4 / 6) faceKey = 'doom_face_hurt2';
-        else if (share <= 5 / 6) faceKey = 'doom_face_hurt1';
+        let mood = 'full';
+        if (p.rageFrames > 0 && p.hp <= 1) mood = 'berserk';
+        else if (p.rageFrames > 0) mood = 'rage';
+        else if (share <= 2 / 6) mood = 'bloody_heavy';
+        else if (share <= 3 / 6) mood = 'bloody_med';
+        else if (share <= 4 / 6) mood = 'hurt2';
+        else if (share <= 5 / 6) mood = 'hurt1';
         // Unhurt, he keeps an eye on both sides.
-        else if (!options.get('reducedMotion')) faceKey = { 2: 'doom_face_left', 5: 'doom_face_right' }[(this.t / 45 | 0) % 9] || faceKey;
-        // Fallback chain if the new bloody frames aren't loaded yet
-        const faceFallbacks = {
-            doom_face_bloody_med:   'doom_face_hurt1',
-            doom_face_bloody_heavy: 'doom_face_hurt2',
-            doom_face_berserk:      'doom_face_rage',
-        };
-        let faceImg = sprites.images?.get(faceKey);
-        if (!faceImg?.complete || faceImg.naturalWidth === 0) {
-            const fallback = faceFallbacks[faceKey] || 'doom_face_full';
-            faceImg = sprites.images?.get(fallback);
-        }
+        else if (!options.get('reducedMotion')) mood = { 2: 'left', 5: 'right' }[(this.t / 45 | 0) % 9] || mood;
+        const face = (m) => sprites.images?.get(`${p.character === 'bonzi' ? 'r733_bonzi' : 'doom'}_face_${m}`);
+        const faceImg = face(mood) || face({ bloody_med: 'hurt1', bloody_heavy: 'hurt2', berserk: 'rage' }[mood] || 'full');
         // Face well — slight inset panel, above the line of the score
         ctx.fillStyle = '#0a0612';
         ctx.fillRect(centerX + 18, y + 2, 48, 31);
@@ -2646,7 +2636,7 @@ export class DoomEngine {
             // so each damage event visibly pops on the face panel.
             const flashFrames = 8;
             if (p.iframes > 60 - flashFrames) {
-                const t = (p.iframes - (60 - flashFrames)) / flashFrames;
+                const t = Math.min(1, (p.iframes - (60 - flashFrames)) / flashFrames);
                 ctx.globalAlpha = t * 0.6;
                 ctx.fillStyle = '#ffffff';
                 ctx.fillRect(centerX + 19, y + 3, 46, 29);

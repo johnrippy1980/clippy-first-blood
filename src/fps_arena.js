@@ -26,7 +26,7 @@ import { achievements } from './achievements.js';
 import { sprites } from './sprites.js';
 import { drawBossBar, drawDangerFace, drawHearts, drawHudIcon, drawLives, weaponIcon } from './hud.js';
 import { particles } from './particles.js';
-import { RAGE_BARKS } from './player.js';
+import { BODY_SOUND, rageBark } from './player.js';
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { options, DIFFICULTY_MULTS, difficultyMults } from './options.js';
 import { actionPrompt } from './control_prompts.js';
@@ -92,7 +92,10 @@ const runnerScale = (t) => 0.4 + 0.6 * t;
 const RUNNER_CELL = 26, RUNNER_MIN = 14, RUNNER_MAX = 34;
 
 // Tip of the rifle in each picture from behind: right of his middle, above his feet.
-const RIFLE_TIP = { idle: [11, 38], run_1: [9, 38], run_2: [9, 33], run_3: [9, 38], run_4: [10, 32], jump: [10, 33] };
+const RIFLE_TIP = {
+    clippy: { idle: [11, 38], run_1: [9, 38], run_2: [9, 33], run_3: [9, 38], run_4: [10, 32], jump: [10, 33] },
+    bonzi:  { idle: [11, 38], run_1: [10, 39], run_2: [10, 34], run_3: [10, 36], run_4: [8, 36], jump: [11, 33] },
+};
 const HURT_FRAMES = 18;           // how long the hit picture stays before he blinks
 
 export class FpsArena {
@@ -322,6 +325,8 @@ export class FpsArena {
     _makePlayer(pIdx) {
         return {
             pIdx,
+            // Looks and voice go by who it is, keys and points by pIdx.
+            character: pIdx === 1 ? 'bonzi' : this.game?.hero || 'clippy',
             x: GAME.W / 2 - PLAYER_W / 2 + (this.duo ? (pIdx ? 20 : -20) : 0),
             y: RAIL_Y - PLAYER_H,
             w: PLAYER_W, h: PLAYER_H,
@@ -683,7 +688,7 @@ export class FpsArena {
     _tickPlayer(p = this.player, src = input) {
         const ax = src.axis();
         // R418: rage tick + 1.5× movement
-        if (p.rageFrames > 0 && --p.rageFrames === 0 && p.pIdx !== 1) audio.sfx?.('rageEnd');      // he can be hurt again
+        if (p.rageFrames > 0 && --p.rageFrames === 0 && p.character !== 'bonzi') audio.sfx?.('rageEnd');      // he can be hurt again
         const rageMul = p.rageFrames > 0 ? 1.5 : 1;
         p.x += ax.x * PLAYER_SPEED * rageMul * relicSpeed(p);
         if (p.x < PLAYER_X_MIN) p.x = PLAYER_X_MIN;
@@ -713,12 +718,12 @@ export class FpsArena {
             // First jump: full hop. Second: shorter (double-jump).
             p.vy = (p.jumpsLeft === 2) ? -5.5 : -4.0;
             p.jumpsLeft--;
-            this._heard('jump', p.x + p.w / 2);
+            this._heard(BODY_SOUND[p.character].jump, p.x + p.w / 2);
         }
         p.vy += 0.32;   // gravity
         p.y += p.vy;
         if (p.y > RAIL_Y - PLAYER_H) {
-            if (p.vy > 1.5) this._heard('land', p.x + p.w / 2);
+            if (p.vy > 1.5) this._heard(BODY_SOUND[p.character].land, p.x + p.w / 2);
             p.y = RAIL_Y - PLAYER_H;
             p.vy = 0;
             p.jumpsLeft = 2;
@@ -744,7 +749,7 @@ export class FpsArena {
             vx, vy,
             life: 90,
             // Seen leaving the rifle on his right shoulder; it flies up the middle, where he aims.
-            tip: p.pIdx === 1 ? 0 : 10 - p.facing * 3,
+            tip: 10 - p.facing * 3,
             _pIdx: p.pIdx || 0,   // R709: kill attribution
         });
         audio.sfx('mg');
@@ -967,7 +972,7 @@ export class FpsArena {
         // R706: report damage so the noDamage medal isn't free (see beatem_up)
         if (this.game) this.game.stageStats.damageTaken += dmg;
         // Bonzi is an ape and has a voice of his own
-        this._heard(p.pIdx !== 1 ? 'playerHit' : p.hp > 0 ? 'gorillaHurt' : 'gorillaDie', p.x + p.w / 2);
+        this._heard(p.character !== 'bonzi' ? 'playerHit' : p.hp > 0 ? 'gorillaHurt' : 'gorillaDie', p.x + p.w / 2);
         // R465: arm directional damage indicator
         this._damageIndicatorT = 30;
         // R709: duo deaths route to the shared-lives down/revive path
@@ -982,10 +987,10 @@ export class FpsArena {
         p.rageFrames = p.rageMaxFrames;
         p.rageUsedThisStage = true;
         audio.sfx?.('powerup');
-        this._heard(p.pIdx === 1 ? 'bonziTagIn' : 'rageRoar', p.x + p.w / 2);      // the ape beats his chest
+        this._heard(p.character === 'bonzi' ? 'bonziTagIn' : 'rageRoar', p.x + p.w / 2);      // the ape beats his chest
         particles.floatingText?.(p.x + p.w / 2, p.y - 14, 'RAGE!!', '#ff3030', 70, -0.35, 1.4);
         // R418b: bark so the player reads WHY they're invuln
-        const bark = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
+        const bark = rageBark(p.character);
         particles.floatingText?.(p.x + p.w / 2, p.y - 30, bark, '#ffe070', 150, -0.35, 1);
         for (let i = 0; i < 16; i++) {
             const a = (i / 16) * Math.PI * 2;
@@ -1032,7 +1037,7 @@ export class FpsArena {
         if (this.game) this.game.totalDeaths++;   // and the run's own count
         this.enemyBullets = [];
         audio.sfx?.('playerDeath');               // the last life is heard going, too
-        this._heard('bodyFall', this.player.x + this.player.w / 2);
+        if (this.player.character !== 'bonzi') this._heard('bodyFall', this.player.x + this.player.w / 2);     // his last cry ends on that
         if (this.player.lives < 0) {
             this.game._fadeTo('gameOver');
             return;
@@ -1062,7 +1067,7 @@ export class FpsArena {
             if (g.coopStageStats) g.coopStageStats.partnerDeathsThisStage++;
         }
         audio.sfxAt?.('playerDeath', 0.5);       // half of the team, half as loud
-        if (p.pIdx !== 1) this._heard('bodyFall', p.x + p.w / 2);
+        if (p.character !== 'bonzi') this._heard('bodyFall', p.x + p.w / 2);
         p.rageFrames = 0;
         if (g && g.sharedLives > 0) {
             g.sharedLives--;
@@ -2100,15 +2105,15 @@ export class FpsArena {
         // R709: draw every living player; downed duo players lie where they fell
         // with a soul marker over them (see _drawDuoSouls, drawn from draw()).
         const f = this._fallen;
-        if (f && this.t - f.at < 60) this._drawDown(0, f.x, Math.min(1, (60 - (this.t - f.at)) / 20));
+        if (f && this.t - f.at < 60) this._drawDown(this.player.character, f.x, Math.min(1, (60 - (this.t - f.at)) / 20));
         for (const p of this.players) {
-            if (p._duoDownT != null) this._drawDown(p.pIdx, p.x + p.w / 2, 1);
+            if (p._duoDownT != null) this._drawDown(p.character, p.x + p.w / 2, 1);
             else this._drawPlayerOne(p);
         }
     }
 
-    _drawDown(pIdx, x, alpha) {
-        const img = sprites.images.get(pIdx === 1 ? 'r725_bonzi_death_settled' : 'r729_back_clippy_down');
+    _drawDown(who, x, alpha) {
+        const img = sprites.images.get(`r729_back_${who}_down`);
         if (!img) return;
         this.ctx.globalAlpha = alpha;
         this.ctx.drawImage(img, Math.round(x - img.width / 2), RAIL_Y + 1 - img.height);
@@ -2126,14 +2131,14 @@ export class FpsArena {
         const walks = this.phase === 'advance' || this.phase === 'doorApproach' || (this.phase === 'clear' && !this.core);
         const airborne = p.y < RAIL_Y - PLAYER_H - 1;
         const step = Math.floor(p._moving ? p.runFrame : this.t * 0.2);
-        let pose = p._moving || walks ? (p.pIdx === 1 ? `run_${step % 2 + 1}` : `run_${step % 4 + 1}`) : 'idle';
-        if (p.pIdx !== 1 && airborne) pose = 'jump';
-        if (p.pIdx !== 1 && p._hurtT > 0) pose = 'hurt';
-        const key = `r729_back_${p.pIdx === 1 ? 'bonzi' : 'clippy'}_${pose}`;
+        let pose = p._moving || walks ? `run_${step % 4 + 1}` : 'idle';
+        if (airborne) pose = 'jump';
+        if (p._hurtT > 0) pose = 'hurt';
+        const key = `r729_back_${p.character}_${pose}`;
         // Fallback chain: back-facing sprite → side-facing sprite → solid rect
         const img = sprites.images.get(key) || sprites.images.get('idle');
-        // The two running pictures with both knees bent are the push-off: two pixels up.
-        const mid = Math.round(p.x + p.w / 2), feet = Math.round(p.y + p.h) + (/^run_[24]$/.test(pose) && p.pIdx !== 1 ? -1 : 1);
+        // Clippy's two running pictures with both knees bent are the push-off: two pixels up.
+        const mid = Math.round(p.x + p.w / 2), feet = Math.round(p.y + p.h) + (/^run_[24]$/.test(pose) && p.character === 'clippy' ? -1 : 1);
         if (!img) {
             ctx.fillStyle = '#80889a';
             ctx.fillRect(p.x, p.y, p.w, p.h);
@@ -2165,7 +2170,7 @@ export class FpsArena {
             ctx.globalAlpha = 1;
         }
         // Three frames of fire at the tip of the rifle with every shot
-        const tip = p.pIdx === 1 ? null : RIFLE_TIP[pose];
+        const tip = RIFLE_TIP[p.character][pose];
         const rate = raging ? Math.floor(BULLET_FIRE_COOLDOWN / 2) : BULLET_FIRE_COOLDOWN;
         const flash = tip && p.shootCD > rate - 3 ? sprites.images.get(`fx_muzzle_${(this.t & 1) + 1}`) : null;
         if (flash) {

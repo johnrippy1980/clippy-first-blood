@@ -7,6 +7,10 @@ import { audio } from './audio.js';
 
 const STORAGE_KEY = 'clippy_achievements';
 
+// The road from START GAME to the credits, 3B and 4B included.
+export const CAMPAIGN = [1, 2, 3, 25, 4, 23, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+const asBonzi = s => CAMPAIGN.filter(n => s.bonziStagesCleared?.has?.(n)).length;
+
 export const ACHIEVEMENT_LIST = [
     { id: 'first_blood',   name: 'FIRST BLOOD',     desc: 'KILL YOUR FIRST ENEMY',                 icon: '!',  gate: s => s.totalKills >= 1 },
     { id: 'clear_stage_1', name: 'OFFICE EXIT',     desc: 'CLEAR STAGE 1',                          icon: '1',  gate: s => s.stagesCleared.has(1) },
@@ -22,7 +26,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'combo_10',      name: 'RAMPAGE',         desc: 'CHAIN 10 KILLS',                         icon: 'X',  gate: s => s.maxCombo >= 10, progress: s => [Math.min(s.maxCombo || 0, 10), 10] },
     { id: 'combo_20',      name: 'CARNAGE',         desc: 'CHAIN 20 KILLS',                         icon: 'C',  gate: s => s.maxCombo >= 20, progress: s => [Math.min(s.maxCombo || 0, 20), 20] },
     { id: 'combo_30',      name: 'GOD-LIKE',        desc: 'CHAIN 30 KILLS',                         icon: '+',  gate: s => s.maxCombo >= 30, progress: s => [Math.min(s.maxCombo || 0, 30), 30] },
-    { id: 'all_weapons',   name: 'ARSENAL',         desc: 'FIRE EVERY WEAPON TYPE',                 icon: 'W',  gate: s => Object.keys(s.weaponDamage || {}).filter(k => s.weaponDamage[k] > 0).length >= 6, progress: s => [Math.min(Object.keys(s.weaponDamage || {}).filter(k => s.weaponDamage[k] > 0).length, 6), 6] },
+    { id: 'all_weapons',   name: 'ARSENAL',         desc: 'FIRE 6 WEAPON TYPES AS CLIPPY',          icon: 'W',  gate: s => Object.keys(s.weaponDamage || {}).filter(k => s.weaponDamage[k] > 0).length >= 6, progress: s => [Math.min(Object.keys(s.weaponDamage || {}).filter(k => s.weaponDamage[k] > 0).length, 6), 6] },
     // R291: speed_run final stage shifted 11→13; boss_rush gauntlet 10→12.
     { id: 'speed_run',     name: 'SPEEDRUNNER',     desc: 'BEAT GAME UNDER 12 MINUTES',             icon: 'T',  gate: s => s.stagesCleared.has(13) && s.totalTime < 12 * 60 * 60 && !s.runWarped },
     { id: 'boss_rush',     name: 'GAUNTLET',        desc: 'BEAT THE BOSS RUSH STAGE',               icon: 'R',  gate: s => s.stagesCleared.has(12) },
@@ -31,7 +35,7 @@ export const ACHIEVEMENT_LIST = [
     { id: 'high_score',    name: 'TOP TIER',        desc: 'SCORE OVER 100,000',                     icon: '$',  gate: s => s.bestScore >= 100000 },
     { id: 'ghillie',       name: 'GHILLIE SUIT',    desc: 'HIDE FROM 10 ENEMIES IN TALL COVER',     icon: '~',  gate: s => (s.enemiesLost || 0) >= 10, progress: s => [Math.min(s.enemiesLost || 0, 10), 10] },
     { id: 'silent_strike', name: 'SILENT STRIKE',   desc: 'LAND A STEALTH POUNCE KILL',             icon: 'P',  gate: s => (s.pounceKills || 0) >= 1 },
-    { id: 'grenadier',     name: 'GRENADIER',       desc: 'KILL 5 ENEMIES WITH GRENADES',           icon: '^',  gate: s => (s.grenadeKills || 0) >= 5, progress: s => [Math.min(s.grenadeKills || 0, 5), 5] },
+    { id: 'grenadier',     name: 'GRENADIER',       desc: 'KILL 5 WITH GRENADES AS CLIPPY',          icon: '^',  gate: s => (s.grenadeKills || 0) >= 5, progress: s => [Math.min(s.grenadeKills || 0, 5), 5] },
     // R223: paperclip dog-tag full set — 7 tags hidden behind
     // breakable walls across stages 2..8 (one per stage). Most are
     // tucked behind walls that take real exploration or a grenade
@@ -67,8 +71,8 @@ export const ACHIEVEMENT_LIST = [
     { id: 'coop_carry',    name: 'CARRY ON',         desc: 'CLEAR A STAGE AFTER 5+ PARTNER DEATHS', icon: 'C',  coopOnly: true, gate: s => (s.coopCarryClears || 0) >= 1 },
     { id: 'coop_perfect',  name: 'PERFECT HANDOFF',  desc: 'CHAIN 5 TAGS, EACH AFTER A HIT',        icon: 'P',  coopOnly: true, gate: s => (s.coopMaxHandoffChain || 0) >= 5, progress: s => [Math.min(s.coopMaxHandoffChain || 0, 5), 5] },
     { id: 'coop_ride_die', name: 'RIDE OR DIE',      desc: 'WIN 25 BOSS FIGHTS IN CO-OP',              icon: 'R', coopOnly: true, gate: s => (s.coopSoloBossKills || 0) >= 25, progress: s => [Math.min(s.coopSoloBossKills || 0, 25), 25] },
-    { id: 'coop_bonzi_solo', name: 'ANNOYING ASSISTANT', desc: 'CLEAR A STAGE WITH BONZI-ONLY KILLS', icon: 'B',  coopOnly: true, gate: s => (s.coopBonziSoloStages || 0) >= 1 },
-    { id: 'coop_clippy_solo', name: 'CLIPS OVER GORILLAS', desc: 'CLEAR A STAGE WITH CLIPPY-ONLY KILLS', icon: 'X', coopOnly: true, gate: s => (s.coopClippySoloStages || 0) >= 1 },
+    { id: 'coop_bonzi_solo', name: 'ANNOYING ASSISTANT', desc: 'CO-OP: ONLY BONZI KILLS IN A STAGE', icon: 'B',  coopOnly: true, gate: s => (s.coopBonziSoloStages || 0) >= 1 },
+    { id: 'coop_clippy_solo', name: 'CLIPS OVER GORILLAS', desc: 'CO-OP: ONLY CLIPPY KILLS IN A STAGE', icon: 'X', coopOnly: true, gate: s => (s.coopClippySoloStages || 0) >= 1 },
     // R617: co-op variants of the single-player skill achievements that had no
     // partner equivalent — GHOST, the combo ladder, UNTOUCHABLE, and TOP TIER.
     // Each gates on a coop-only counter so single-player progress can't trip
@@ -94,6 +98,7 @@ export const ACHIEVEMENT_LIST = [
     // achievement. Single-player can earn it; co-op mode becomes available
     // afterwards.
     { id: 'new_management',name: 'NEW MANAGEMENT',  desc: 'DEFEAT BONZI IN THE COMPETITION',       icon: 'M',  gate: s => s.bonziDefeated === true },
+    { id: 'bonzi_campaign',name: 'HOSTILE TAKEOVER',desc: 'FINISH THE CAMPAIGN AS BONZI',          icon: 'B',  gate: s => asBonzi(s) >= CAMPAIGN.length, progress: s => [asBonzi(s), CAMPAIGN.length] },
     // R611: Endless / Survival (R609) wave milestones + relic (R610) collector.
     // bestEndlessWave is a persisted high-water mark, so these stay earned once
     // hit. The relic counter is additive across runs.
@@ -191,6 +196,11 @@ class Achievements {
             // THE COMPETITION (stage 26). Gates co-op menu visibility AND
             // the BONZI gallery entries.
             bonziDefeated: false,
+            // What Bonzi did alone: the stages he cleared, over all evenings, and his best
+            // times. He is slower on his feet, so against Clippy's he would never set one.
+            bonziStagesCleared: new Set(),
+            bonziBestBossRushTime: 0,
+            bonziBestTimeTrialTime: 0,
             bonziSightings: 0,
             // R695: lifetime totals for the STATS screen. Unlike the
             // run-cumulative snapshot fields above (totalKills etc., which
@@ -340,6 +350,8 @@ class Achievements {
                 this.stats.duoTouchRevives       = Math.max(0, data.stats.duoTouchRevives | 0);
                 this.stats.bestDuoEndlessWave    = Math.max(0, data.stats.bestDuoEndlessWave | 0);
                 this.stats.bonziDefeated         = data.stats.bonziDefeated === true;
+                if (Array.isArray(data.stats.bonziStagesCleared)) this.stats.bonziStagesCleared = new Set(data.stats.bonziStagesCleared.filter(Number.isInteger));
+                for (const k of ['bonziBestBossRushTime', 'bonziBestTimeTrialTime']) this.stats[k] = Math.max(0, data.stats[k] | 0);
                 this.stats.bonziSightings        = Math.max(0, Math.min(999, Number(data.stats.bonziSightings) || 0));
                 // R695: lifetime STATS-screen totals. Type-guard each field —
                 // a save written by a pre-695 build simply has no life block.
@@ -422,6 +434,9 @@ class Achievements {
                     duoTouchRevives:       this.stats.duoTouchRevives | 0,
                     bestDuoEndlessWave:    this.stats.bestDuoEndlessWave | 0,
                     bonziDefeated:         this.stats.bonziDefeated === true,
+                    bonziStagesCleared:     Array.from(this.stats.bonziStagesCleared),
+                    bonziBestBossRushTime:  this.stats.bonziBestBossRushTime,
+                    bonziBestTimeTrialTime: this.stats.bonziBestTimeTrialTime,
                     bonziSightings:        this.stats.bonziSightings || 0,
                     // R695: lifetime STATS-screen totals.
                     life: this.stats.life,

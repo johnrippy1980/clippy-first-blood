@@ -30,16 +30,35 @@ export function drawHudIcon(ctx, name, x, y, empty = false) {
     return true;
 }
 
+// What Bonzi's grenade button does, small: scream, pop-ups, lock-on. While one of them
+// recharges it is pale and fills up from below.
+const SPECIALS = [['scream_ring_1', '_screamCooldown', 720], ['popup_warning', '_popupCooldown', 360], ['gaze_reticule', '_gazeCooldown', 480]];
+function drawSpecials(ctx, player, x, y) {
+    SPECIALS.forEach(([name, left, full], i) => {
+        const img = sprites.images.get(name);
+        if (!img) return;
+        const w = 10, h = Math.max(6, Math.min(10, Math.round(img.height * w / img.width))), small = sprites.fitted(name, w, h);
+        const ready = 1 - Math.min(1, Math.max(0, player[left] || 0) / full), rows = Math.floor(ready * h), a = ctx.globalAlpha;
+        const px = x + i * 11, py = y + ((10 - h) >> 1);
+        ctx.globalAlpha = a * 0.3;
+        ctx.drawImage(small, px, py);
+        ctx.globalAlpha = a;
+        if (rows) ctx.drawImage(small, 0, h - rows, w, rows, px, py + h - rows, w, rows);
+    });
+}
+
 export const weaponIcon = (weapon) => 'weapon_icon_' + String(weapon || 'MG').toLowerCase();
 
-// Clippy's head and how many of him are left: 8x10 px, the number at +10. Blinks red with the last one.
+// The head of whoever plays, and how many of him are left: 9x10 px, the number at +10.
+// Blinks red with the last one.
 export function drawLives(ctx, x, y, lives, color = '#fff') {
+    const head = window.__game?.hero === 'bonzi' ? 'hud_life_bonzi' : 'hud_life';
     const last = lives <= 0 && Math.floor(performance.now() / 250) % 2 === 0;
-    if (!drawHudIcon(ctx, 'hud_life', x, y)) {
+    if (!drawHudIcon(ctx, head, x, y)) {
         ctx.fillStyle = '#c0c0d0'; ctx.fillRect(x + 1, y + 1, 7, 9);
         ctx.fillStyle = '#ff3030'; ctx.fillRect(x, y + 3, 9, 2);
     }
-    if (last) sprites.drawSilhouette(ctx, 'hud_life', '#ff5050', x, y);
+    if (last) sprites.drawSilhouette(ctx, head, '#ff5050', x, y);
     drawText(ctx, 'x' + lives, x + 10, y + 2, last ? '#ff5050' : color, 1);
 }
 
@@ -358,11 +377,12 @@ export function drawHUD(ctx, state) {
         ctx.fillRect(hx, hy, fillW, hh);
     }
 
+    if (player.character === 'bonzi') drawSpecials(ctx, player, 93, 17);
     // Grenade inventory slot — resource row, below the weapon. Always
     // visible so the player learns where to look for it; dimmed when
     // count is 0 (Milos playtest feedback: needs to be a persistent slot
     // so it reads as "this is where grenades live", not appear/vanish).
-    {
+    else {
         const gx = 95, gy = 17;
         const grenCount = player.grenades || 0;
         const hasGren = grenCount > 0;

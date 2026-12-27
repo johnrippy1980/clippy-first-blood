@@ -24,12 +24,14 @@ register(js(`export async function resolve(s, c, next) {
 }`));
 process.env.DATABASE_URL = 'postgres://stub.invalid/none';
 let rows = [];
+const asked = [];                                       // how the boards are read
 globalThis.__sql = async (strings, ...v) => {
     const text = strings.join('?').trim();
     if (text.startsWith('INSERT')) {
         rows.push({ runId: v[0], mode: v[2], checkpoints: v[6], verified: v[7], dailyKey: v[8], bytes: JSON.stringify(v).length });
         return [{ id: 1, verified: v[7] }];
     }
+    if (text.startsWith('SELECT name')) asked.push(text.replace(/\s+/g, ' '));
     return text.includes('COUNT') ? [{ better: 0, total: 1 }] : [];
 };
 const { default: handler } = await import('../../api/runs.js');
@@ -56,6 +58,16 @@ r = await post(run({ checkpoints: [{ key: 'stage13', frame: 40000, junk }], junk
 check('extra fields are left out', r.body.verified && rows[0]?.checkpoints === '[{"key":"stage13","frame":40000}]', `${rows[0]?.bytes} bytes stored`);
 r = await post(run({ checkpoints: [{ key: 'k'.repeat(60), frame: 40000 }] }));
 check('a checkpoint name no build of the game uses is refused', r.status === 400 && !rows.length, `${r.status} ${r.body.error}`);
+
+// --- R733: a run of Bonzi's says so in its first entry. It is stored like the others, and
+// every board is read with it; a run without entries, or an old one, is Clippy's.
+const mark = { key: 'bonzi', frame: 0 };
+for (const [mode, o] of Object.entries({ any: {}, timeTrial: { stagesCleared: 1, checkpoints: [mark, { key: 'timeTrial', frame: 40000 }] }, endless: { stagesCleared: 80, timeFrames: 80 * 900, checkpoints: [mark, ...Array.from({ length: 62 }, (_, i) => ({ key: `wave${i + 19}`, frame: (i + 19) * 900 })), { key: 'death', frame: 80 * 900 }] } })) {
+    r = await post(run({ mode, checkpoints: [mark, { key: 'stage13', frame: 40000 }], ...o }));
+    check(`a run of Bonzi's is ranked: ${mode}`, r.body.verified && JSON.parse(rows[0]?.checkpoints || '[]')[0]?.key === 'bonzi', JSON.stringify(r.body));
+}
+for (const query of [{ mode: 'any' }, { mode: 'timeTrial' }, { mode: 'endless' }, { mode: 'weekly', day: '2026W52' }]) await call('GET', { query });
+check('each board is read with who played', asked.length === 4 && asked.every((t) => t.includes("COALESCE(checkpoints->0->>'key' = 'bonzi', false) AS bonzi FROM cfb_runs")), `${asked.length} boards`);
 
 // --- dates. The server's clock is ours; it counts in UTC.
 const realNow = Date.now;

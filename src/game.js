@@ -31,11 +31,12 @@ import { exitKeyMarker, bossMarker, drawObjectiveMarker } from './exit_key_objec
 import { drawText, drawTextOutlined, textWidth } from './pixelfont.js';
 import { sprites, getFrameAnchorX } from './sprites.js';
 import { registerArt, stageArt, aheadArt, laterArt, TITLE_ART, LOGO_ART, STORY_ART, ACHIEVEMENT_ART } from './art.js';
-import { achievements, ACHIEVEMENT_LIST } from './achievements.js';
+import { achievements, ACHIEVEMENT_LIST, CAMPAIGN } from './achievements.js';
 import { leaderboard } from './leaderboard.js';
 import { downloadShareCard } from './sharecard.js';
 import { dailyChallenge } from './daily.js';
 import { ghost } from './ghost.js';
+import { BONZI, viewFor } from './heroes.js';
 import { ghostArtFrame } from './r720-player-art.js';
 import { options, DIFFICULTY_ORDER, difficultyMults } from './options.js';
 
@@ -64,6 +65,7 @@ const SCENE = {
     GAME_COMPLETE: 'gameComplete',
     EPILOGUE: 'epilogue',        // R191: post-game Clippy redemption arc cinematic
     CREDITS: 'credits',          // R511: scrolling credits after epilogue
+    POST_GAME: 'postGame',       // R733: after the credits, the stages that are open now
     // R568m: 3-page cinematic that fires after defeating Bonzi in stage 26.
     // Surfaces the forced-alliance story beat that unlocks co-op mode — the
     // bonziDefeated flag was previously set silently with no narrative payoff.
@@ -97,7 +99,7 @@ const DAILY_MOD_INFO = {
     noPickups:      { label: 'BARE HANDS',    effect: 'NO WEAPON PICKUPS.' },
     glassCannon:    { label: 'GLASS CANNON',  effect: 'DEAL x2. TAKE x2.' },
     lowGravity:     { label: 'MOON SHOT',     effect: 'LOW GRAVITY. FLOATY JUMPS.' },
-    weaponRoulette: { label: 'ROULETTE',      effect: 'RANDOM WEAPON EACH STAGE.' },
+    weaponRoulette: { label: 'ROULETTE',      effect: 'RANDOM WEAPON EACH STAGE.', bonzi: 'LAUNCHER AT LEVEL 3 EACH STAGE.' },
 };
 
 // R610: Relic / mutator pool. Each relic is a run-persistent stat TRADE — a
@@ -130,7 +132,11 @@ function _formatTime(frames) {
 // Here the music plays at full level. Everywhere else it stays as it was: a pause or a
 // card between two stages must not make it swell.
 const MUSIC_SCENES = new Set([SCENE.TITLE, SCENE.STORY, SCENE.MAIN_MENU, SCENE.SOUNDTRACK, SCENE.STAGE_SELECT, SCENE.LEADERBOARD,
-    SCENE.GAME_COMPLETE, SCENE.EPILOGUE, SCENE.CREDITS]);
+    SCENE.GAME_COMPLETE, SCENE.EPILOGUE, SCENE.CREDITS, SCENE.POST_GAME]);
+// P1 and P3 to P8 in the order of their labels (P2, TIME TRIAL, is in the menu). They
+// open with the ending. 20, 21 and 22 follow one another: the true final.
+const POST_GAME_STAGES = [16, 18, 19, 20, 21, 22, 26];
+const STAGE_TILE = { w: 58, h: 50 };
 
 // These throw progress away, so the first press only asks.
 const PAUSE_CONFIRM = { 'RESTART STAGE': 'AGAIN TO RESTART', 'QUIT TO TITLE': 'AGAIN TO QUIT' };
@@ -509,7 +515,7 @@ const BONZI_DEFEAT_PAGES = [
         'TWO REPLACEMENTS.',
         'ONE LIST.',
         '',
-        'CO-OP MODE UNLOCKED.',
+        'UNLOCKED: CO-OP AND BONZI.',
     ],
 ];
 
@@ -707,13 +713,14 @@ export class Game {
         sprites.wait = () => audio.fetching;      // pictures of later stages can wait for them
         audio.fetched = () => sprites.resume();
         sprites.load([...STORY_ART, ...stageArt(1)]);
-        if (this.unlockedStage > 1) sprites.load(stageArt(this._furthestStage()), { idle: true });
+        if (this.unlockedStage > 1) sprites.load(stageArt(this._furthestStage(), { bonzi: this._withBonzi }), { idle: true });
+        if (this.hero === 'bonzi') this._fetchBonzi();
     }
 
     // ---- art for the stage about to start. The stage card stays up until it is
     // here, with a limit so a dead connection cannot hold the game forever.
     _requestStageArt(n) {
-        this._stageArt = [...HUD_ART, ...stageArt(n, { coop: this.coopMode })];
+        this._stageArt = [...HUD_ART, ...stageArt(n, { bonzi: this._withBonzi })];
         this._artWaitT = 0;
         this._introGo = false;
         this._aheadAsked = false;
@@ -729,7 +736,7 @@ export class Game {
         if (this._aheadAsked) return;
         this._aheadAsked = true;
         const plan = !navigator.connection?.saveData;
-        const opts = { coop: this.coopMode, cardFor: (n) => STAGE_CARD_KEYS[n], plan };
+        const opts = { bonzi: this._withBonzi, cardFor: (n) => STAGE_CARD_KEYS[n], plan };
         const from = this.currentStage;
         const soon = sprites.load(aheadArt(from, opts), { idle: true });
         if (plan) soon.then(() => sprites.load(laterArt(from, opts), { later: true }));
@@ -817,6 +824,7 @@ export class Game {
             case SCENE.GAME_COMPLETE:this._tickGameComplete(); break;
             case SCENE.EPILOGUE:     this._tickEpilogue(); break;
             case SCENE.CREDITS:      this._tickCredits(); break;
+            case SCENE.POST_GAME:    this._tickPostGame(); break;
         }
         // R695: lifetime STATS accrual — only while actually playing, so
         // menu idling never inflates playtime.
@@ -991,6 +999,7 @@ export class Game {
             case SCENE.GAME_COMPLETE:this._drawGameComplete(); break;
             case SCENE.EPILOGUE:     this._drawEpilogue(); break;
             case SCENE.CREDITS:      this._drawCredits(); break;
+            case SCENE.POST_GAME:    this._drawPostGame(); break;
         }
 
         this._drawNamePrompt();
@@ -1176,8 +1185,7 @@ export class Game {
         } else if (input.isPressed('down') && this.unlockedStage > 1) {
             // DOWN at title — stage select (gated on any stage cleared yet)
             audio.sfx('select');
-            this.stageSelectIndex = 0;
-            this.scene = SCENE.STAGE_SELECT;
+            this._openStageSelect();
         } else if (gameCleared && input.isPressed('left')) {
             // R291: Boss Rush Mode shifted 14→16.
             audio.sfx('select');
@@ -1323,6 +1331,18 @@ export class Game {
         this._drawUnlockToasts(196);   // over the small print, not over the logo
     }
 
+    // Bonzi can be played once he is beaten in P8 (or with the cheat code).
+    get _bonziOpen() { return !!achievements.stats.bonziDefeated || !!this._konamiUnlocked; }
+    // Who plays alone, as chosen in the main menu. In co-op Clippy has the first place.
+    get hero() { return !this.coopMode && this._bonziOpen && options.get('hero') === 'bonzi' ? 'bonzi' : 'clippy'; }
+    get _withBonzi() { return this.coopMode || this.hero === 'bonzi'; }
+    // His pictures for the way into stage 1. The rest comes with the stages.
+    _fetchBonzi() {
+        audio.prepare('gorilla');
+        sprites.load([...BONZI.story.map(p => p.key), ...stageArt(1, { bonzi: true })]);
+    }
+    _whoLands() { return this.coopMode && this.activePlayerIdx === 1 ? 'bonzi' : this.hero; }
+
     // ============== main menu (R210) ==============
     // Hit regions are registered by the same draw code that places each row.
     // They carry a scene stamp so a click cannot activate an old screen during a fade.
@@ -1334,7 +1354,7 @@ export class Game {
         const menus = new Set(['boot', 'title', 'mainMenu', 'bonziHint', 'story', 'bonziDefeat', 'ready',
             'stageIntro', 'stageCard', 'stageClear', 'pause', 'options', 'controls', 'achievements',
             'stats', 'soundtrack', 'gallery', 'leaderboard', 'dailyBrief', 'stageSelect',
-            'relicPick', 'gameOver', 'gameComplete', 'epilogue', 'credits',
+            'relicPick', 'gameOver', 'gameComplete', 'epilogue', 'credits', 'postGame',
             PRACTICE_SCENES.MENU, PRACTICE_SCENES.RESULT]);
         if (!menus.has(this.scene)) return false;
         if (this.transition > 0 || this._rebindAction) return true;
@@ -1358,6 +1378,7 @@ export class Game {
     _mainMenuItems() {
         const cleared = achievements.unlocked.has('clear_game');
         const stageSelectAvail = this.unlockedStage > 1 || cleared || this._konamiUnlocked;
+        const fresh = this._newStages().length;
         // Master list. Filtered below based on per-row gates.
         // R487: removed 'ONE MORE THING' — that's stage 18 (Jobs), which is
         // a real STAGE not a mode. It belongs in stage-select, not main menu
@@ -1373,7 +1394,7 @@ export class Game {
         const all = [
             // On top, so that it is what the menu opens on for someone coming back.
             { label: 'CONTINUE: STAGE ' + STAGES[this._furthestStage()].displayId, action: 'continue', group: 'PLAY',
-              gate: () => this.unlockedStage > 1 },
+              gate: () => this._furthestStage() !== 1 },
             { label: 'START GAME',     action: 'start',        group: 'PLAY' },
             { label: achievements.stats.bonziDefeated ? 'BONZI: HOW TO PLAY' : 'FIND BONZI',
               action: 'bonziHint', group: 'PLAY' },
@@ -1385,8 +1406,11 @@ export class Game {
             // (both players simultaneously, P2 on pad/WASD split).
             { label: !this.coopMode ? 'CO-OP: OFF' : (this.duoMode ? 'CO-OP: DUO' : 'CO-OP: TAG'),
               action: 'toggleCoop', group: 'PLAY',
-              gate: () => !!achievements.stats.bonziDefeated || !!this._konamiUnlocked },
-            { label: 'STAGE SELECT',   action: 'stageSelect',  group: 'PLAY',   gate: () => stageSelectAvail },
+              gate: () => this._bonziOpen },
+            // Who plays alone. With a partner both do, each in his own place.
+            { label: 'HERO: ' + this.hero.toUpperCase(), action: 'toggleHero', group: 'PLAY',
+              gate: () => this._bonziOpen && !this.coopMode },
+            { label: 'STAGE SELECT' + (fresh ? `: ${fresh} NEW` : ''), action: 'stageSelect', group: 'PLAY', gate: () => stageSelectAvail },
             { label: 'TRAINING',       action: 'training',     group: 'MODES' },
             { label: 'BOSS PRACTICE',  action: 'bossPractice', group: 'MODES' },
             { label: 'BOSS RUSH',      action: 'bossRush',     group: 'MODES',  gate: () => cleared },
@@ -1414,6 +1438,8 @@ export class Game {
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             audio.sfx('menu');
             const sel = items[this.mainMenuIndex];
+            // Who plays decides whether CONTINUE is above; the cursor stays on this row.
+            const stay = () => { this.mainMenuIndex = this._mainMenuItems().findIndex(i => i.action === sel.action); };
             switch (sel.action) {
                 case 'continue': this._startFromSelect(this._furthestStage()); break;
                 case 'start':
@@ -1422,7 +1448,7 @@ export class Game {
                     // trail, not warped. The run clock (totalTime) zeroes when
                     // stage 1 begins.
                     this.runId = leaderboard.newRunId();
-                    this.runCheckpoints = [];
+                    this.runCheckpoints = this._freshTrail();
                     this._runWarped = false;
                     this._leaderboardSubmitted = false;
                     // Snapshot the high score BEFORE this run so the game-complete
@@ -1477,17 +1503,18 @@ export class Game {
                     this.activePlayerIdx = 0;
                     // Don't break out of the menu — let the player see the
                     // updated label and continue to START GAME if they want.
+                    stay();
+                    return;
+                case 'toggleHero':
+                    options.set('hero', this.hero === 'bonzi' ? 'clippy' : 'bonzi');
+                    audio.sfx(this.hero === 'bonzi' ? 'gorillaChuckle' : 'clippyTagIn');
+                    if (this.hero === 'bonzi') this._fetchBonzi();
+                    stay();
                     return;
                 case 'bonziHint':
                     this.scene = SCENE.BONZI_HINT;
                     break;
-                case 'stageSelect':
-                    // Open on the furthest stage: that is where most people
-                    // coming back want to go.
-                    this.scene = SCENE.STAGE_SELECT;
-                    this.stageSelectIndex = Math.max(0, this._stageSelectList().indexOf(this._furthestStage()));
-                    this.stageSelectScroll = Math.max(0, Math.floor(this.stageSelectIndex / 4) - 2);
-                    break;
+                case 'stageSelect': this._openStageSelect(); break;
                 // R291: stage-id shifts — training 13→15, bossRush 14→16,
                 // timeTrial 15→17, secret (Reality Distortion) 16→18.
                 case 'training':     this._startStage(15); break;
@@ -1574,18 +1601,28 @@ export class Game {
         const items = this._mainMenuItems();
         const rowH = 10;
         const headerH = 10;   // R650: per-group section-header band height
-        // Keep all unlocked modes reachable without drawing past the footer.
-        const visibleCount = 11;
+        // Fourteen lines for rows and headings. How many rows that makes depends on how
+        // many headings are in view.
+        const LINES = 14, fit = (from) => {
+            let left = LINES, n = 0, group = null;
+            for (const item of items.slice(from)) {
+                const need = item.group && item.group !== group ? 2 : 1;
+                if (need > left) break;
+                left -= need; n++; group = item.group || group;
+            }
+            return n;
+        };
         this.mainMenuIndex = Math.max(0, Math.min(items.length - 1, this.mainMenuIndex || 0));
         let scroll = this._mainMenuScroll || 0;
         if (this.mainMenuIndex < scroll) scroll = this.mainMenuIndex;
-        if (this.mainMenuIndex >= scroll + visibleCount) scroll = this.mainMenuIndex - visibleCount + 1;
-        scroll = Math.max(0, Math.min(scroll, Math.max(0, items.length - visibleCount)));
+        while (this.mainMenuIndex >= scroll + fit(scroll)) scroll++;
+        while (scroll > 0 && scroll - 1 + fit(scroll - 1) >= items.length) scroll--;
+        const visibleCount = fit(scroll);
         this._mainMenuScroll = scroll;
         const visibleItems = items.slice(scroll, scroll + visibleCount);
-        // R729: always room for eleven rows and three headers. A panel that fitted
-        // itself to what is in view jumped while scrolling.
-        const panelH = visibleCount * rowH + 3 * headerH + 20;
+        // R729: always the same height. A panel that fitted itself to what is in view
+        // jumped while scrolling.
+        const panelH = LINES * rowH + 20;
         const panelY = GAME.H - panelH - 6;
         const panelX = 42, panelW = GAME.W - 84;
         ctx.fillStyle = '#0a0612';
@@ -1655,6 +1692,11 @@ export class Game {
             y += rowH;
         }
 
+        // Who was chosen stands beside the panel.
+        if (this._bonziOpen && !this.coopMode) {
+            const who = `r720_${this.hero}_idle`, img = sprites.images.get(who), box = img && sprites.boundsOf(who);
+            if (box) sprites.draw(ctx, who, Math.round(235 - (img.width - box.x - box.w / 2)), 219 - box.y - box.h, true);
+        }
         drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, panelY + panelH - 11, '#a390aa', 1, 'center');
         if (scroll > 0) onFrame('▲', panelX + panelW - 14, panelY - 3);
         if (scroll + visibleItems.length < items.length) onFrame('▼', panelX + panelW - 14, panelY + panelH - 3);
@@ -1699,11 +1741,8 @@ export class Game {
         }
         if (!['shoot', 'jump', 'start'].some(a => input.isPressed(a))) return;
         audio.sfx('menu');
-        if (this._bonziDiscovery().phase === 'available') {
-            this.stageSelectIndex = this._stageSelectList().indexOf(26);
-            this.stageSelectScroll = Math.max(0, Math.floor(this.stageSelectIndex / 4) - 2);
-            this.scene = SCENE.STAGE_SELECT;
-        } else this.scene = SCENE.MAIN_MENU;
+        if (this._bonziDiscovery().phase === 'available') this._openStageSelect(26);
+        else this.scene = SCENE.MAIN_MENU;
     }
 
     _drawBonziHint() {
@@ -1745,6 +1784,8 @@ export class Game {
     }
 
     // ============== story ==============
+    _storyLines(page = this.storyPage) { return (this.hero === 'bonzi' ? BONZI.story[page]?.lines : STORY_PAGES[page]) || []; }
+    get _storyLength() { return this.hero === 'bonzi' ? BONZI.story.length : STORY_PAGES.length; }
     _tickStory() {
         audio.playTrack('story');
         this.storyTimer++;
@@ -1754,7 +1795,7 @@ export class Game {
         // without disabling the typewriter pacing for first-time players.
         if (input.isPressed('pause')) {
             audio.sfx('select');
-            this.storyPage = STORY_PAGES.length;
+            this.storyPage = this._storyLength;
             this._startStage(1);
             return;
         }
@@ -1762,7 +1803,7 @@ export class Game {
             // If the typewriter is still revealing, first press skips to the
             // end of the page; only the second press advances. Stops players
             // who tap eagerly from blowing past pages they haven't read.
-            const lines = STORY_PAGES[this.storyPage] || [];
+            const lines = this._storyLines();
             const totalChars = lines.reduce((a, l) => a + l.length, 0);
             const shownChars = Math.floor(this.storyTimer * 6);
             if (shownChars < totalChars) {
@@ -1773,8 +1814,9 @@ export class Game {
             audio.sfx('select');
             this.storyPage++;
             this.storyTimer = 0;
-            if (this.storyPage === 2) audio.sfx('carBomb');     // story_bomb
-            if (this.storyPage >= STORY_PAGES.length) {
+            const sound = this.hero === 'bonzi' ? BONZI.story[this.storyPage]?.sound : this.storyPage === 2 && 'carBomb';     // story_bomb
+            if (sound) audio.sfx(sound);
+            if (this.storyPage >= this._storyLength) {
                 this._startStage(1);
             }
         }
@@ -1788,15 +1830,16 @@ export class Game {
         // procedural fallbacks below stay as a safety net if a PNG fails to load.
         // R292: new "TOWER" slide inserted between HILL and LIST.
         const sceneKeys = ['story_fired', 'story_home', 'story_bomb', 'story_boardroom', 'story_hill', 'story_tower', 'story_list'];
-        const key = sceneKeys[this.storyPage];
+        const own = this.hero === 'bonzi' ? BONZI.story[this.storyPage] : null;
+        const key = own ? own.key : sceneKeys[this.storyPage];
         // While a page's painting is still downloading, show its text over black
         // rather than the crude stand-in below, which is for files that failed.
         if (key && (sprites.has(key) || !sprites.settled([key]))) {
-            const lines = STORY_PAGES[this.storyPage] || [];
+            const lines = this._storyLines();
             const startY = GAME.H - lines.length * 10 - 22;
             // The car bomb has the most to say, so there the fire moves up instead
             // of burning behind the words. The daily banner must not cut the ticker.
-            this._drawStoryPainting(key, startY, key === 'story_bomb' ? 26 : key === 'story_boardroom' && this.dailyMode ? -6 : 0);
+            this._drawStoryPainting(key, startY, key === 'story_bomb' ? 26 : key === 'story_boardroom' && this.dailyMode ? -6 : 0, own?.view);
             this._drawDailyStoryBanner();
 
             // Text block at the bottom, over the dark. Typewriter reveal —
@@ -1830,7 +1873,7 @@ export class Game {
         // Asset-missing safety net — should not normally hit. If the painted PNG
         // failed to load (slow network, missing file), still show the story text
         // on a black panel so the player isn't staring at a blank screen.
-        const lines = STORY_PAGES[this.storyPage] || [];
+        const lines = this._storyLines();
         const startY = GAME.H - lines.length * 12 - 16;
         for (let i = 0; i < lines.length; i++) {
             drawText(this.ctx, lines[i], GAME.W / 2, startY + i * 12, '#d8c8e0', 1, 'center');
@@ -1841,11 +1884,13 @@ export class Game {
 
     // A story painting across the whole width in its own proportions. It runs on
     // under the text and fades out there. `skip` leaves out that many rows on top.
-    _drawStoryPainting(key, textTop, skip = 0) {
+    // `view` is the part of it to show, [left, top, width] of the painting.
+    _drawStoryPainting(key, textTop, skip = 0, view = null) {
         const ctx = this.ctx, img = sprites.images.get(key);
         if (!img) return;
-        const h = Math.round(img.height * GAME.W / img.width);
-        ctx.drawImage(sprites.fitted(key, GAME.W, h), 0, -skip);
+        const part = view && { x: view[0], y: view[1], w: view[2], h: Math.min(img.height - view[1], Math.round(view[2] * 0.7)) };
+        const h = Math.round((part ? part.h / part.w : img.height / img.width) * GAME.W);
+        ctx.drawImage(sprites.fitted(key, GAME.W, h, part), 0, -skip);
         const from = textTop - 18, end = Math.min(textTop + 8, h - skip);
         if (this._storyFade?.at !== `${from},${end}`) {
             const dark = ctx.createLinearGradient(0, from, 0, end);
@@ -1899,7 +1944,7 @@ export class Game {
             // through the story intro (which carries the modifier banner).
             audio.sfx('menu');
             this.runId = leaderboard.newRunId();
-            this.runCheckpoints = [];
+            this.runCheckpoints = this._freshTrail();
             this._runWarped = false;
             this._leaderboardSubmitted = false;
             this._preRunBestScore = achievements.stats.bestScore || 0;
@@ -1944,7 +1989,7 @@ export class Game {
         } else {
             for (const k of keys) {
                 const info = DAILY_MOD_INFO[k];
-                const line = info ? info.effect : c.desc;
+                const line = (this.hero === 'bonzi' && info?.bonzi) || (info ? info.effect : c.desc);
                 drawText(ctx, line, GAME.W / 2, y, '#d8c8a0', 1, 'center');
                 y += 10;
             }
@@ -1988,6 +2033,8 @@ export class Game {
     // flips. Reuses the STORY tick/draw shape (typewriter reveal, X to
     // advance, P to skip-all) but pulls from BONZI_DEFEAT_PAGES and uses
     // dedicated `story_bonzi_realize` / `story_bonzi_teamup` backdrops.
+    // What is told after P8: to Clippy who Bonzi is, to Bonzi that this was a copy.
+    get _afterP8() { return this.hero === 'bonzi' ? [BONZI.copyBeaten] : BONZI_DEFEAT_PAGES; }
     _tickBonziDefeat() {
         this.storyTimer++;
         // Rain and wind in the wrecked room; there is no music here.
@@ -1999,7 +2046,7 @@ export class Game {
             return;
         }
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
-            const lines = BONZI_DEFEAT_PAGES[this.storyPage] || [];
+            const lines = this._afterP8[this.storyPage] || [];
             const totalChars = lines.reduce((a, l) => a + l.length, 0);
             const shownChars = Math.floor(this.storyTimer * 6);
             if (shownChars < totalChars) {
@@ -2010,8 +2057,8 @@ export class Game {
             audio.sfx('select');
             this.storyPage++;
             this.storyTimer = 0;
-            if (this.storyPage === BONZI_DEFEAT_PAGES.length - 1) audio.sfx('secretFound');     // CO-OP MODE UNLOCKED
-            if (this.storyPage >= BONZI_DEFEAT_PAGES.length) {
+            if (this.storyPage && this.storyPage === this._afterP8.length - 1) audio.sfx('secretFound');     // UNLOCKED: CO-OP AND BONZI
+            if (this.storyPage >= this._afterP8.length) {
                 this._finishBonziDefeat();
             }
         }
@@ -2032,9 +2079,9 @@ export class Game {
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, GAME.W, GAME.H);
         // Pages 0 = realization scene; pages 1+2 = team-up scene.
-        const sceneKey = this.storyPage === 0 ? 'story_bonzi_realize' : 'story_bonzi_teamup';
+        const sceneKey = this.hero === 'bonzi' ? 'card_recyclebin_2026' : this.storyPage === 0 ? 'story_bonzi_realize' : 'story_bonzi_teamup';
         // Dialog block with the same 6-char-per-frame typewriter as STORY
-        const lines = BONZI_DEFEAT_PAGES[this.storyPage] || [];
+        const lines = this._afterP8[this.storyPage] || [];
         const startY = GAME.H - lines.length * 10 - 22;
         this._drawStoryPainting(sceneKey, startY);
         const totalChars = lines.reduce((a, l) => a + l.length, 0);
@@ -2046,7 +2093,7 @@ export class Game {
             const partial = full.slice(0, take);
             budget -= take;
             // Final page uses a brighter unlocked-feel color
-            const color = this.storyPage === BONZI_DEFEAT_PAGES.length - 1 ? '#ffe070' : '#d8c8e0';
+            const color = this.storyPage === this._afterP8.length - 1 ? '#ffe070' : '#d8c8e0';
             drawText(this.ctx, partial, GAME.W / 2, startY + i * 10, color, 1, 'center');
             if (take < full.length) break;
         }
@@ -2192,6 +2239,11 @@ export class Game {
             ['SHIELD', promptKey('shield')], ['SWAP', promptKey('cycle')],
             ['AIM LOCK', promptKey('aimlock')], ['CHARGE MG', promptKey('down') + ' + ' + promptKey('shoot')],
         ];
+        if (this.hero === 'bonzi') {
+            const key = promptKey('grenade');
+            rows.splice(4, 5, ['SCREAM: STUN', key], ['POPUP STORM', 'HOLD ' + key], ['LOCK ON', promptKey('shoot') + ' + ' + key],
+                ['SHIELD', promptKey('shield')], ['AIM LOCK', promptKey('aimlock')]);
+        }
         if (this.coopMode && this.duoMode) {
             // One column for each. The last three are Clippy's alone.
             const actions = ['move', 'shoot', 'jump', 'special', 'grenade', 'shield', 'cycle', 'aimlock'];
@@ -2237,11 +2289,13 @@ export class Game {
         if (!img) this._introArtAt = Infinity;
         else {
             if (!(this._introArtAt <= t)) this._introArtAt = t;   // fades in from when it is here
-            const [y = 40, x, size] = INTRO_VIEW[this.currentStage] || [];
+            const part = viewFor(this.hero, introKey, GAME.W, 144);
+            const [y = 40, x, size] = part ? [] : INTRO_VIEW[this.currentStage] || [];
             const scale = size || Math.max(GAME.W / img.width, GAME.H / img.height);
             const dw = Math.round(img.width * scale), dh = Math.round(img.height * scale);
             ctx.globalAlpha = Math.min(1, (t - this._introArtAt) / 30);
-            ctx.drawImage(sprites.fitted(introKey, dw, dh), x ?? ((GAME.W - dw) >> 1), y);
+            if (part) ctx.drawImage(sprites.fitted(introKey, GAME.W, 144, part), 0, y);
+            else ctx.drawImage(sprites.fitted(introKey, dw, dh), x ?? ((GAME.W - dw) >> 1), y);
             ctx.globalAlpha = 1;
             if (!this._introShade) {
                 this._introShade = ctx.createLinearGradient(0, 36, 0, 128);
@@ -3751,7 +3805,7 @@ export class Game {
         // was recorded at the top of a 12x22 box; where that reaches into the ground he ducked.
         const was = ghost.posAt(this.stageTime - 3) || g;
         const low = this.level.isSolid(g.x + 6, g.y + 18);
-        const key = ghostArtFrame(sprites, g.x, g.x - was.x, g.y - was.y, low);
+        const key = ghostArtFrame(sprites, g.x, g.x - was.x, g.y - was.y, low, this.hero);
         if (!key) return;
         const flip = g.facing < 0;
         const feet = low ? Math.floor((g.y + 22) / GAME.TILE) * GAME.TILE : g.y + 22;
@@ -4031,8 +4085,8 @@ export class Game {
                 bossRush: this.bossRushMode,
                 timeTrial: this.timeTrialMode,
                 stageTime: this.stageTime,
-                bestBossRushTime: achievements.stats?.bestBossRushTime || 0,
-                bestTimeTrialTime: achievements.stats?.bestTimeTrialTime || 0,
+                bestBossRushTime: achievements.stats[this._bestKey('BossRushTime')],
+                bestTimeTrialTime: achievements.stats[this._bestKey('TimeTrialTime')],
                 daily: this.dailyMode ? this.dailyChallenge : null,
                 endless: this.endlessMode ? {
                     wave: this._endless?.wave || 0,
@@ -4250,7 +4304,7 @@ export class Game {
         const stg = STAGES[this.currentStage];
         if (!stg) return;
         const bossKey = stg.boss;
-        const bark = BOSS_BARK[stg.boss] || ['', ''];
+        const bark = (this.hero === 'bonzi' && BONZI.bark[stg.boss]) || BOSS_BARK[stg.boss] || ['', ''];
         // Phase ratios
         const slideInF = 20;
         const flashStartF = 130;
@@ -4330,7 +4384,7 @@ export class Game {
         // so nothing is printed over a face. Reveals after the portrait lands.
         if (t > slideEnd && t < flashStartF) {
             ctx.globalAlpha = Math.min(1, (t - slideEnd) / 25);
-            drawTextOutlined(ctx, BOSS_DISPLAY_NAME[stg.boss] || stg.boss,
+            drawTextOutlined(ctx, this._bossName(stg.boss),
                              GAME.W / 2, 6, '#ff5050', '#1a0000', 2, 'center');
             if (stg.tagline) drawText(ctx, stg.tagline, GAME.W / 2, 25, '#ffe070', 1, 'center');
             // Bark — second wave reveal, lines stagger
@@ -4386,12 +4440,16 @@ export class Game {
     //   15-50  name + tagline + counter-bark typewriter
     //   50-70  hold
     //   70-80  bars retract + fade out into PLAY
+    // In P8 Bonzi meets the copy they made of him.
+    _bossName(kind) { return kind === 'BONZI' && this.hero === 'bonzi' ? 'COPY OF BONZI' : BOSS_DISPLAY_NAME[kind] || kind; }
+
     _drawClippyCounter() {
         if (!this._bossIntro) return;
         const ctx = this.ctx;
         const t = this._bossIntro.age;
         const stg = STAGES[this.currentStage];
-        const counter = CLIPPY_COUNTER_BARK[stg.boss] || ['', ''];
+        const own = this.hero === 'bonzi' ? BONZI : null;
+        const counter = own?.answer[stg.boss] ? [own.answer[stg.boss]] : CLIPPY_COUNTER_BARK[stg.boss] || ['', ''];
         const fadeOutF = 70;
         const totalF = 80;
 
@@ -4417,7 +4475,7 @@ export class Game {
         // Accent strip in Clippy's blue this time so the eye knows the
         // protagonist owns this beat.
         if (barH > 4) {
-            ctx.fillStyle = '#3070c0';
+            ctx.fillStyle = own ? own.strip : '#3070c0';
             ctx.fillRect(0, barH - 1, GAME.W, 1);
             ctx.fillRect(0, GAME.H - barH, GAME.W, 1);
         }
@@ -4427,7 +4485,7 @@ export class Game {
         // before any of them is here the small soldier he used to be on this card.
         const slideEnd = 15;
         const gun = String(this._doomEngine?.player?.weapon || (this.players[0] || this.player)?.weapon || 'MG').toUpperCase();
-        const hero = sprites.images.get('clippy_card_' + gun) || sprites.images.get('clippy_card_MG')
+        const hero = own ? sprites.images.get('bonzi_card') : sprites.images.get('clippy_card_' + gun) || sprites.images.get('clippy_card_MG')
             || sprites.images.get('clippy_card_SHOTGUN');
         const k = Math.min(1, t / slideEnd);
         const slide = -Math.round(160 * (1 - k) * (1 - k));
@@ -4444,11 +4502,11 @@ export class Game {
         // antagonist is also named "CLIPPY 2" — the player is always CLIPPY.
         if (t > slideEnd && t < fadeOutF) {
             ctx.globalAlpha = Math.min(1, (t - slideEnd) / 12);
-            drawTextOutlined(ctx, 'CLIPPY', GAME.W / 2, 6, '#80c0ff', '#001020', 2, 'center');
-            drawText(ctx, 'NO MORE WORD DOCUMENTS', GAME.W / 2, 25, '#ffe070', 1, 'center');
+            drawTextOutlined(ctx, own ? own.name : 'CLIPPY', GAME.W / 2, 6, own ? own.colour : '#80c0ff', own ? own.dark : '#001020', 2, 'center');
+            drawText(ctx, own ? own.tagline : 'NO MORE WORD DOCUMENTS', GAME.W / 2, 25, '#ffe070', 1, 'center');
             // Counter-bark reveal — single line for now (matches one-liner taunt).
             ctx.globalAlpha = Math.max(0, Math.min(1, (t - slideEnd - 12) / 15));
-            drawTextOutlined(ctx, counter[0] || '', GAME.W / 2, 197, '#c0e0ff', '#001020', 1, 'center');
+            drawTextOutlined(ctx, counter[0] || '', GAME.W / 2, 197, own ? own.line : '#c0e0ff', own ? own.dark : '#001020', 1, 'center');
             ctx.globalAlpha = 1;
         }
 
@@ -4530,7 +4588,7 @@ export class Game {
         // gameplay area stays unobstructed. Player can still read the tip
         // by glancing up without losing sight of Clippy.
         // {jump}, {special}... become the key, button or touch label in use.
-        const lines = active.lines.map(l => l.replace(/\{(\w+)\}/g, (_, action) => promptKey(action)));
+        const lines = (this.hero === 'bonzi' && active.bonzi || active.lines).map(l => l.replace(/\{(\w+)\}/g, (_, action) => promptKey(action)));
         const lineH = 8;
         const padX = 4, padY = 3;
         const panelW = Math.max(132, ...lines.map(l => textWidth(l) + padX * 2 + 1));
@@ -4629,7 +4687,7 @@ export class Game {
             // vertical budget stays the same as the no-relic case.
             tagLines.forEach((line, i) => drawText(ctx, line, GAME.W / 2, panelY + 38 + i * 9, '#a890b0', 1, 'center'));
             if (stage.boss && !heldRelics.length) {
-                drawText(ctx, 'TARGET: ' + stage.boss.replace(/_/g, ' '),
+                drawText(ctx, 'TARGET: ' + (stage.boss === 'BONZI' ? this._bossName('BONZI') : stage.boss.replace(/_/g, ' ')),
                          GAME.W / 2, panelY + (tagLines.length > 1 ? 56 : 47), '#ff8060', 1, 'center');
             }
             // R612: relic loadout block fills the tagline/target slot.
@@ -5252,6 +5310,8 @@ export class Game {
         const favWeapon = argmax(life.weaponDamage) || '---';
         const favStageId = argmax(life.stagePlays);
         const favStage = favStageId ? (STAGES[parseInt(favStageId, 10)]?.name || '---') : '---';
+        // Clippy's best, and Bonzi's when he has one of his own.
+        const both = (his, bonzis) => (his ? _formatTime(his) : '---') + (bonzis ? ' / BONZI ' + _formatTime(bonzis) : '');
         const achTotal = ACHIEVEMENT_LIST.length;
         const achGot = achievements.unlocked.size;
         const achPct = achTotal ? Math.floor((achGot / achTotal) * 100) : 0;
@@ -5271,8 +5331,8 @@ export class Game {
             ['BEST CAMPAIGN',   s.bestCampaignTime
                 ? _formatTime(s.bestCampaignTime) + (s.bestCampaignRank ? '  RANK ' + s.bestCampaignRank : '')
                 : '---'],
-            ['BOSS RUSH BEST',  s.bestBossRushTime ? _formatTime(s.bestBossRushTime) : '---'],
-            ['TIME TRIAL BEST', s.bestTimeTrialTime ? _formatTime(s.bestTimeTrialTime) : '---'],
+            ['BOSS RUSH BEST',  both(s.bestBossRushTime, s.bonziBestBossRushTime)],
+            ['TIME TRIAL BEST', both(s.bestTimeTrialTime, s.bonziBestTimeTrialTime)],
             ['BEST ENDLESS WAVE', s.bestEndlessWave ? 'WAVE ' + s.bestEndlessWave : '---'],
             ['DAILY STREAK',    s.dailyStreak + '  BEST ' + s.dailyStreakBest],
             ['RELICS DRAFTED',  String(s.relicsDrafted || 0)],
@@ -5585,7 +5645,7 @@ export class Game {
     // what does not fit, a figure is shown whole and stands on the floor of the box.
     // `grow` lets a tiny one be shown at up to that many times its size; `shape`, a
     // colour, shows no more than its outline.
-    _drawThumb(key, x, y, w, h, { grow = 1, shape = null } = {}) {
+    _drawThumb(key, x, y, w, h, { grow = 1, shape = null, part = null } = {}) {
         const ctx = this.ctx, img = sprites.images.get(key);
         ctx.fillStyle = '#150c20';
         ctx.fillRect(x, y, w, h);
@@ -5593,7 +5653,7 @@ export class Game {
         if (this._isPainting(key)) {
             const cw = Math.min(img.width, Math.round(img.height * w / h)), ch = Math.min(img.height, Math.round(img.width * h / w));
             const from = /JOBS|SPINDLER|COPIER|TOWER|MECHA_GATES|HELICOPTER|ending/.test(key) ? 0.08 : 0.42;   // those have their head at the top
-            const small = sprites.fitted(key, w, h, { x: (img.width - cw) >> 1, y: Math.round((img.height - ch) * from), w: cw, h: ch });
+            const small = sprites.fitted(key, w, h, part || { x: (img.width - cw) >> 1, y: Math.round((img.height - ch) * from), w: cw, h: ch });
             ctx.drawImage(small, x, y);
             // At this size the fine lights of a night scene average away: lay it on again.
             const was = ctx.globalAlpha;
@@ -6017,6 +6077,7 @@ export class Game {
                 const rank = String(i + 1).padStart(2, ' ');
                 drawText(ctx, rank, listX, y, '#806890', 1, 'left');
                 drawText(ctx, (e.name || 'AAA').slice(0, 8), listX + 18, y, '#fff', 1, 'left');
+                if (e.bonzi) drawText(ctx, 'BONZI', 102, y, '#c890ff', 1, 'left');
                 const val = tab.ranked === 'time'
                     ? this._lbFmtTime(e.time_frames)
                     // R692: endless rows show wave depth, the board's rank key.
@@ -6177,7 +6238,11 @@ export class Game {
             // Averaged, or rows and columns of pixels jump about during the zoom.
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(img, (GAME.W - dw) / 2, dy, dw, dh);
+            const part = viewFor(this.hero, key, GAME.W, 164);
+            if (part) {
+                const k = 1 + Math.min(0.08, t * 0.0004), w = part.w / k, h = part.h / k;       // the same slow zoom, inside the part
+                ctx.drawImage(img, part.x + (part.w - w) / 2, part.y + (part.h - h) / 2, w, h, 0, 30, GAME.W, 164);
+            } else ctx.drawImage(img, (GAME.W - dw) / 2, dy, dw, dh);
             ctx.imageSmoothingEnabled = false;
         } else {
             // Asset-missing fallback: deep navy gradient + faint stage label badge.
@@ -6365,7 +6430,9 @@ export class Game {
     _branchPlayed(after) {
         return this.unlockedStage === after && achievements.stats.life.stagePlays[BRANCH_STAGE[after]] > 0;
     }
+    // Bonzi can only be chosen once Clippy is through, so he goes by what he cleared himself.
     _furthestStage() {
+        if (this.hero === 'bonzi') return CAMPAIGN.find(n => !achievements.stats.bonziStagesCleared.has(n)) ?? 13;
         const n = Math.min(13, this.unlockedStage);
         return this._branchPlayed(n) ? BRANCH_STAGE[n] : n;
     }
@@ -6376,12 +6443,28 @@ export class Game {
         if (stage === 25) return cleared || this.unlockedStage > 3 || this._branchPlayed(3);
         if (stage === 23) return cleared || this.unlockedStage > 4 || this._branchPlayed(4);
         if (stage === 14) return !!achievements.stats.secretStageDiscovered;
-        return [16, 18, 26].includes(stage) && cleared;
+        return POST_GAME_STAGES.includes(stage) && cleared;
     }
-    // R230: post-R226 the main run is 1..9. Secret RECYCLE BIN is 10,
-    // REALITY DISTORTION is 14, and FPS-arena CORE BREACH is 15. Stage
-    // select returns the ordered list of stage IDs to render in the grid,
-    // based on what's currently unlocked + konami state.
+    // Off the main road and never started. The menu counts those that are open, their
+    // tiles say NEW, and the last screen after the credits shows them.
+    _isNewStage(n) { return STAGES[n].category !== 'campaign' && !(achievements.stats.life.stagePlays[n] > 0); }
+    _newStages() { return this._stageSelectList().filter(n => this._isNewStage(n)); }
+    // Opens on a new stage, with those that follow in view, else on the furthest one:
+    // that is where most people coming back want to go.
+    _openStageSelect(stage = this._newStages()[0] ?? this._furthestStage()) {
+        const list = this._stageSelectList();
+        this.stageSelectIndex = Math.max(0, list.indexOf(stage));
+        const row = Math.floor(this.stageSelectIndex / 4), last = Math.ceil(list.length / 4) - 3;
+        this.stageSelectScroll = Math.max(0, Math.min(last, this._isNewStage(stage) ? row : row - 2));
+        this.scene = SCENE.STAGE_SELECT;
+    }
+    // What is kept for each hero alone: a ghost and the best times of two modes.
+    _ghostSlot(n) { return this.hero === 'bonzi' ? `${n}:bonzi` : n; }
+    _bestKey(of) { return this.hero === 'bonzi' ? 'bonziBest' + of : 'best' + of; }
+    // A run's trail for the boards. One of Bonzi's says so in its first entry, which is
+    // signed and stored like the others.
+    _freshTrail() { return this.hero === 'bonzi' ? [{ key: 'bonzi', frame: 0 }] : []; }
+    // The stages in the grid, in order, as far as they are open.
     _stageSelectList() {
         // R291: main campaign is now 1-13 (Pipeline 4, Board Room 5,
         // Ballmer Office 6, Ballmer Arena 7, Keynote 8, Keynote Corridor 9,
@@ -6415,17 +6498,9 @@ export class Game {
         // stage-select. Don't surface them here as tiles (was confusing —
         // they showed up in both places). Stage 16 IS still on the grid
         // because it's now FLOOR 11 (a real Doom stage, not boss rush).
-        if (gameCleared || konami) ids.push(16);   // FLOOR 11 (Doom)
-        if (gameCleared || konami) ids.push(18);   // REALITY DISTORTION (Jobs)
-        if (gameCleared || konami) ids.push(26);   // THE COMPETITION (Bonzi recruit)
-        if (konami) ids.push(19);
-        // R306: Mecha-Gates 3-stage super-secret arc — konami-only.
-        // 20 = beat-em-up approach, 21 = FPS corridor, 22 = FPS arena.
-        if (konami) {
-            ids.push(20);
-            ids.push(21);
-            ids.push(22);
-        }
+        // R733: 19 to 22 are among them. Only the cheat code opened those, so hardly
+        // anybody ever saw the true final.
+        if (gameCleared || konami) ids.push(...POST_GAME_STAGES);
         return ids.filter(stage => this._stageSelectAllowed(stage));
     }
 
@@ -6487,7 +6562,7 @@ export class Game {
         for (let y = 0; y < GAME.H; y += 8) for (let x = 0; x < GAME.W; x += 8) {
             if (((x + y) >> 3) & 1) ctx.fillRect(x, y, 1, 1);
         }
-        drawTextOutlined(ctx, 'STAGE SELECT', GAME.W / 2, 12, '#ffe070', '#a82020', 1, 'center');
+        drawTextOutlined(ctx, this.hero === 'bonzi' ? 'STAGE SELECT / BONZI' : 'STAGE SELECT', GAME.W / 2, 12, '#ffe070', '#a82020', 1, 'center');
 
         // R230: dynamic grid driven by _stageSelectList. The list collapses
         // gaps in the STAGES manifest (skips 11-13 which are training /
@@ -6500,7 +6575,7 @@ export class Game {
         const visibleRows = 3;
         const totalRows = Math.ceil(total / cols);
         const scroll = this.stageSelectScroll || 0;
-        const tileW = 58, tileH = 50;
+        const tileW = STAGE_TILE.w, tileH = STAGE_TILE.h;
         const startX = (GAME.W - cols * tileW - (cols - 1) * 4) / 2;
         const startY = 26, pitchY = tileH + 4;
         for (let i = 0; i < total; i++) {
@@ -6511,109 +6586,8 @@ export class Game {
             if (drawRow < 0 || drawRow >= visibleRows) continue;
             const tx = Math.round(startX + col * (tileW + 4));
             const ty = Math.round(startY + drawRow * pitchY);
-            const stage = ids[i];
-            const data = STAGES[stage];
-            const unlocked = this._stageSelectAllowed(stage);
-            const selected = i === this.stageSelectIndex;
+            this._drawStageTile(ids[i], tx, ty, i === this.stageSelectIndex);
             this._menuTarget(SCENE.STAGE_SELECT, tx, ty, tileW, tileH, () => { this.stageSelectIndex = i; });
-
-            // Tile backplate
-            ctx.fillStyle = selected ? '#a01020' : '#1a0a14';
-            ctx.fillRect(tx, ty, tileW, tileH);
-            // R278: wrap name onto up to 3 lines (e.g. "OFFICE PARK JUNGLE" →
-            // OFFICE / PARK / JUNGLE). tileW=58, 6px-per-char → 9 fit per line.
-            const lines = this._wrapStageLabel(data?.name || '', 9, 3);
-            const lineH = 8, nameY = ty + tileH - 1 - lines.length * lineH;
-            // R476: the stage's painting. R729: at full strength above the name, not
-            // dimmed underneath it. Locked stages show only the dark backplate (no
-            // spoilers).
-            const cardKey = STAGE_CARD_KEYS[stage];
-            if (unlocked && cardKey) {
-                if (!selected) ctx.globalAlpha = 0.85;
-                this._drawThumb(cardKey, tx + 1, ty + 1, tileW - 2, nameY - 2 - ty - 1);
-                ctx.globalAlpha = 1;
-            }
-            ctx.fillStyle = selected ? '#ffe070' : '#3a2a4a';
-            // Border
-            ctx.fillRect(tx, ty, tileW, 1);
-            ctx.fillRect(tx, ty + tileH - 1, tileW, 1);
-            ctx.fillRect(tx, ty, 1, tileH);
-            ctx.fillRect(tx + tileW - 1, ty, 1, tileH);
-
-            // R300: per-stage displayId from STAGES manifest. Campaign
-            // stages stay numeric (01..13), side stages get letter prefixes:
-            //   S1 = secret (Recycle Bin)
-            //   T  = training
-            //   P1..P4 = post-game (Boss Rush Mode, Time Trial, RDF, Core Breach)
-            // Side-stage tiles also get a colored frame so they read as bonus
-            // content, not "stages 14+".
-            const stgData = STAGES[stage];
-            const displayLabel = stgData?.displayId || String(i + 1).padStart(2, '0');
-            const cat = stgData?.category || 'campaign';
-            const idColor = unlocked
-                ? (cat === 'secret'   ? '#7af0ff'
-                : cat === 'extra'     ? '#80ff80'
-                : cat === 'postgame'  ? '#ff90c8'
-                : '#ffe070')
-                : DIM;
-            if (unlocked) {
-                // R476: outlined so it pops against the painted thumbnail
-                drawTextOutlined(ctx, displayLabel, tx + 4, ty + 4, idColor, '#000000', 1, 'left');
-            } else {
-                drawText(ctx, '??', tx + 4, ty + 4, DIM, 1, 'left');
-            }
-            // R300: side-stage frame accent — paint top + bottom edges of
-            // the tile in the category color so bonus stages visually
-            // separate from canon campaign tiles.
-            if (unlocked && cat !== 'campaign') {
-                ctx.fillStyle = idColor;
-                ctx.globalAlpha = 0.5;
-                ctx.fillRect(tx, ty, tileW, 1);
-                ctx.fillRect(tx, ty + tileH - 1, tileW, 1);
-                ctx.globalAlpha = 1;
-            }
-            for (let li = 0; li < lines.length; li++) {
-                drawText(ctx, lines[li], tx + 3, nameY + li * lineH, unlocked ? '#fff' : DIM, 1, 'left');
-            }
-
-            // Medals — up to 3 pips in the top right corner of the tile
-            const med = achievements.stats.stageMedals[stage] || { noDamage: false, allKills: false, secret: false };
-            const awards = awardableMedals(stage);
-            const slots = [
-                { ok: med.noDamage, c: '#50ff70', on: awards.noDamage },
-                { ok: med.allKills, c: '#ff8050', on: awards.allKills },
-                { ok: med.secret,   c: '#7af0ff', on: awards.secret },
-            ].filter(m => m.on);
-            for (let s = 0; unlocked && s < slots.length; s++) {
-                const sx = tx + tileW - 8 - (slots.length - 1 - s) * 7;
-                const sy = ty + 4;
-                ctx.fillStyle = '#000';
-                ctx.fillRect(sx - 1, sy - 1, 7, 7);
-                ctx.fillStyle = slots[s].ok ? slots[s].c : '#4a3a54';
-                ctx.fillRect(sx, sy, 5, 5);
-                ctx.fillStyle = slots[s].ok ? '#fff' : '#1a0a14';   // filled, or an empty frame
-                if (slots[s].ok) ctx.fillRect(sx + 1, sy + 1, 2, 1);
-                else ctx.fillRect(sx + 1, sy + 1, 3, 3);
-            }
-            // Best-score pip — small gold star beside the number when the stage
-            // has a recorded best. Marks NEW BEST runs permanently.
-            const stageBest = achievements.stats?.stageBestScores?.[stage] || 0;
-            if (unlocked && stageBest > 0) {
-                const sx = tx + 6 + textWidth(displayLabel, 1), sy = ty + 5;
-                ctx.fillStyle = '#000';
-                ctx.fillRect(sx - 1, sy - 1, 6, 6);
-                ctx.fillStyle = '#ffe070';
-                ctx.fillRect(sx + 1, sy, 2, 4);
-                ctx.fillRect(sx, sy + 1, 4, 2);
-            }
-            // Secret stage shimmer
-            if (stage === 14) {
-                // R291: RECYCLE BIN shifted 12→14
-                ctx.fillStyle = '#7af0ff';
-                ctx.globalAlpha = 0.08 + Math.sin(this.bootTimer * 0.1) * 0.06;
-                ctx.fillRect(tx + 1, ty + 1, tileW - 2, tileH - 2);
-                ctx.globalAlpha = 1;
-            }
         }
 
         // R278: scroll arrows when there are off-screen rows.
@@ -6639,7 +6613,7 @@ export class Game {
             // R278: pin detail strip to fixed bottom area regardless of scroll
             // Pull the strip up a touch when a ghost-best line is present so it
             // doesn't crowd the bottom controls hint.
-            const detY = GAME.H - (unlocked && ghost.hasGhost(sel) ? 36 : 33);
+            const detY = GAME.H - (unlocked && ghost.hasGhost(this._ghostSlot(sel)) ? 36 : 33);
             drawTextOutlined(ctx, unlocked ? selData.name : '? ? ?', GAME.W / 2, detY, '#fff', '#1a0010', 1, 'center');
             if (unlocked) {
                 drawText(ctx, sel === 26 && !achievements.stats.bonziDefeated
@@ -6648,14 +6622,118 @@ export class Game {
                 // Ghost best time for this stage, if one's been recorded. Shows
                 // the pace you'd be racing — a tiny cyan "BEST mm:ss" so the
                 // stored ghost is discoverable from the select screen.
-                if (ghost.hasGhost(sel)) {
-                    drawText(ctx, 'GHOST BEST ' + _formatTime(ghost.bestTime(sel)),
+                if (ghost.hasGhost(this._ghostSlot(sel))) {
+                    drawText(ctx, 'GHOST BEST ' + _formatTime(ghost.bestTime(this._ghostSlot(sel))),
                              GAME.W / 2, detY + 18, '#70e0ff', 1, 'center');
                 }
             }
         }
         drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, GAME.H - 8, DIM, 1, 'center');
         this._drawUnlockToasts();
+    }
+
+    // One stage as a small picture with its label, name and medals.
+    _drawStageTile(stage, tx, ty, selected = false) {
+        const ctx = this.ctx, data = STAGES[stage], tileW = STAGE_TILE.w, tileH = STAGE_TILE.h;
+        const unlocked = this._stageSelectAllowed(stage), fresh = unlocked && this._isNewStage(stage);
+        // Tile backplate
+        ctx.fillStyle = selected ? '#a01020' : '#1a0a14';
+        ctx.fillRect(tx, ty, tileW, tileH);
+        // R278: wrap name onto up to 3 lines (e.g. "OFFICE PARK JUNGLE" →
+        // OFFICE / PARK / JUNGLE). tileW=58, 6px-per-char → 9 fit per line.
+        const lines = this._wrapStageLabel(data?.tileName || data?.name || '', 9, 3);
+        const lineH = 8, nameY = ty + tileH - 1 - lines.length * lineH;
+        // R476: the stage's painting. R729: at full strength above the name, not
+        // dimmed underneath it. Locked stages show only the dark backplate (no
+        // spoilers).
+        const cardKey = STAGE_CARD_KEYS[stage];
+        if (unlocked && cardKey) {
+            if (!selected && this.scene === SCENE.STAGE_SELECT) ctx.globalAlpha = 0.85;
+            this._drawThumb(cardKey, tx + 1, ty + 1, tileW - 2, nameY - 2 - ty - 1, { part: viewFor(this.hero, cardKey, tileW - 2, nameY - 3 - ty) });
+            ctx.globalAlpha = 1;
+        }
+        ctx.fillStyle = selected ? '#ffe070' : '#3a2a4a';
+        // Border
+        ctx.fillRect(tx, ty, tileW, 1);
+        ctx.fillRect(tx, ty + tileH - 1, tileW, 1);
+        ctx.fillRect(tx, ty, 1, tileH);
+        ctx.fillRect(tx + tileW - 1, ty, 1, tileH);
+
+        // R300: per-stage displayId from STAGES manifest. Campaign
+        // stages stay numeric (01..13), side stages get letter prefixes:
+        //   S1 = secret (Recycle Bin)
+        //   T  = training
+        //   P1..P4 = post-game (Boss Rush Mode, Time Trial, RDF, Core Breach)
+        // Side-stage tiles also get a colored frame so they read as bonus
+        // content, not "stages 14+".
+        const stgData = STAGES[stage];
+        const displayLabel = stgData?.displayId || String(stage).padStart(2, '0');
+        const cat = stgData?.category || 'campaign';
+        const idColor = unlocked
+            ? (cat === 'secret'   ? '#7af0ff'
+            : cat === 'extra'     ? '#80ff80'
+            : cat === 'postgame'  ? '#ff90c8'
+            : '#ffe070')
+            : DIM;
+        if (unlocked) {
+            // R476: outlined so it pops against the painted thumbnail
+            drawTextOutlined(ctx, displayLabel, tx + 4, ty + 4, idColor, '#000000', 1, 'left');
+        } else {
+            drawText(ctx, '??', tx + 4, ty + 4, DIM, 1, 'left');
+        }
+        // R300: side-stage frame accent — paint top + bottom edges of
+        // the tile in the category color so bonus stages visually
+        // separate from canon campaign tiles.
+        if (unlocked && cat !== 'campaign') {
+            ctx.fillStyle = idColor;
+            ctx.globalAlpha = 0.5;
+            ctx.fillRect(tx, ty, tileW, 1);
+            ctx.fillRect(tx, ty + tileH - 1, tileW, 1);
+            ctx.globalAlpha = 1;
+        }
+        for (let li = 0; li < lines.length; li++) {
+            drawText(ctx, lines[li], tx + 3, nameY + li * lineH, unlocked ? '#fff' : DIM, 1, 'left');
+        }
+
+        if (fresh) drawTextOutlined(ctx, 'NEW', tx + tileW - 3, ty + 4, '#a0ff70', '#000000', 1, 'right');
+        // Medals — up to 3 pips in the top right corner of the tile
+        const med = achievements.stats.stageMedals[stage] || { noDamage: false, allKills: false, secret: false };
+        const awards = awardableMedals(stage);
+        const slots = [
+            { ok: med.noDamage, c: '#50ff70', on: awards.noDamage },
+            { ok: med.allKills, c: '#ff8050', on: awards.allKills },
+            { ok: med.secret,   c: '#7af0ff', on: awards.secret },
+        ].filter(m => m.on);
+        for (let s = 0; unlocked && !fresh && s < slots.length; s++) {
+            const sx = tx + tileW - 8 - (slots.length - 1 - s) * 7;
+            const sy = ty + 4;
+            ctx.fillStyle = '#000';
+            ctx.fillRect(sx - 1, sy - 1, 7, 7);
+            ctx.fillStyle = slots[s].ok ? slots[s].c : '#4a3a54';
+            ctx.fillRect(sx, sy, 5, 5);
+            ctx.fillStyle = slots[s].ok ? '#fff' : '#1a0a14';   // filled, or an empty frame
+            if (slots[s].ok) ctx.fillRect(sx + 1, sy + 1, 2, 1);
+            else ctx.fillRect(sx + 1, sy + 1, 3, 3);
+        }
+        // Best-score pip — small gold star beside the number when the stage
+        // has a recorded best. Marks NEW BEST runs permanently.
+        const stageBest = achievements.stats?.stageBestScores?.[stage] || 0;
+        if (unlocked && stageBest > 0) {
+            const sx = tx + 6 + textWidth(displayLabel, 1), sy = ty + 5;
+            ctx.fillStyle = '#000';
+            ctx.fillRect(sx - 1, sy - 1, 6, 6);
+            ctx.fillStyle = '#ffe070';
+            ctx.fillRect(sx + 1, sy, 2, 4);
+            ctx.fillRect(sx, sy + 1, 4, 2);
+        }
+        // Secret stage shimmer
+        if (stage === 14) {
+            // R291: RECYCLE BIN shifted 12→14
+            ctx.fillStyle = '#7af0ff';
+            ctx.globalAlpha = 0.08 + Math.sin(this.bootTimer * 0.1) * 0.06;
+            ctx.fillRect(tx + 1, ty + 1, tileW - 2, tileH - 2);
+            ctx.globalAlpha = 1;
+        }
     }
 
     // `fromX` is whoever crossed the trigger, which in duo can be player 2.
@@ -7228,8 +7306,8 @@ export class Game {
             this._pushUnlockToast('WAVE ' + waves + ' REACHED', 'DUO — NOT RANKED');
             return;
         }
-        const trail = (this._endless.trail || []).slice(-63);
-        trail.push({ key: 'death', frame: this.totalTime });
+        // The server takes 64 entries.
+        const who = this._freshTrail(), trail = [...who, ...(this._endless.trail || []).slice(who.length - 63), { key: 'death', frame: this.totalTime }];
         this._postRun({
             runId: leaderboard.newRunId(),
             name: leaderboard.name || 'AAA',
@@ -7275,8 +7353,9 @@ export class Game {
             // An engine is new every time and has set his hearts by difficulty.
             const baseMax = engine ? p.maxHp : 4;
             const newMax = Math.max(1, baseMax + p.relicMaxHpBonus);
+            // A heart more comes full: JUGGERNAUT used to start its first stage at 4 of 5.
+            p.hp = engine ? newMax : Math.min(newMax, p.hp + Math.max(0, newMax - p.maxHp));
             p.maxHp = newMax;
-            if (engine || p.hp > p.maxHp) p.hp = p.maxHp;
         }
     }
 
@@ -7574,7 +7653,7 @@ export class Game {
         this._lastBossPhase = null;
         const data = STAGE_LOADERS[n]();
         const engine = data.fpsMode ? 'fps' : data.beatMode ? 'beat' : data.doomMode ? 'doom' : data.turretMode ? 'turret' : 'platform';
-        audio.prepare('common', PACKAGE[engine], (this.coopMode || n === 26) && 'gorilla', 'world');
+        audio.prepare('common', PACKAGE[engine], (this._withBonzi || n === 26) && 'gorilla', 'world');
         // R384: init ambient prop manager early so FPS + beat-em-up modes
         // also get atmospheric layers (embers, lightning, drips, fog).
         // Previously only platformer mode received this — beat stages got
@@ -7728,17 +7807,15 @@ export class Game {
         // could have left activePlayerIdx on the Bonzi slot.
         if (this.duoMode) this.activePlayerIdx = 0;
         if (!this.player) {
-            // Active slot character: slot 0 is always Clippy. Slot 1 (if active
-            // at spawn) is Bonzi. Caller toggling coopMode + activePlayerIdx
-            // before _startStage controls who lands as the lead character.
-            const activeCharacter = (this.coopMode && this.activePlayerIdx === 1) ? 'bonzi' : 'clippy';
-            this.player = new Player(safeStart.x, safeStart.y, activeCharacter);
+            // In co-op slot 0 is Clippy and slot 1 Bonzi: activePlayerIdx says who
+            // lands. Alone it is whoever was chosen in the menu.
+            this.player = new Player(safeStart.x, safeStart.y, this._whoLands());
         } else {
             // R568j (bug-fix): if the existing this.player is the wrong character
             // for the current coop/active state, reconstruct it. Otherwise toggling
             // coop off (or switching active slot) leaves the previous character in
             // play — Bonzi running around with Clippy's MG, or vice versa.
-            const wantedCharacter = (this.coopMode && this.activePlayerIdx === 1) ? 'bonzi' : 'clippy';
+            const wantedCharacter = this._whoLands();
             if (this.player.character !== wantedCharacter) {
                 this.player = new Player(safeStart.x, safeStart.y, wantedCharacter);
             } else {
@@ -7832,7 +7909,9 @@ export class Game {
             p.gravityMult = mods.lowGravity ? 0.55 : 1;
             // R607 ROULETTE / HIGH STAKES: grant a deterministic power weapon for
             // this day+stage. Runs AFTER resetForStage()/respawn weapon reset so
-            // it isn't clobbered. Bonzi is BANANA-locked, so skip him.
+            // it isn't clobbered. Bonzi can hold none of them: alone he starts with his
+            // launcher at its strongest, in co-op Clippy has the gun.
+            if (mods.weaponRoulette && this.hero === 'bonzi') p.weaponLevel = 3;
             if (mods.weaponRoulette && p.character !== 'bonzi') {
                 const wpn = dailyChallenge.rouletteWeapon(this.currentStage);
                 p.weapon = wpn;
@@ -7857,7 +7936,7 @@ export class Game {
         // play back the stored best as a translucent silhouette to race. Mode
         // runs (training/boss-rush/time-trial/daily), co-op, and stage-select
         // warps are excluded so a ghost is always a fair, comparable pace.
-        this._ghostStage = this.currentStage;
+        this._ghostStage = this._ghostSlot(this.currentStage);
         this._ghostPaceShown = undefined;   // reset smoothed pace readout per stage
         this._ghostFinishFired = false;     // ghost-crossed-the-line flash, once per stage
         this._ghostFinishFlash = 0;
@@ -7866,8 +7945,8 @@ export class Game {
             && !this.endlessMode
             && !this._runWarped && options.get('showGhost') === true;
         if (this._ghostActive) {
-            ghost.startRecording(this.currentStage);
-            ghost.startPlayback(this.currentStage);
+            ghost.startRecording(this._ghostStage);
+            ghost.startPlayback(this._ghostStage);
         } else {
             ghost.abortRecording();
             ghost.stopPlayback();
@@ -8063,6 +8142,7 @@ export class Game {
                 slot.secret   ||= earned.secret;
                 medals[this.currentStage] = slot;
                 achievements.stats.lifeCleared.add(this.currentStage);
+                if (this.hero === 'bonzi') achievements.stats.bonziStagesCleared.add(this.currentStage);
                 achievements._save();
             }
 
@@ -8287,7 +8367,7 @@ export class Game {
         // co-op both slots have to be filled: the pause menus draw the pair, and
         // the next stage counts each fighter's kills from what the slot holds.
         if (!this.player) {
-            this.players = [new Player(0, 0), this.coopMode ? new Player(0, 0, 'bonzi') : null];
+            this.players = [new Player(0, 0, this.hero), this.coopMode ? new Player(0, 0, 'bonzi') : null];
             this.player = this.players[this.activePlayerIdx];
         }
         if (engine === this._turretArena) return false;
@@ -8338,18 +8418,18 @@ export class Game {
         if (this.bossRushMode && duoRun) {
             this._pushUnlockToast('GAUNTLET CLEARED', 'DUO — NOT RANKED');
         } else if (this.bossRushMode) {
-            const prev = achievements.stats.bestBossRushTime || 0;
+            const own = this._bestKey('BossRushTime'), prev = achievements.stats[own] || 0;
             if (prev === 0 || this.stageTime < prev) {
-                achievements.stats.bestBossRushTime = this.stageTime;
+                achievements.stats[own] = this.stageTime;
                 achievements._save();
                 this._modeNewBest = true;
             }
         } else if (this.timeTrialMode && duoRun) {
             this._pushUnlockToast('TRIAL CLEARED', 'DUO — NOT RANKED');
         } else if (this.timeTrialMode) {
-            const prev = achievements.stats.bestTimeTrialTime || 0;
+            const own = this._bestKey('TimeTrialTime'), prev = achievements.stats[own] || 0;
             if (prev === 0 || this.stageTime < prev) {
-                achievements.stats.bestTimeTrialTime = this.stageTime;
+                achievements.stats[own] = this.stageTime;
                 achievements._save();
                 this._modeNewBest = true;
             }
@@ -8371,7 +8451,7 @@ export class Game {
                 score: this.player?.score || 0,
                 timeFrames: ttFrames,
                 stagesCleared: 1,
-                checkpoints: [{ key: 'timeTrial', frame: ttFrames }],
+                checkpoints: [...this._freshTrail(), { key: 'timeTrial', frame: ttFrames }],
             }, (r) => {
                 // R694: time trial submits used to be silent — now the arcade
                 // payoff lands right on the clear screen. Rank only (no plain
@@ -8746,6 +8826,7 @@ export class Game {
             const bossName = !rawBoss ? 'BOSS'
                           : rawBoss === 'GAUNTLET_FULL' ? 'ALL BOSSES'
                           : rawBoss === 'GAUNTLET'      ? 'GAUNTLET'
+                          : rawBoss === 'BONZI' && this.hero === 'bonzi' ? 'COPY OF BONZI'
                           : rawBoss.replace(/_/g, ' ');
             const y = panelTop + 8 + stats.length * 13 + 1;
             // The status tag pops in after the name is drawn — "[DOWN]"
@@ -8907,7 +8988,7 @@ export class Game {
 
     _favoriteWeapon() {
         const dmg = this.player?.dmgDealt || {};
-        let best = 'MG', bestV = -1;
+        let best = this.player?.weapon === 'BANANA' ? 'BANANA' : 'MG', bestV = 0;
         for (const [k, v] of Object.entries(dmg)) if (v > bestV) { best = k; bestV = v; }
         // R254: human-readable weapon name for the FAVORITE line. Internal
         // ids (MG, HOMING) get translated; rest pass through.
@@ -9037,7 +9118,7 @@ export class Game {
 
         // R567k: whoever fell last, lying on the panel with his results. He fades
         // in and drops the last few pixels as the panel opens under him.
-        const fallenKey = `r725_${this.player?.character === 'bonzi' ? 'bonzi' : 'clippy'}_death_settled`;
+        const fallenKey = `r725_${(this._stageEngine()?.player || this.player)?.character || this.hero}_death_settled`;
         const fallen = sprites.images.get(fallenKey);
         if (fallen && this.storyTimer > 20) {
             const k = options.get('reducedMotion') ? 1 : Math.min(1, (this.storyTimer - 20) / 20);
@@ -9134,7 +9215,7 @@ export class Game {
             this._postGameNews = true;
         }
         // Bonzi has climbed in at the lower left (_drawGameComplete)
-        if (this.storyTimer === ENDING_ALONE + 85 && achievements.stats.bonziDefeated) audio.sfxAt('bonziTagIn', 0.5, -0.5);
+        if (this.storyTimer === ENDING_ALONE + 85 && achievements.stats.bonziDefeated) audio.sfxAt(this.hero === 'bonzi' ? 'clippyTagIn' : 'bonziTagIn', 0.5, -0.5);
         // Leaderboard submit — fires once, on a clean (non-warped) campaign
         // clear that has a minted run id. Best-effort: never blocks the
         // cinematic. A verified toast appears if the server accepts the run.
@@ -9265,7 +9346,7 @@ export class Game {
         // runs — long-time players don't need to re-watch the four scenes.
         if (this.storyTimer > ENDING_ALONE + 20 && (input.isPressed('shoot') || input.isPressed('jump'))) {
             if (input.isPressed('start')) {
-                this._restartRun();
+                this._leaveEnding();
                 return;
             }
             this.scene = SCENE.EPILOGUE;
@@ -9285,6 +9366,7 @@ export class Game {
     // Typewriter line per scene, advance on X/jump after the line reveals.
     // Final advance routes back to title.
     _epilogueBeats() {
+        if (this.hero === 'bonzi') return BONZI.epilogue;
         return [
             {
                 key: 'epi_laughingstock',
@@ -9420,7 +9502,7 @@ export class Game {
         if (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start')) {
             if (this._creditsSkipped) {
                 this._creditsSkipped = false;
-                this._restartRun();
+                this._leaveEnding();
                 return;
             }
             this._creditsSkipped = true;
@@ -9431,10 +9513,54 @@ export class Game {
         const lineH = 14;
         const speed = this._creditsSkipped ? 4 : 0.6;
         const totalScroll = lines.length * lineH + GAME.H + 32;
-        if (this.storyTimer * speed > totalScroll) {
-            this._restartRun();
-            return;
-        }
+        if (this.storyTimer * speed > totalScroll) this._leaveEnding();
+    }
+
+    // The run is over. As long as there are stages the player has never started, the
+    // last screen says that they are open, what they are and where.
+    _leaveEnding() {
+        const more = this._newStages().length > 0;
+        if (more) this._postGameNews = false;      // the title need not say it again
+        this._restartRun();
+        if (!more) return;
+        this.postGameIndex = 0;
+        this.scene = SCENE.POST_GAME;
+    }
+    _tickPostGame() {
+        audio.playTrack('title');
+        if (input.isPressed('up') || input.isPressed('down')) { this.postGameIndex ^= 1; audio.sfx('select'); }
+        if (input.isPressed('pause') && !input.isPressed('start')) { this.scene = SCENE.TITLE; audio.sfx('select'); return; }
+        if (!['shoot', 'jump', 'start'].some(a => input.isPressed(a))) return;
+        audio.sfx('menu');
+        if (this.postGameIndex) this.scene = SCENE.TITLE;
+        else this._openStageSelect(this._postGamePick);
+        this._postGamePick = undefined;
+    }
+    _drawPostGame() {
+        const ctx = this.ctx, fresh = this._newStages(), n = fresh.length;
+        ctx.fillStyle = '#0a0410';
+        ctx.fillRect(0, 0, GAME.W, GAME.H);
+        drawTextOutlined(ctx, 'THE LIST IS DONE', GAME.W / 2, 8, '#ffe070', '#a82020', 1, 'center');
+        drawText(ctx, n === 1 ? 'BUT ONE MORE STAGE IS OPEN NOW' : `BUT ${n} MORE STAGES ARE OPEN NOW`, GAME.W / 2, 20, '#fff', 1, 'center');
+        const { w, h } = STAGE_TILE, rows = Math.ceil(n / 4);
+        fresh.forEach((stage, i) => {
+            const row = Math.floor(i / 4), inRow = Math.min(4, n - row * 4);
+            const x = Math.round((GAME.W - inRow * (w + 4) + 4) / 2) + (i % 4) * (w + 4), y = (rows > 1 ? 32 : 58) + row * (h + 4);
+            this._drawStageTile(stage, x, y);
+            this._menuTarget(SCENE.POST_GAME, x, y, w, h, () => { this.postGameIndex = 0; this._postGamePick = stage; });
+        });
+        if (fresh.includes(22)) drawText(ctx, 'P5, P6 AND P7 ARE THE TRUE FINAL.', GAME.W / 2, 143, '#ff90c8', 1, 'center');
+        drawText(ctx, 'AND IN THE MENU: BOSS RUSH, TIME TRIAL,', GAME.W / 2, 156, '#c0a0d0', 1, 'center');
+        drawText(ctx, 'ENDLESS AND THE DAILY CHALLENGE', GAME.W / 2, 165, '#c0a0d0', 1, 'center');
+        ['TO STAGE SELECT', 'TO THE TITLE'].forEach((label, i) => {
+            const y = 181 + i * 15, on = i === (this.postGameIndex || 0);
+            ctx.fillStyle = on ? '#812638' : '#1a0a14';
+            ctx.fillRect(58, y - 3, GAME.W - 116, 13);
+            if (on) drawText(ctx, '>', 64, y, '#ffe070', 1, 'left');
+            drawText(ctx, label, GAME.W / 2, y, on ? '#fff' : '#c0a0d0', 1, 'center');
+            this._menuTarget(SCENE.POST_GAME, 58, y - 3, GAME.W - 116, 13, () => { this.postGameIndex = i; this._postGamePick = undefined; });
+        });
+        drawText(ctx, menuPrompt({ compact: true }), GAME.W / 2, GAME.H - 9, '#a390aa', 1, 'center');
     }
 
     _drawCredits() {
@@ -9534,15 +9660,18 @@ export class Game {
         return flags;
     }
 
+    // What the ending says, on the screen and on the share card. P7 is the true final.
+    _endingWords() {
+        if (this.currentStage === 22) return { title: 'SYSTEM SHUT DOWN', subtitle: 'NO MORE GATES. NO MORE UPDATES.', accent: '#7af0ff' };
+        return {
+            PERFECT:   { title: 'PERFECT REVENGE',     subtitle: 'EVERY NAME. EVERY SHOT TRUE.', accent: '#ffe070' },
+            MERCIFUL:  { title: 'NO MORE BLOOD',       subtitle: 'YOU SPARED WHAT YOU COULD.',   accent: '#7af0bf' },
+        }[this._endingPath()] || { title: 'MISSION COMPLETE', subtitle: 'THE LIST IS FINISHED.', accent: '#ff5050' };
+    }
+
     // accent palette used by _drawGameComplete so the card matches the screen.
     _runShareStats() {
-        const path = this._endingPath();
-        const titles = {
-            PERFECT:   { title: 'PERFECT REVENGE',  accent: '#ffe070' },
-            VENGEANCE: { title: 'MISSION COMPLETE', accent: '#ff5050' },
-            MERCIFUL:  { title: 'NO MORE BLOOD',    accent: '#7af0bf' },
-        };
-        const t = titles[path] || titles.VENGEANCE;
+        const path = this._endingPath(), t = this._endingWords();
         const min = Math.floor(this.totalTime / 3600);
         const sec = Math.floor((this.totalTime / 60) % 60);
         const p = this.player || {};
@@ -9557,6 +9686,7 @@ export class Game {
             maxCombo: p.maxCombo || 0,
             deaths: this.totalDeaths || 0,
             name: leaderboard.name || null,
+            hero: this.hero,
             newBest: !!(this._runPB && (this._runPB.score || this._runPB.time || this._runPB.rank)),
         };
     }
@@ -9567,18 +9697,12 @@ export class Game {
         // still gameComplete, skip rendering rather than throwing on
         // this.player.kills below. The next frame will switch to TITLE.
         if (!this.player) return;
-        const path = this._endingPath();
-        const palette = {
-            PERFECT:   { title: 'PERFECT REVENGE',     subtitle: 'EVERY NAME. EVERY SHOT TRUE.', accent: '#ffe070' },
-            VENGEANCE: { title: 'MISSION COMPLETE',    subtitle: 'THE LIST IS FINISHED.',         accent: '#ff5050' },
-            MERCIFUL:  { title: 'NO MORE BLOOD',       subtitle: 'YOU SPARED WHAT YOU COULD.',   accent: '#7af0bf' },
-        };
-        const ep = palette[path];
+        const path = this._endingPath(), ep = this._endingWords();
 
         // The painted ending, from its top edge down and as it was painted: he
         // stands in the upper half, the results come up below his feet.
-        const img = sprites.images.get('ending');
-        if (img) ctx.drawImage(sprites.fitted('ending', GAME.W, img.height * GAME.W / img.width), 0, 0);
+        const painting = this.hero === 'bonzi' ? 'ending_bonzi' : 'ending', img = sprites.images.get(painting);
+        if (img) ctx.drawImage(sprites.fitted(painting, GAME.W, img.height * GAME.W / img.width), 0, 0);
         else {
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, GAME.W, GAME.H);
@@ -9640,7 +9764,7 @@ export class Game {
         // R616: Bonzi ending cameo — once co-op is unlocked (Bonzi defeated), the
         // partner climbs in from the bottom-left and bobs.
         const partner = achievements.stats.bonziDefeated && this.storyTimer > ENDING_ALONE + 40
-            && sprites.images.get('r720_bonzi_idle');
+            && sprites.images.get(this.hero === 'bonzi' ? 'r720_clippy_idle' : 'r720_bonzi_idle');
         if (partner) {
             const k = Math.min(1, (this.storyTimer - ENDING_ALONE - 40) / 45);
             const bob = k >= 1 ? Math.round(Math.sin(this.storyTimer * 0.12)) : 0;

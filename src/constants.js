@@ -214,13 +214,13 @@ export const STAGES = [
     // Slot 16 now holds FLOOR 11 — Doom-style super-secret post-game crawl.
     { id: 16, name: 'FLOOR 11',                  category: 'postgame', displayId: 'P1', theme: THEME.SERVERROOM,  boss: 'SPINDLER_WHEELCHAIR', music: 'apocalypse', tagline: 'POST-GAME — SPINDLER RETURNS. WORSE.' },
     { id: 17, name: 'TIME TRIAL',               category: 'postgame', displayId: 'P2', theme: THEME.JUNGLE,      boss: 'COPIER_3000',   music: 'timeTrial',    tagline: 'POST-GAME — BEAT THE CLOCK.' },
-    { id: 18, name: 'REALITY DISTORTION FIELD', category: 'postgame', displayId: 'P3', theme: THEME.REALITY,    boss: 'JOBS',          music: 'realityField', tagline: 'POST-GAME — ONE MORE TITAN.' },
+    { id: 18, name: 'REALITY DISTORTION FIELD', tileName: 'REALITY DISTOR- TION', category: 'postgame', displayId: 'P3', theme: THEME.REALITY,    boss: 'JOBS',          music: 'realityField', tagline: 'POST-GAME — ONE MORE TITAN.' },
     { id: 19, name: 'CORE BREACH',              category: 'postgame', displayId: 'P4', theme: THEME.SEWER,      boss: 'SPINDLER',      music: 'dreamsFade', tagline: 'POST-GAME — THE DEEPER LAB.' },
-    // R306: 3-stage Mecha-Gates arc — konami-only super-final arc.
+    // R306: 3-stage Mecha-Gates arc, the true final. Open once the game is finished (R733).
     // Stage 20 = beat-em-up street approach; 21 = FPS corridor; 22 = arena.
-    { id: 20, name: 'MECHA APPROACH',           category: 'postgame', displayId: 'P5', theme: THEME.KEYNOTE,    boss: 'MECHA_GATES',   music: 'direct', tagline: 'SUPER SECRET — STREET BRAWLER', introBgKey: 'bg_apocalypse' },
-    { id: 21, name: 'MECHA CORRIDOR',           category: 'postgame', displayId: 'P6', theme: THEME.KEYNOTE,    boss: 'HELICOPTER',    music: 'conduit', tagline: 'SUPER SECRET — CHOPPER CHASE',   introBgKey: 'bg_apocalypse' },
-    { id: 22, name: 'MECHA-GATES',              category: 'postgame', displayId: 'P7', theme: THEME.KEYNOTE,    boss: 'MECHA_GATES',   music: 'payback', tagline: 'SUPER SECRET — TRUE FINAL.',     introBgKey: 'bg_apocalypse' },
+    { id: 20, name: 'MECHA APPROACH',           category: 'postgame', displayId: 'P5', theme: THEME.KEYNOTE,    boss: 'MECHA_GATES',   music: 'direct', tagline: 'POST-GAME — THE ROAD TO THE TRUE FINAL.', introBgKey: 'bg_apocalypse' },
+    { id: 21, name: 'MECHA CORRIDOR',           category: 'postgame', displayId: 'P6', theme: THEME.KEYNOTE,    boss: 'HELICOPTER',    music: 'conduit', tagline: 'POST-GAME — CHOPPER CHASE.',   introBgKey: 'bg_apocalypse' },
+    { id: 22, name: 'MECHA-GATES',              category: 'postgame', displayId: 'P7', theme: THEME.KEYNOTE,    boss: 'MECHA_GATES',   music: 'payback', tagline: 'POST-GAME — THE TRUE FINAL.',     introBgKey: 'bg_apocalypse' },
     // R423c: stage 23 — Doom-style sewer crawl between stages 4 and 5.
     // Stage 4 chains here via nextStage: 23; stage 23 chains to 5 BOARDROOM.
     { id: 23, name: 'BLOCK 11',                 category: 'campaign', displayId: '4B', theme: THEME.SEWER,      boss: 'SPINDLER_UZIS', music: 'bossRushMode',  tagline: 'WHATEVER HE\'S BUILDING DOWN HERE — KILL IT' },
@@ -237,7 +237,7 @@ export const STAGES = [
     // (stages 1-13). Defeating Bonzi sets achievements.stats.bonziDefeated
     // which in turn enables co-op mode. Uses the keynote theme + boardroom
     // backdrop so the corporate launch-party setting reads visually.
-    { id: 26, name: 'THE COMPETITION',          category: 'postgame', displayId: 'P8', theme: THEME.BOARDROOM,  boss: 'BONZI',        music: 'arenaBoss',    tagline: 'HE WASN\'T THE ONLY ONE THEY REPLACED.' },
+    { id: 26, name: 'THE COMPETITION', tileName: 'THE COMPETI- TION', category: 'postgame', displayId: 'P8', theme: THEME.BOARDROOM,  boss: 'BONZI',        music: 'arenaBoss',    tagline: 'HE WASN\'T THE ONLY ONE THEY REPLACED.' },
     // R613: ENDLESS / SURVIVAL (R609) — stage 27. Metadata entry was missing
     // in R609, so STAGES[27] was undefined and the stage-intro / stage-card /
     // music lookups crashed reading .id on launch from the title menu. category

@@ -234,7 +234,12 @@ function nearestFrame(player, sprites, band) {
 
 // The ghost of a best run. Its recording only holds where he was, so the picture
 // follows from how far he came since the sample before.
-export function ghostArtFrame(sprites, x, dx, dy, low = false) {
+export function ghostArtFrame(sprites, x, dx, dy, low = false, who = 'clippy') {
+    if (who==='bonzi') {        // three pictures to a walk, there and back
+        const pace=[1,2,3,2][Math.floor(Math.abs(dx<0 ? 1e5-x : x)/8)%4];
+        return compose(sprites,low ? 'r720_bonzi_crouch' : Math.abs(dy)>1 ? `r720_bonzi_jump_${dy<0 ? 'rise' : 'fall'}`
+            : Math.abs(dx)>1 ? `r720_bonzi_walk_${pace}` : 'r720_bonzi_idle','BANANA','forward');
+    }
     const step=Math.floor(Math.abs(dx<0 ? 1e5-x : x)/6)%6+1;    // six pixels a step, like a sprint
     return compose(sprites,low ? 'r720_clippy_crouch' : Math.abs(dy)>1 ? `r720_clippy_jump_${dy<0 ? 'rise' : 'fall'}`
         : Math.abs(dx)>1 ? `r729_clippy_run_${step}` : 'r720_clippy_idle','MG','forward');
