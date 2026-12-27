@@ -8,6 +8,8 @@
 
 import { options } from './options.js';
 import { trackGain } from './music_levels.js';
+import { HOW, INSTEAD, WEAK, startOf } from './recorded.js';
+import { RELEASE } from './version.js';
 
 const NOTE_HZ = {};
 (function buildNotes() {
@@ -141,6 +143,8 @@ const SFX_NO_VAR = new Set([
     'pickup_spread', 'hudLowAmmo', 'hudWeaponCycle',
 ]);
 
+const life = (loop) => loop.ends.gain;     // fades a running loop in and out
+
 class Audio {
     constructor() {
         this.ctx = null;
@@ -160,6 +164,18 @@ class Audio {
         // R675: buffer-looped music (gapless short tracks)
         this._bufSrc = null;
         this._bufToken = 0;
+        // Recorded effects
+        this._banks = new Map();      // the packages that were asked for
+        this._wanted = [];            // those that are still to come
+        this._needed = [];            // those this stage uses
+        this._takes = new Map();      // name -> what has arrived of it
+        this._voice = new Map();      // name -> the take that played last
+        this._running = new Map();    // the loops that are playing
+        this._bursts = new Map();     // shots in a row, see _thenTail
+        this._alone = new Map();      // when a computed one was last played, see `alone`
+        this._view = { x: 0, width: 256 };
+        this.busy = () => false;      // is something more urgent being fetched? The game knows
+        this.fetched = () => {};      // and wants to know when the sounds are through
     }
 
     init() {
@@ -198,9 +214,14 @@ class Audio {
         this._duckGain.connect(this._musicScene);
         this._musicScene.connect(this.master);
 
-        // The effects keep the bite they always had: a soft saturation of their own.
-        // It used to sit on the whole mix and dragged the music through it as well.
-        this.sfxBus.connect(this._shaper((x) => 1.25 * Math.tanh(x * 1.4), 4, this.master));
+        // The effects are lifted and, where many come together, rounded off. Up to a single
+        // loud shot nothing is bent: a curve that did was made for thin computed sounds and
+        // turned recordings harsh.
+        const STRAIGHT = 0.6;
+        this.sfxBus.connect(this._shaper((x) => {
+            const y = 1.75 * x, over = (Math.abs(y) - STRAIGHT) / 0.65;
+            return over <= 0 ? y : Math.sign(y) * (STRAIGHT + 0.65 * Math.tanh(over));
+        }, 4, this.master));
 
         // R665: humanized SFX pitch — one choke point instead of editing
         // ~100 synth methods. sfx() sets _sfxDetune (±85 cents ≈ ±5%) for
@@ -228,9 +249,16 @@ class Audio {
         // Last stop: lets everything up to 0.9 through untouched and rounds off what
         // goes beyond, so music and a big explosion together never crack.
         const KNEE = 0.9;
-        const limit = (x) => Math.abs(x) <= KNEE ? x
-            : Math.sign(x) * (KNEE + (1 - KNEE) * Math.tanh((Math.abs(x) - KNEE) / (1 - KNEE)));
+        const limit = (x) => {      // bends without ever going flat: a flat top is what cracks
+            const over = (Math.abs(x) - KNEE) / (1 - KNEE);
+            return over <= 0 ? x : Math.sign(x) * (KNEE + (1 - KNEE) * over / (1 + over));
+        };
         this.master.connect(this._shaper(limit, 4, this.ctx.destination));
+
+        // Behind everything the first screen is waiting for.
+        // START GAME leads to a platform stage. Whoever was quicker has asked for his own.
+        const common = () => setTimeout(() => { if (!this._needed.length) this.prepare('common', 'platform', 'world'); }, 600);
+        if (document.readyState === 'complete') common(); else window.addEventListener('load', common, { once: true });
 
         // R288: apply the saved volumes.
         this.setMusicVolume(options.get('musicVol') ?? 1.0);
@@ -328,13 +356,13 @@ class Audio {
         // FLAME/CHAINSAW at fireRate 3 ticks).
         const nowT = this.ctx.currentTime;
         const lastT = this._sfxLast.get(name);
-        if (lastT !== undefined && nowT - lastT < 0.03) return;
+        if (lastT !== undefined && nowT - lastT < (HOW[name]?.rest ?? 0.03)) return;
         this._sfxLast.set(name, nowT);
         // R665: pick this call's pitch variation, dispatch, then reset so
         // nothing outside the dispatch (music synth, ambient loops started
         // elsewhere) inherits it. finally runs even though every case
         // returns directly.
-        this._sfxDetune = SFX_NO_VAR.has(name) ? 0 : (Math.random() * 170 - 85);
+        this._sfxDetune = SFX_NO_VAR.has(name) && !this.isRecorded(name) ? 0 : (Math.random() * 170 - 85);
         try {
             return this._sfxDispatch(name, arg);
         } finally {
@@ -342,21 +370,267 @@ class Audio {
         }
     }
 
-    // The same sound from somewhere: `gain` for how near it is, `pan` from -1 (left) to 1.
+    // The same sound from somewhere: `gain` for how near it is, `pan` from -1 (left) to 1,
+    // `dull` from 0 to 1 for what is between it and the ear (a wall, a long corridor).
     // Every voice connects to this.sfxBus while it is being set up, so for that moment the
     // bus is a small one of its own.
-    sfxAt(name, gain = 1, pan = 0, arg = undefined) {
-        if (!this.ctx || this.muted || gain < 0.02) return;
-        const bus = this.sfxBus, near = this.ctx.createGain();
+    sfxAt(name, gain = 1, pan = 0, arg = undefined, dull = 0) {
+        if (!this.ctx || this.muted || !(gain >= 0.02)) return;     // NaN as well: a sound must never stop the game
+        // A loop has its own way to the mixer (_keepRunning) and needs none for every request.
+        if (HOW[name]?.loop && this.isRecorded(name)) {
+            this._from = { bus: this.sfxBus, gain, pan: pan || 0, dull };
+            try { this.sfx(name, arg); } finally { this._from = null; }
+            return;
+        }
+        const bus = this.sfxBus, near = this.ctx.createGain(), chain = [near];
         near.gain.value = gain;
-        const side = Math.abs(pan) > 0.05 && this.ctx.createStereoPanner?.();
-        if (side) { side.pan.value = Math.max(-1, Math.min(1, pan)); near.connect(side); side.connect(bus); } else near.connect(bus);
+        if (dull > 0.05) {
+            const wall = this.ctx.createBiquadFilter();
+            wall.type = 'lowpass'; wall.Q.value = 0.4;
+            wall.frequency.value = 16000 * 0.05 ** Math.min(1, dull);
+            chain.push(wall);
+        }
+        const side = Math.abs(pan) > 0.05 && this.ctx.createStereoPanner?.();      // false for NaN
+        if (side) {
+            // A panner shares one channel out to two, 3 dB less for each. Without this a
+            // sound got softer the moment it left the middle.
+            near.gain.value = gain * Math.SQRT2;
+            side.pan.value = Math.max(-1, Math.min(1, pan));
+            chain.push(side);
+        }
+        chain.reduce((from, to) => from.connect(to)).connect(bus);
         this.sfxBus = near;
-        try { this.sfx(name, arg); } finally { this.sfxBus = bus; }
-        setTimeout(() => { near.disconnect(); if (side) side.disconnect(); }, 4000);   // the longest voice is over
+        this._from = { bus, gain, pan: pan || 0, dull };
+        try { this.sfx(name, arg); } finally { this.sfxBus = bus; this._from = null; }
+        setTimeout(() => { for (const node of chain) node.disconnect(); }, 7000);   // the longest voice is over
+    }
+
+    // Where the picture is, in the units the engine counts in. Set once a tick.
+    look(x, width = 256) { this._view.x = x; this._view.width = width; }
+
+    // A sound from a place in the world: to the side it is on, and softer beyond the edge of
+    // the picture, until it is gone one screen further.
+    sfxFrom(name, x, gain = 1, arg = undefined, dull = 0) {
+        const half = this._view.width / 2, d = (x - this._view.x - half) / half, far = Math.abs(d);
+        this.sfxAt(name, gain * (far <= 1 ? 1 - 0.25 * far : Math.max(0, 0.75 - 0.6 * (far - 1))), d * 0.6, arg, dull);
+    }
+
+    // Breaks off a recording that is still running: a charge that is let go, the crack of a
+    // ledge he has left in time.
+    hush(name, fade = 0.09) {
+        const level = this._voice.get(name)?.level;
+        if (level) level.gain.setTargetAtTime(0, level.context.currentTime, fade / 3);
+    }
+
+    // ============= recorded effects (recorded.js) =============
+    // Asks for packages of recordings. They come one at a time: the common one (guns, hits,
+    // steps) before all others, then what the stage that has just begun needs.
+    prepare(...banks) {
+        if (!this.ctx) return;
+        banks = banks.filter(Boolean);
+        this._needed = banks;
+        for (const bank of banks) {
+            if (this._banks.has(bank)) continue;
+            const job = { bank };
+            job.here = new Promise((ok) => { job.done = ok; });
+            this._banks.set(bank, job);
+            this._wanted.push(job);
+        }
+        const rank = (job) => (job.bank === 'common' ? 0 : banks.includes(job.bank) ? 1 + banks.indexOf(job.bank) : 99);
+        this._wanted.sort((a, b) => rank(a) - rank(b));
+        this._fetchNext();
+        // What other stages have unpacked is not needed for now. It stays here packed.
+        for (const takes of this._takes.values()) {
+            if (!this._isNeeded(takes[0].bank)) for (const take of takes) take.sound = take.unpacking = null;
+        }
+        for (const bank of banks) this._unpackShort(bank);
+    }
+
+    // The connection is back: what did not come then may come now.
+    retrySounds() { if (this._needed.length) this.prepare(...this._needed); }
+
+    _isNeeded(bank) { return bank === 'common' || this._needed.includes(bank); }
+
+    async _fetchNext() {
+        if (this.fetching) return;
+        this.fetching = true;
+        while (this._wanted.length) {
+            // Pictures first: on a slow line the sounds would hold up the stage. Not for ever.
+            for (let i = 0; i < 80 && this.busy(); i++) await new Promise((ok) => setTimeout(ok, 100));
+            const job = this._wanted.shift();
+            try { await this._fetchBank(job.bank); } catch { this._banks.delete(job.bank); }    // the next stage asks again
+            job.done();
+        }
+        this.fetching = false;
+        this.fetched();
+    }
+
+    // A second engine with the same recordings and a mixer of its own, not started yet. The
+    // tests render through it to measure what reaches the loudspeaker.
+    twin() {
+        return Object.assign(Object.create(Object.getPrototypeOf(this)), { ctx: null, muted: false, _takes: this._takes,
+            _banks: this._banks, _voice: new Map(), _running: new Map(), _bursts: new Map(), _alone: new Map(), _sfxLast: new Map(), _view: { x: 0, width: 256 }, _wanted: [], _needed: this._needed, busy: () => false, fetched: () => {}, prepare: () => {} });
+    }
+
+    // Everything there is, unpacked. Only the tests want that.
+    async everything(...banks) {
+        this.prepare(...banks);
+        await Promise.all([...this._banks.values()].map((job) => job.here));
+        for (const takes of this._takes.values()) for (const take of takes) await this._unpack(take);
+    }
+
+    isRecorded(name) { return this._takes.has(HOW[name]?.like || name); }
+
+    // A package: the length of its list, the list (name -> [start, bytes, seconds] of each
+    // take), then the sounds one after the other.
+    async _fetchBank(bank) {
+        // A line that has died must not keep the pictures of later stages waiting for ever.
+        const patience = new AbortController(), late = setTimeout(() => patience.abort(), 90000);
+        const file = await fetch(`assets/sfx/${bank}.bank?${RELEASE}`, { priority: 'low', signal: patience.signal });
+        if (!file.ok) throw new Error(String(file.status));
+        const data = await file.arrayBuffer().finally(() => clearTimeout(late)), head = 4 + new DataView(data).getUint32(0, true);
+        const list = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, head - 4)));
+        for (const [name, takes] of Object.entries(list)) {
+            this._takes.set(name, takes.map(([at, bytes, seconds]) => ({ bank, seconds, packed: () => data.slice(head + at, head + at + bytes) })));
+        }
+        if (this._isNeeded(bank)) this._unpackShort(bank);
+    }
+
+    // Shots, steps and hits have to come at once. A long roar may take the few milliseconds
+    // it needs to be unpacked when it is played for the first time.
+    async _unpackShort(bank) {
+        const most = bank === 'common' ? 1.6 : 0.6;
+        for (const takes of this._takes.values()) {
+            for (const take of takes) {
+                if (!this._isNeeded(bank)) return;      // on to another stage meanwhile
+                if (take.bank === bank && take.seconds <= most) await this._unpack(take);
+            }
+        }
+    }
+
+    _unpack(take) {
+        // With callbacks, because older iPhones give no promise back.
+        return take.unpacking ||= new Promise((ok, no) => { this.ctx.decodeAudioData(take.packed(), ok, no)?.catch?.(no); }).then((sound) => {
+            take.from = startOf(sound);
+            take.sound = sound;
+        }).catch(() => { take.broken = true; });
+    }
+
+    // Plays the recording of an effect. False when there is none (yet).
+    _playRecorded(name, arg) {
+        const how = HOW[name] || {}, takes = this._takes.get(how.like || name);
+        if (!takes) return false;
+        const last = this._voice.get(name);
+        let i = Math.floor(Math.random() * takes.length);
+        if (takes.length > 1 && i === last?.i) i = (i + 1) % takes.length;     // never the same twice running
+        for (let n = 0; takes[i].broken; i = (i + 1) % takes.length) if (++n > takes.length) return false;
+        const take = takes[i], asked = this.ctx.currentTime, bus = this.sfxBus, from = this._from;
+        const play = () => {
+            if (how.loop) { this._keepRunning(name, how, take.sound, from, bus); return; }
+            const ctx = bus.context, t = ctx.currentTime, src = ctx.createBufferSource(), level = ctx.createGain();
+            src.buffer = take.sound;
+            src.playbackRate.value *= (how.pitch || 1) * (how.step && arg ? how.step ** arg : 1);
+            level.gain.value = how.gain ?? 1;
+            src.connect(level).connect(bus);
+            src.start(t, take.from);
+            // In a burst the end of a shot makes room for the next one.
+            if (how.over && last && last.level.context === ctx) last.level.gain.setTargetAtTime(0, t + 0.004, how.over);
+            this._voice.set(name, { i, level });
+        };
+        if (take.sound) play();
+        else this._unpack(take).then(() => { if (take.sound && this.ctx.currentTime - asked < 0.2) play(); });
+        // A blast far away does not push the music down as one next to him does.
+        if (how.duck) { const [attack, depth, hold, release] = how.duck; this.duck(attack, 1 - (1 - depth) * Math.min(1, from?.gain ?? 1), hold, release); }
+        if (how.after) this._thenTail(name, how.after, asked);
+        return true;
+    }
+
+    // What is heard when the firing stops: the echo of the burst.
+    _thenTail(name, [tail, pause, least], t) {
+        const run = this._bursts.get(name) || { shots: 0, last: 0 };
+        this._bursts.set(name, run);
+        run.shots = t - run.last < pause ? run.shots + 1 : 1;
+        run.last = t;
+        clearTimeout(run.timer);
+        run.timer = setTimeout(() => { if (run.shots >= least) this.sfx(tail); }, pause * 1000);
+    }
+
+    // A flame, a saw, a rotor: the game asks for it again and again while it is on. The first
+    // time starts the loop, every further time keeps it going. The file holds a little more
+    // than one round at both ends, so the seam does not depend on what a browser cuts off.
+    _keepRunning(name, how, sound, from, bus) {
+        const ctx = bus.context, t = ctx.currentTime, fade = how.fade || 0.2;
+        const gain = (how.gain ?? 1) * (from?.gain ?? 1) * (ctx.createStereoPanner ? Math.SQRT2 : 1);
+        const pan = Math.max(-1, Math.min(1, from?.pan ?? 0)), clear = 16000 * 0.05 ** Math.min(1, from?.dull || 0);
+        let r = this._running.get(name);
+        if (!r || r.src.context !== ctx || t >= r.end + fade) {
+            const src = ctx.createBufferSource(), near = ctx.createGain(), ends = ctx.createGain(), wall = ctx.createBiquadFilter();
+            const side = ctx.createStereoPanner?.(), out = from?.bus || bus;
+            src.buffer = sound;
+            src.loop = true;
+            src.loopStart = 0.1;
+            src.loopEnd = 0.1 + how.loop;
+            near.gain.value = gain;
+            wall.type = 'lowpass'; wall.Q.value = 0.4; wall.frequency.value = clear;
+            if (side) side.pan.value = pan;
+            src.connect(near).connect(wall).connect(ends);
+            if (side) ends.connect(side).connect(out); else ends.connect(out);
+            src.start(t, 0.1 + Math.random() * how.loop * 0.5);
+            r = { src, near, ends, side, wall, end: t, on: t, planned: 0, gain, pan, clear, heard: t };
+            src.onended = () => { for (const node of [near, wall, ends, side]) node?.disconnect(); if (this._running.get(name) === r) this._running.delete(name); };
+            this._running.set(name, r);
+            this._endLoop(r, fade);
+            // Not on top of the same sound that has just been played for another reason.
+            if (how.first && !(t - (this._sfxLast.get(how.first) ?? -9) < 0.3)) { this._sfxLast.set(how.first, t); this._playRecorded(how.first); }
+        }
+        // Two fires, one loop: the louder one is heard. And what stays as it is needs no event:
+        // they pile up, and some browsers go through all of them every time.
+        if (gain >= r.gain || t - r.heard > 0.12) {
+            const to = (param, value, was) => { if (Math.abs(value - was) > 0.02 * Math.max(Math.abs(was), 0.5)) param.setTargetAtTime(value, t, 0.03); };
+            to(r.near.gain, gain, r.gain);
+            to(r.wall.frequency, clear, r.clear);
+            if (r.side) to(r.side.pan, pan, r.pan);
+            Object.assign(r, { gain, pan, clear, heard: t });
+        }
+        const end = Math.max(t + how.hold, r.on + 0.03);
+        if (end - r.planned < how.hold * 0.15 && t < r.planned) { r.end = end; return; }      // the end is planned far enough ahead
+        // It may have begun to die away.
+        const now = t <= r.planned || !r.planned ? Math.min(1, (t - r.on) / 0.03) : Math.max(0, 1 - (t - r.planned) / fade);
+        life(r).cancelScheduledValues(t);
+        r.on = t - now * 0.03;
+        life(r).setValueAtTime(now, t);
+        if (now < 1) life(r).linearRampToValueAtTime(1, r.on + 0.03);
+        r.end = r.planned = Math.max(end, r.on + 0.03);
+        life(r).setValueAtTime(1, r.planned);
+        life(r).linearRampToValueAtTime(0, r.planned + fade);
+    }
+
+    // Stops a loop that nobody has asked for any more. Looked at from time to time instead of
+    // planned with every request: older iPhones allow a single stop() and throw at the second.
+    _endLoop(r, fade) {
+        const ctx = r.src.context, left = r.end + fade - ctx.currentTime;
+        if (r.end > r.on && left <= 0) { try { r.src.stop(); } catch { /* it has ended */ } return; }
+        setTimeout(() => this._endLoop(r, fade), Math.max(120, left * 1000 + 30));
     }
 
     _sfxDispatch(name, arg) {
+        if (this._playRecorded(name, arg)) return;
+        // Computed, because there is no recording or it has not arrived. A loop that is only a
+        // single long sound when it is computed must not be piled up,
+        const { alone } = HOW[name] || {}, now = this.ctx.currentTime;
+        if (alone) {
+            if (now - (this._alone.get(name) ?? -99) < alone) return;
+            this._alone.set(name, now);
+        }
+        // and some are so thin that they need a push to be heard at all.
+        if (WEAK[name] && !this._pushed) {
+            const bus = this.sfxBus, push = this.ctx.createGain();
+            push.gain.value = WEAK[name];
+            push.connect(bus);
+            this.sfxBus = push;
+            this._pushed = true;
+            try { return this._sfxDispatch(name, arg); } finally { this.sfxBus = bus; this._pushed = false; setTimeout(() => push.disconnect(), 4000); }
+        }
         const t = this.ctx.currentTime;
         switch (name) {
             // R251: MG — sharper rifle bark. Higher crack (5000 -> 6200) for
@@ -570,6 +844,8 @@ class Audio {
             case 'electricalSpark': return this._electricalSpark(t);
             case 'metalCreak':     return this._metalCreak(t);
             default:
+                // Recorded only: the nearest computed one, or nothing ('').
+                if (name in INSTEAD) return INSTEAD[name] ? this._sfxDispatch(INSTEAD[name], arg) : undefined;
                 // R593: the switch above has ~130 cases and historically grew
                 // with silent gaps — names referenced in gameplay code but
                 // never wired here just fell through and produced NO sound
@@ -2771,6 +3047,9 @@ class Audio {
         if (!this._duckGain) return;
         const t = this.ctx.currentTime;
         const g = this._duckGain.gain;
+        // A softer blast does not lift what a louder one is holding down.
+        if (this._ducked && t < this._ducked.until && depth > this._ducked.depth) return;
+        this._ducked = { depth, until: t + attackS + holdS };
         try {
             g.cancelScheduledValues(t);
             g.setValueAtTime(g.value, t);

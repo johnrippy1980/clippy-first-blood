@@ -89,6 +89,7 @@ class SpriteSet {
         this._idleQueue = [];        // fetched ahead of time
         this._active = 0;
         this._activeIdle = 0;
+        this.wait = () => false;     // hold back what is fetched ahead of time? Set by the game
         this.images = new LoadedImages((name) => this._miss(name));   // frameName -> HTMLImageElement
         this.dims = new Map();       // frameName -> {w, h}
         // frameName -> body-core horizontal offset (logical px) measured from
@@ -316,10 +317,15 @@ class SpriteSet {
         return job.promise;
     }
 
+    resume() { this._pump(); }
+
+    // Is a picture being fetched that somebody is waiting for?
+    get busy() { return this._active > 0 || this._queue.length > 0; }
+
     _pump() {
         while (this._active < LANES && this._queue.length) this._run(this._queue.shift());
         // Ahead of time: the next stage before the ones after it.
-        while (!this._queue.length && this._idleQueue.length) {
+        while (!this._queue.length && this._idleQueue.length && !this.wait()) {
             const soon = this._idleQueue.findIndex((j) => !j.later);
             if (this._activeIdle >= (soon < 0 ? LATER_LANES : IDLE_LANES)) break;
             this._run(this._idleQueue.splice(Math.max(0, soon), 1)[0]);

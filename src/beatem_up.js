@@ -272,15 +272,27 @@ export class BeatEmUp {
         return best || this.players[0];
     }
 
+    // ==== sound ====
+    // From where on the street it comes: the side of the picture he is on, softer towards
+    // the edge and beyond it.
+    _heard(name, who, gain = 1) { audio.sfxFrom(name, who.x + who.w / 2, gain); }
+
+    // In duo the second fighter is the gorilla: other feet, another voice.
+    _isBonzi(p) { return this.duo && p.pIdx === 1; }
+
     // R307 / R361 — ambient layer helpers
     _tickAmbience() {
         if (!this._outdoors) return;        // no storm in a closed room
+        if (this.t % 7 === 0) audio.sfx('fireLoop');
         this._lightningCooldown--;
         if (this._lightningCooldown <= 0) {
             this._lightningT = 18;
             this._lightningCooldown = 280 + (Math.random() * 400) | 0;
+            this._thunderT ||= 350;
         }
         if (this._lightningT > 0) this._lightningT--;
+        // Most of a second after the flash, and then not again for five.
+        if (this._thunderT > 0 && --this._thunderT === 300) audio.sfx('thunderRoll');
     }
 
     _drawLightning(ctx) {
@@ -310,6 +322,10 @@ export class BeatEmUp {
             this._spawnEnemy(spawn);
         }
         this.waveSpawned = true;
+        // One of the men shouts from the side they come from; a boss has a signal of his own.
+        // Not here: the first wave is placed before its stage is on the screen.
+        const man = !wave.spawns.some(s => s.isBoss) && wave.spawns.find(s => s.type === 'scavenger' || s.type === 'brawler');
+        this._shout = man ? { t: 12, side: man.side } : null;
     }
 
     _spawnEnemy({ type, side = 'right', depth = null, x = null, isBoss = false, name = null, hpMul = 1, wMul = 1, hMul = 1, isMechaPhase1 = false, isMechaPhase2 = false }) {
@@ -364,6 +380,9 @@ export class BeatEmUp {
             // sprite for phase 2). Plumbed from level wave specs.
             isMechaPhase1,
             isMechaPhase2,
+            // How he sounds: a machine, or the man in the suit with his burning chair
+            steel: type === 'drone' || type === 'helicopter' || isMechaPhase1,
+            suit: type === 'brawler' && this.spriteKeys.brawler === 'r729_ballmer',
         };
         this.enemies.push(e);
         if (isBoss) {
@@ -373,6 +392,7 @@ export class BeatEmUp {
             // CRTRON intro (R567i). Reads as a real "BOSS APPROACHING" beat
             // instead of a silent enemy spawn.
             audio.sfx?.('bossSpotted');
+            audio.setMusicIntensity?.('high');      // the music steps back, as in every other boss fight
             this._bossNameplateT = 90;
             this._bossNameplateLabel = (name || (type || '').toUpperCase()).toUpperCase();
         }
@@ -406,6 +426,7 @@ export class BeatEmUp {
             if (this._slowMoSkip) return;
         }
         this.t++;
+        audio.look(this.scroll);
         // R567j: BOSS APPROACHING nameplate countdown
         if (this._bossNameplateT > 0) this._bossNameplateT--;
         // R307: ambient particles/lights tick every frame regardless of phase
@@ -417,12 +438,21 @@ export class BeatEmUp {
         if (this.game._ambientProps) {
             this.game._ambientProps.update();
             for (const p of this.game._ambientProps.props) {
-                if (p._struck) { p._struck = false; this.game.camera.shake?.(3); }
+                if (p._struck) { p._struck = false; this.game.camera.shake?.(3); }      // its thunder: ambient_props.js
             }
+        }
+        // A beaten hero: his body reaches the street, and alone he is back a moment later.
+        for (const p of this.players) {
+            if (!(p._fallT > 0)) continue;
+            p._fallT--;
+            if (p._fallT === 44) audio.sfxFrom('bodyFall', p._fallX);
+            if (p._fallT === 0 && !this.duo && p.lives >= 0) audio.sfx('respawn');
         }
         if (this.phase === 'clear') {
             this.clearT++;
             this._tickAftermath();
+            // With the title, as on the platform stages
+            if (this.clearT === 60) audio.sfx(this._boss ? 'bossDefeated' : 'stageClear');
             const autoNext = this.data.nextStage;
             // R365: stage 22 (Mecha-Gates final beat-em-up) used to sit
             // forever on the clear screen — no nextStage and the engine
@@ -513,6 +543,10 @@ export class BeatEmUp {
         } else {
             this._hbTick = 0;
         }
+        if (this._shout && --this._shout.t <= 0) {
+            audio.sfxFrom('waveShout', this.scroll + (this._shout.side === 'left' ? 0 : GAME.W));
+            this._shout = null;
+        }
         this._tickPickups();
         this._tickBullets();
         this._tickEnemies();
@@ -525,6 +559,7 @@ export class BeatEmUp {
             if (this.waveIdx >= (this.data.waves?.length || 0)) {
                 this.phase = 'clear';
                 this.clearT = 0;
+                audio.setMusicIntensity?.('normal');
                 // R706: roll this clear into runStats/achievements. The
                 // engine routes straight to STAGE_CARD (never through
                 // _onStageClear), so stages 7/20/22 were never credited —
@@ -538,7 +573,6 @@ export class BeatEmUp {
                                                   (STREET_TOP + STREET_BOTTOM) / 2);
                     const side = p.x + p.w / 2 - this.scroll > GAME.W - 60 ? -1 : p.x - this.scroll < 40 ? 1 : p.facing;
                     this._meleeGunPickup = { x: p.x + p.w / 2 + side * 30, y: p.y + p.h, pIdx: p.pIdx };
-                    audio.sfx?.('attract');
                 }
             } else {
                 // R379: auto-spawn next wave if EITHER (a) there are no
@@ -574,19 +608,24 @@ export class BeatEmUp {
             if (p.airY > 0) {
                 p.airVy += 0.32;
                 p.airY = Math.max(0, p.airY - p.airVy);
-                if (!p.airY) p.airVy = 0;
+                if (!p.airY) { p.airVy = 0; this._landed(p); }
             }
         }
         const g = this._meleeGunPickup;
+        if (g && this.clearT === 14) audio.sfxFrom('gunDrop', g.x);     // that is when it hits the ground
         if (g && this.clearT === 48) {
             this._meleeGunPickup = null;
             const p = this.players[g.pIdx];
             p._armed = true;
             particles.floatingText(Math.max(60, Math.min(GAME.W - 60, p.x + p.w / 2 - this.scroll)), p.y - 6,
                 'BACK IN BUSINESS.', '#ffe070', 90, -0.15, 1);
-            audio.sfx?.('pickup');
-            audio.sfx?.('mgCharged');
+            this._heard('pickup_mg', p);
         }
+    }
+
+    _landed(p) {
+        if (this._isBonzi(p)) this._heard('gorillaLand', p, 0.6);
+        else this._heard('land', p);
     }
 
     // R707: parameterized on (player, input source) so duo ticks P1 on
@@ -597,12 +636,13 @@ export class BeatEmUp {
         p._latePress = null;
         const pressed = a => src.isPressed(a) || !!late?.has(a);
         // R418: rage tick + 1.5× movement boost
-        if (p.rageFrames > 0) p.rageFrames--;
+        if (p.rageFrames > 0 && --p.rageFrames === 0 && p.pIdx !== 1) audio.sfx('rageEnd');       // he can be hurt again
         const rageMul = (p.rageFrames > 0 ? 1.5 : 1) * relicSpeed(p);
         p.vx = ax.x * PLAYER_SPEED_X * rageMul;
         // R409: depth-axis (y) movement only when grounded — once you
         // jump you commit to your current depth row until landing.
         p.vy = (p.airY <= 0) ? ax.y * PLAYER_SPEED_Y * rageMul : 0;
+        const x0 = p.x, y0 = p.y;
         p.x += p.vx;
         p.y += p.vy;
         // R409: jump physics. Z = jump (matches global keymap).
@@ -610,6 +650,7 @@ export class BeatEmUp {
         if (p.airY <= 0 && pressed('jump')) {
             p.airVy = -4.4;
             p.airY = 0.01;   // unstick from ground so airborne checks pass
+            this._heard(this._isBonzi(p) ? 'stepWood' : 'jump', p);     // the jump has Clippy's wire in it
         }
         if (p.airY > 0) {
             p.airVy += 0.32;
@@ -617,6 +658,7 @@ export class BeatEmUp {
             if (p.airY <= 0) {
                 p.airY = 0;
                 p.airVy = 0;
+                this._landed(p);
             }
         }
         // R331: clamp p.x in WORLD coords. p.x is now world-x, not
@@ -630,6 +672,10 @@ export class BeatEmUp {
         if (p.x > worldRight) p.x = worldRight;
         if (p.y < PLAYER_FAR_Y) p.y = PLAYER_FAR_Y;
         if (p.y > STREET_BOTTOM - p.h) p.y = STREET_BOTTOM - p.h;
+        // His steps, one for every 14 ticks in which he really gets on
+        const walks = p.airY <= 0 && Math.abs(p.x - x0) + Math.abs(p.y - y0) > 0.3;
+        p._stepT = walks ? (p._stepT || 0) + 1 : 0;
+        if (p._stepT % 14 === 4) this._heard(this._isBonzi(p) ? 'stepWood' : this._outdoors ? 'step' : 'stepCarpet', p);
         // R331: scroll the camera forward when the player crosses 60% of
         // the screen, BUT only if the current wave is cleared (no
         // surviving enemies). The lock turns the scene into a series of
@@ -729,8 +775,9 @@ export class BeatEmUp {
             _rotSpeed: p.facing * 0.25,
             _gravity: 0.18,
             _damage: 2,
+            _floor: p.y + p.h,    // where it would come down (only heard)
         });
-        audio.sfx?.(isChair ? 'crateBreak' : 'grenadeThrow');
+        this._heard(isChair ? 'whiff' : 'grenadeThrow', p);
     }
 
     // R516: melee attack — context-sensitive based on movement state.
@@ -762,7 +809,7 @@ export class BeatEmUp {
         // Hit detection — check all enemies in the attack arc
         const px = p.x + p.w / 2;
         const py = (p.y - (p.airY || 0)) + p.h / 2;
-        let hitAny = false;
+        let hitAny = false, onFlesh = false, onSteel = false;
         for (const e of this.enemies) {
             if (!e.alive || e._isPlayer) continue;
             const ex = e.x + e.w / 2;
@@ -793,19 +840,22 @@ export class BeatEmUp {
             this._meleeImpacts = this._meleeImpacts || [];
             this._meleeImpacts.push({ x: (px + ex) / 2 + p.facing * 6 - this.scroll, y: (py + ey) / 2, age: 0, color: hitColor });
             hitAny = true;
+            if (e.steel) onSteel = true; else onFlesh = true;
             if (e.hp <= 0) {
                 this._fell(e, Math.sign(dx) || p.facing);
                 this._creditKill(e, p.pIdx);
-            }
+            } else this._groan(e);
         }
         // Audio + hitstop
+        const isHeavy = kind === 'hook' || kind === 'roundhouse', fist = px + p.facing * 14;
         if (hitAny) {
             // R566i: dedicated melee impact synths. Jab/cross use the meaty
             // `punch` thud; hook/roundhouse use the heavier `kick` (deeper
             // sub + bone-crack snap). Was reusing `hit`/`bossHit` which
             // were generic — heavy strikes now feel actually heavy.
-            const isHeavy = kind === 'hook' || kind === 'roundhouse';
-            audio.sfx(isHeavy ? 'kick' : 'punch');
+            const ape = this.duo && p.pIdx === 1;
+            if (onFlesh) audio.sfxFrom(ape ? (isHeavy ? 'gorillaKick' : 'gorillaPunch') : isHeavy ? 'kick' : 'punch', fist);
+            if (onSteel) audio.sfxFrom(isHeavy ? 'kickMetal' : 'punchMetal', fist);
             this._hitStopFrames = Math.max(this._hitStopFrames || 0, isHeavy ? 4 : 2);
             // R563: combo readout above the player — players couldn't see
             // they were chaining a 3-hit jab→cross→hook combo. Now: floating
@@ -820,8 +870,16 @@ export class BeatEmUp {
                 pIdx: p.pIdx || 0,   // R707: draw above the puncher
             };
         } else {
-            audio.sfx('jump'); // whiff — quick whoosh
+            audio.sfxFrom('whiff', fist, isHeavy ? 1 : 0.8);
         }
+    }
+
+    // A man who is hit and stays up. The big ones take dozens of blows, so he has to draw
+    // breath in between.
+    _groan(e) {
+        if (e.steel || this.t - (e._groanT ?? -99) < 45) return;
+        e._groanT = this.t;
+        this._heard(e.type === 'brawler' ? 'painBig' : 'painHuman', e);
     }
 
     _fire(p, src = input) {
@@ -884,6 +942,11 @@ export class BeatEmUp {
                 this.bullets.splice(i, 1);
                 continue;
             }
+            // Thrown and nobody hit: it lands on the floor
+            if (b._debris && !b._landed && b.y > b._floor) {
+                b._landed = true;
+                audio.sfxFrom(b._isChair ? 'chairCrash' : 'rubbleHit', b.x, 0.6);
+            }
             // Bullet vs enemy — use a band-test on y so the bullet only
             // hits enemies in the same "depth row" the player aimed at
             // (matches genre expectation: you can't shoot diagonally
@@ -896,6 +959,7 @@ export class BeatEmUp {
                     this._lightUp(e);
                     e._sore = 14;
                     this.bullets.splice(i, 1);
+                    if (b._debris) this._heard(b._isChair ? 'chairCrash' : 'rubbleHit', e);
                     if (e.hp <= 0) {
                         this._fell(e, Math.sign(b.vx) || 1);
                         this._creditKill(e, b._pIdx);
@@ -906,7 +970,9 @@ export class BeatEmUp {
                             this.game?.camera?.shake?.(8);
                         }
                     } else {
-                        audio.sfx('hit');
+                        if (!b._debris) this._heard(e.steel ? 'bulletMetal' : 'hit', e);
+                        // Whom the next two shots will kill only cries out when he dies
+                        if (b._debris || e.hp > 2) this._groan(e);
                     }
                     break;
                 }
@@ -950,9 +1016,9 @@ export class BeatEmUp {
             // R566i: bone-crack finisher SFX on 4x combos —
             // wet body crunch + sharp bone snap. Sells the
             // brutality of a 5+ hit chain ending an enemy.
-            if (multiplier >= 4) audio.sfx?.('bone_crack');
+            // Under fists, not bullets, and machines have no bones.
+            if (multiplier >= 4 && this.meleeMode && !e.steel) this._heard('bone_crack', e);
         }
-        audio.sfx('enemyDie');
     }
 
     // Hit: one flash, then an even light for as long as more hits land (hitLight).
@@ -967,9 +1033,16 @@ export class BeatEmUp {
         e.deathT = 0;
         e.fallDir = dir;
         const x = e.x + e.w / 2, y = e.y + e.h / 2;
-        if (e.type === 'drone') this._explosion(x, y);
-        else if (e.type === 'helicopter') for (const d of [-34, 0, 30]) this._explosion(x + d, y + Math.abs(d) / 4 - 14);
-        else if (e.isMechaPhase1) for (const [dx, dy] of [[0, -20], [-22, 6], [20, 14]]) this._explosion(x + dx, y + dy);
+        if (e.type === 'drone') {
+            this._explosion(x, y);
+            this._heard('breakMachine', e);
+        } else if (e.type === 'helicopter') {
+            for (const d of [-34, 0, 30]) this._explosion(x + d, y + Math.abs(d) / 4 - 14);
+            this._heard('chopperCrash', e);
+        } else if (e.isMechaPhase1) {
+            for (const [dx, dy] of [[0, -20], [-22, 6], [20, 14]]) this._explosion(x + dx, y + dy);
+            this._heard('mechCollapse', e);
+        } else this._heard(e.suit ? 'painHuman' : 'enemyDie', e);       // the suit is only beaten
     }
 
     // R522: the beaten only count how long they have been lying there; past DOWN_T
@@ -981,6 +1054,9 @@ export class BeatEmUp {
         if ((e.type === 'helicopter' || e.isMechaPhase1) && t < 26 && t % 7 === 3) {
             this._explosion(e.x + e.w / 2 + (t * 13 % 50) - 25, this._footY(e) - 20 - (t * 7 % 45));
         }
+        // As _drawBeaten shows it: the suit stumbles off, the others come down after their flight.
+        if (e.suit && t === 14) this._heard('bossRun', e);
+        if (!e.suit && !e.steel && t === 16) this._heard('land', e);
     }
 
     _tickEnemies() {
@@ -1015,6 +1091,12 @@ export class BeatEmUp {
                 e.x += (dx / dist) * e.speed;
                 if (!e.isFlying) e.y += (dy / dist) * e.speed;
             }
+            // The mech's foot comes down when his walk goes back to its first picture (_enemyFrame)
+            const stride = Math.floor((e._animT || 0) / 24);
+            if (e.isMechaPhase1 && stride !== (e._stride ??= stride)) {
+                e._stride = stride;
+                if (Math.abs(e.x - e._wasX) + Math.abs(e.y - e._wasY) > 0.05) this._heard('mechStep', e);
+            }
             // Attack
             if (e.attackCD > 0) e.attackCD--;
             // Coming into range starts a wind-up, so the rear-back pose is seen
@@ -1029,11 +1111,19 @@ export class BeatEmUp {
             const mecha = e.isMechaPhase1 || e.isMechaPhase2;
             if (mecha && onScreen) {
                 e._patternCD = (e._patternCD ?? 70) - 1;
-                if (e._patternCD === WINDUP) audio.sfx?.('bossChargeTell');
+                if (e._patternCD === WINDUP) this._heard(e.steel ? 'bossChargeTell' : 'humanWindup', e);
             }
             if ((mecha && e._patternCD <= WINDUP) ||
                 (e.type === 'brawler' && inRange && e.attackCD <= WINDUP)) {
                 e.hitFlash = Math.max(e.hitFlash, 2);
+            }
+            // A blow is heard before it lands: the burning chair as it goes up, an arm eight
+            // ticks ahead, which its grunt and rush of air need to reach their loudest.
+            if (inRange && e.suit && e.attackCD === WINDUP && !(this.t - e._swungT < 40)) {
+                e._swungT = this.t;
+                this._heard('chairSwing', e);
+            } else if (inRange && !e.suit && e.fireRange <= 30 && e.attackCD === 8 && !(mecha && e._patternCD <= 8)) {
+                this._heard(e.steel ? 'grenadeThrow' : e.type === 'brawler' ? 'bruteAttack' : 'enemyAttack', e);
             }
             if (e.attackCD <= 0 && onScreen) {
                 // R413: MECHA-GATES phase 1 boss — gatling spray attack
@@ -1057,7 +1147,7 @@ export class BeatEmUp {
                             _lift: 26,
                         });
                     }
-                    audio.sfx('enemyShoot');
+                    this._heard('mechVolley', e);
                     // R414: villain bark — random phase-1 taunt
                     this._barkBoss(e, PHASE1_BARKS);
                 }
@@ -1083,7 +1173,7 @@ export class BeatEmUp {
                             _lift: 12,
                         });
                     }
-                    audio.sfx('enemyShoot');
+                    this._heard('boss_gates_fire', e);      // the same man, the same discs
                     // R414: villain bark — random phase-2 taunt
                     this._barkBoss(e, PHASE2_BARKS);
                 }
@@ -1105,10 +1195,17 @@ export class BeatEmUp {
                             life: 180,
                             damage: e.damage,
                         });
-                        audio.sfx('enemyShoot');
+                        this._heard('enemyShoot', e);
                     }
                 }
             }
+        }
+        // Whatever hovers is heard for as long as it does. A loop has one voice, so of
+        // several drones it is the one nearest to the middle of the picture.
+        if (this.t % 7 === 0) for (const [type, loop] of [['helicopter', 'chopper'], ['drone', 'droneHum']]) {
+            const off = (e) => Math.abs(e.x + e.w / 2 - this.scroll - GAME.W / 2);
+            const near = this.enemies.filter(e => e.alive && e.type === type).sort((a, b) => off(a) - off(b))[0];
+            if (near) this._heard(loop, near);
         }
         // Drop dead enemies from collision pool after a brief delay so the
         // particle burst can play; we keep them in array until next wave check.
@@ -1146,7 +1243,7 @@ export class BeatEmUp {
                 const pdy = b.y - (pw.y + pw.h / 2);
                 const d2 = pdx * pdx + pdy * pdy;
                 if (b._prevD2 != null && d2 > b._prevD2 && b._prevD2 < 16 * 16) {
-                    audio.sfx?.('whizz');
+                    audio.sfxFrom('whizz', b.x);
                     this._whizzCooldown = 18;
                     b._whizzPlayed = true;
                 }
@@ -1186,6 +1283,7 @@ export class BeatEmUp {
                 p.y + p.h >= attacker.y && p.y <= attacker.y + attacker.h) {
                 // The red light on the edge points at him (drawHurtEdge)
                 this._lastHitAngle = Math.atan2(attacker.y + attacker.h / 2 - p.y - p.h / 2, attacker.x + attacker.w / 2 - p.x - p.w / 2);
+                this._heard(attacker.suit ? 'chairCrash' : attacker.steel ? 'punchMetal' : 'punch', p, 0.7);
                 this._hitPlayer(dmg, p);
                 return;
             }
@@ -1197,6 +1295,7 @@ export class BeatEmUp {
         if (p.rageFrames > 0) {
             p.iframes = Math.max(p.iframes, 12);
             particles.spawn?.(p.x, p.y, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, 12, '#ff8060', 2, 0);
+            this._heard('ricochet', p, 0.5);
             return;
         }
         dmg = relicHurt(p, dmg);
@@ -1208,7 +1307,7 @@ export class BeatEmUp {
         // engine wrote before (engine clears would have granted the medal
         // for free once R706 started crediting them).
         if (this.game) this.game.stageStats.damageTaken += dmg;
-        audio.sfx('playerHit');
+        this._heard(this._isBonzi(p) ? 'gorillaHurt' : 'playerHit', p);
         // R456: arm directional damage indicator
         this._damageIndicatorT = 30;
         // R707: duo deaths route to the down/revive path (shared lives);
@@ -1225,8 +1324,8 @@ export class BeatEmUp {
     _triggerRage(p = this.player) {
         p.rageFrames = p.rageMaxFrames;
         p.rageUsedThisStage = true;
-        audio.sfx?.('powerup');
-        audio.sfx?.('explosion');
+        audio.sfxAt('powerup', 0.5);
+        this._heard(this._isBonzi(p) ? 'bonziTagIn' : 'rageRoar', p);      // he drums on his chest
         // Floats are drawn with no camera here, so they need a screen position.
         const sx = p.x + p.w / 2 - this.scroll;
         particles.floatingText?.(sx, p.y - 12, 'RAGE!!', '#ff3030', 70, -0.35, 1.4);
@@ -1254,6 +1353,9 @@ export class BeatEmUp {
 
     _onPlayerDeath() {
         this._leaveBody(this.player);
+        audio.sfx('playerDeath');
+        this.player._fallT = 72;            // _drawBody lays him down after 28 to 30 ticks, see update()
+        this.player._fallX = this._body.x;
         this.player.lives--;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
         if (this.game) this.game.totalDeaths++;   // and the run's own count
@@ -1288,6 +1390,9 @@ export class BeatEmUp {
             // CARRY ON counts every partner death, matching _tickDuoDeaths
             if (g.coopStageStats) g.coopStageStats.partnerDeathsThisStage++;
         }
+        audio.sfx('playerDeath');
+        if (this._isBonzi(p)) this._heard('gorillaDie', p);     // the fall of his body is in it
+        else { p._fallT = 56; p._fallX = p.x + p.w / 2; }
         p.rageFrames = 0;
         if (g && g.sharedLives > 0) {
             g.sharedLives--;
@@ -1309,6 +1414,7 @@ export class BeatEmUp {
                 other.y < pl.y + pl.h + 6 && other.y + other.h > pl.y - 6;
             pl._duoReviveBoost = touching;
             pl._duoDownT = Math.max(0, pl._duoDownT - (touching ? 4 : 1));
+            if (touching && (pl._duoDownT & 63) < 4) audio.sfxAt('heartbeat', 0.5);     // he is coming round
             if (pl._duoDownT === 0) {
                 // R705: only credit the touch-revive achievements when the
                 // partner was on the body at the finishing frame.
@@ -1648,7 +1754,7 @@ export class BeatEmUp {
         if (!this._meleeIntroShown) {
             this._meleeIntroShown = true;
             this._meleeBarkT = 180;
-            audio.sfx?.('comboBreak');
+            audio.sfx?.('gunJam');
         }
         if (this._meleeBarkT > 0) {
             this._meleeBarkT--;

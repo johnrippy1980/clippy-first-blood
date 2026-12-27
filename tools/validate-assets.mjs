@@ -71,6 +71,46 @@ for (const m of tracks.matchAll(/^\s*(?:'([^']+)'|(\w+))\s*:\s*'([^']+)'/gm)) {
 }
 if (!trackCount) problems.push('found no FILE_TRACKS in src/audio.js');
 
+// Recorded effects: what lies in the packages, what the game knows about them, and what it
+// plays as long as they have not arrived.
+const { HOW, INSTEAD, WEAK, PACKAGE } = await load('src/recorded.js');
+const recipes = JSON.parse(readFileSync(resolve(root, 'tools/sounds.json'), 'utf8'));
+const computed = new Set([...readFileSync(resolve(root, 'src/audio.js'), 'utf8').matchAll(/^\s+case\s+'(\w+)'/gm)].map((m) => m[1]));
+const recorded = new Set();
+for (const bank of new Set([...Object.values(recipes).map((r) => r.bank), ...Object.values(PACKAGE)])) {
+    const file = `assets/sfx/${bank}.bank`;
+    need(file, 'the recorded effects');
+    if (!existsSync(resolve(root, file))) continue;
+    const data = readFileSync(resolve(root, file)), head = 4 + data.readUInt32LE(0);
+    for (const [name, takes] of Object.entries(JSON.parse(data.subarray(4, head)))) {
+        recorded.add(name);
+        if (recipes[name]?.bank !== bank || recipes[name].takes.length !== takes.length) problems.push(`${file} and tools/sounds.json disagree about '${name}': run python3 tools/make-sounds.py`);
+        if (takes.some(([at, bytes]) => head + at + bytes > data.length)) problems.push(`${file} is cut off at '${name}'`);
+        if (!computed.has(name) && !(name in INSTEAD)) problems.push(`the recorded effect '${name}' has no substitute in INSTEAD (src/recorded.js)`);
+    }
+}
+for (const name of Object.keys(recipes)) if (!recorded.has(name)) problems.push(`tools/sounds.json has '${name}', which is in no package: run python3 tools/make-sounds.py`);
+for (const [name, how] of Object.entries(HOW)) {
+    for (const other of [how.like || name, how.first, how.after?.[0]]) if (other && !recorded.has(other)) problems.push(`HOW.${name} (src/recorded.js) names '${other}', which is not recorded`);
+    if (how.loop && how.loop !== recipes[how.like || name]?.loop) problems.push(`HOW.${name}: the loop is ${recipes[how.like || name]?.loop} s long, not ${how.loop}`);
+}
+for (const [name, other] of Object.entries(INSTEAD)) if (other && !computed.has(other)) problems.push(`INSTEAD.${name} names '${other}', which audio.js does not compute`);
+for (const name of Object.keys(WEAK)) if (!computed.has(name)) problems.push(`WEAK names '${name}', which audio.js does not compute`);
+// Every effect the code asks for by name.
+for (const f of listing('src')) {
+    if (!f.endsWith('.js') || f === 'src/audio.js' || f === 'src/recorded.js') continue;
+    const code = readFileSync(resolve(root, f), 'utf8');
+    for (const m of code.matchAll(/\b(?:sfx|sfxAt|sfxFrom|_heard|hush)\??\.?\(/g)) {
+        // The first argument, up to its comma: a name, or a choice between names.
+        let end = m.index + m[0].length, deep = 0;
+        for (; end < code.length && (deep || !/[,)]/.test(code[end])); end++) deep += /[([]/.test(code[end]) - /[)\]]/.test(code[end]);
+        const first = code.slice(m.index + m[0].length, end);
+        for (const [, name] of first.matchAll(/(?<![=!]==?\s*)'(\w+)'(?!\s*\+)/g)) {
+            if (!computed.has(name) && !(name in INSTEAD)) problems.push(`${f} plays '${name}', which does not exist`);
+        }
+    }
+}
+
 // Paintings: each master needs its encoded copy.
 if (existsSync(resolve(root, 'sourceart'))) {
     for (const f of listing('sourceart', 'assets')) {

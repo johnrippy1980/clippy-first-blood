@@ -11,6 +11,7 @@ import { input, input2, isDuoActive, setDuoActive,
          REBINDABLE_ACTIONS, keysForAction, rebindKey, resetKeyBindings,
          PAD_REBINDABLE_ACTIONS, rebindPadButton, resetPadBindings } from './input.js';
 import { audio } from './audio.js';
+import { PACKAGE } from './recorded.js';
 import { particles } from './particles.js';
 import { Camera } from './camera.js';
 import { Level, STAGE_LOADERS } from './level.js';
@@ -374,6 +375,16 @@ const STAGE_CARD_KEYS = {
     27: 'card_serverroom',
 };
 
+// The painted scenes that come up between two stages (_extraCards). The music is off there.
+const CARD_SOUND = {
+    card_ballmer_escapes: 'bossRun', card_gates_escapes: 'bossRun',
+    card_doom_arc_intro: 'metalCreak', card_doom_arc_outro: 'windHowl',
+    card_chopper_horizon: 'chopperFlyover',
+    card_chopper_crash: 'bossEntrance',      // the mech climbs out of the burning wreck
+    card_mecha_victory: 'thunderRoll',
+};
+const CARD_BURNS = new Set(['card_chopper_crash', 'card_mecha_victory']);
+
 // Where a stage's painting hangs behind its intro: rows from the top, and for two of
 // them where it begins from the left and how large it is. Without an entry it starts
 // right below the upper bar; where Clippy is in it, he should be seen, not just his
@@ -688,10 +699,13 @@ export class Game {
         // do without its painting, and shows it once it does arrive.
         await (everything ? title : Promise.race([title, new Promise((ok) => { setTimeout(ok, 25000); })]));
         this.assetsReady = true;
-        window.addEventListener('online', () => { sprites.retryFailed(); audio.retryMusic(); leaderboard.sendPending(); });
+        window.addEventListener('online', () => { sprites.retryFailed(); audio.retryMusic(); audio.retrySounds(); leaderboard.sendPending(); });
         leaderboard.sendPending();   // runs that could not be posted last time
         if (everything) return;
-        // While the title is up: the intro, then the stage they will play.
+        // While the title is up: the intro, then the stage they will play. Then the sounds.
+        audio.busy = () => sprites.busy;
+        sprites.wait = () => audio.fetching;      // pictures of later stages can wait for them
+        audio.fetched = () => sprites.resume();
         sprites.load([...STORY_ART, ...stageArt(1)]);
         if (this.unlockedStage > 1) sprites.load(stageArt(this._furthestStage()), { idle: true });
     }
@@ -829,7 +843,8 @@ export class Game {
         if (!this.bossPractice.active && (this.scene === SCENE.PLAY || this.scene === SCENE.PAUSE)) {
             this.parallax.update(
                 this.player ? this.player.x + this.player.w / 2 : null,
-                this.player ? this.player.y : null
+                this.player ? this.player.y : null,
+                this.scene === SCENE.PLAY
             );
             // Owl hoot freezes nearby enemies — load-bearing ambient
             if (this.parallax.pendingHoots && this.enemies) {
@@ -854,7 +869,7 @@ export class Game {
                 if (inLab && !this._pipelineCineStarted) {
                     this._pipelineCineStarted = true;
                     this._pipelineCineT = 0;
-                    audio.sfx?.('climbRung');   // descending footstep cue
+                    audio.sfx?.('labDescent');  // the stairs and the door behind him, as long as the blackout
                 }
                 if (this._pipelineCineT != null) {
                     this._pipelineCineT++;
@@ -862,16 +877,12 @@ export class Game {
                     for (const p of fighters) p.vx = 0;
                     // Stage occurs over 90 frames:
                     //   0-30  fade to black
-                    //   30-60 swap bg + hold (during which we play another
-                    //          footstep + descending sfx beat)
+                    //   30-60 swap bg + hold
                     //   60-90 fade back up in the lab
                     if (this._pipelineCineT === 30) {
                         // Swap painted bg at the midpoint of the fade so the
                         // player never sees the swap mid-frame.
                         this.parallax.setBgKey(wantKey);
-                    }
-                    if (this._pipelineCineT === 45) {
-                        audio.sfx?.('respawn');  // arrival chime
                     }
                     if (this._pipelineCineT >= 90) {
                         this._pipelineCineT = null;  // done; resume normal play
@@ -1762,6 +1773,7 @@ export class Game {
             audio.sfx('select');
             this.storyPage++;
             this.storyTimer = 0;
+            if (this.storyPage === 2) audio.sfx('carBomb');     // story_bomb
             if (this.storyPage >= STORY_PAGES.length) {
                 this._startStage(1);
             }
@@ -1978,6 +1990,8 @@ export class Game {
     // dedicated `story_bonzi_realize` / `story_bonzi_teamup` backdrops.
     _tickBonziDefeat() {
         this.storyTimer++;
+        // Rain and wind in the wrecked room; there is no music here.
+        if (this.storyTimer % 10 === 1) audio.sfx('stormRoom');
         if (input.isPressed('pause')) {
             // Skip-all: fast-forward to the post-cinematic state.
             audio.sfx('select');
@@ -1996,12 +2010,16 @@ export class Game {
             audio.sfx('select');
             this.storyPage++;
             this.storyTimer = 0;
+            if (this.storyPage === BONZI_DEFEAT_PAGES.length - 1) audio.sfx('secretFound');     // CO-OP MODE UNLOCKED
             if (this.storyPage >= BONZI_DEFEAT_PAGES.length) {
                 this._finishBonziDefeat();
             }
         }
     }
     _finishBonziDefeat() {
+        // The blasts of his defeat belong to the fight. They were still waiting, and blew the
+        // new partner up on the results screen.
+        this._clearBursts = [];
         // Land on the stage-clear summary screen so the player gets their
         // normal cleared-stage payoff after the cinematic. The achievement
         // unlock banner for NEW MANAGEMENT is already queued in _onStageClear.
@@ -2428,7 +2446,8 @@ export class Game {
         if (sighting?.type === 'appeared') {
             achievements.stats.bonziSightings = Math.min(999, (achievements.stats.bonziSightings || 0) + 1);
             achievements._save();
-        }
+            audio.sfxFrom('gorillaChuckle', sighting.x);
+        } else if (sighting?.type === 'landed') audio.sfxFrom('gorillaLand', sighting.x, 0.5);
         // Boss triggers, death, clears and cameos must settle before a tip
         // can be marked learned; otherwise it could be hidden before draw.
         this.weaponGuidance.update(this._weaponGuideContext());
@@ -2654,6 +2673,7 @@ export class Game {
         // momentum from the moment of tag.
         incoming.vx = 0;
         incoming.vy = 0;
+        incoming._droppingIn = true;        // see _tickSwapAnim: heard when he lands in the picture
         // R568b: incoming gets brief i-frames during the drop-in to
         // prevent insta-death if landing on a bullet or hazard.
         incoming.iFrames = Math.max(incoming.iFrames, 60);
@@ -2687,7 +2707,6 @@ export class Game {
         } else {
             audio.sfx?.('clippyTagIn');    // Clippy "let's go" beep
         }
-        audio.sfx?.('select');     // generic UI confirm under the voice
     }
 
     // R618: BANANA BARRAGE tiers. Bonzi's tag-in attack grows as the player
@@ -2791,6 +2810,7 @@ export class Game {
         }
         particles.shockRing?.(cx, cy, 10, 14, '#ffd83a');
         this.camera?.shake?.(3);
+        audio.sfxFrom('gorillaStomp', cx);
     }
 
     // R568b: tick the swap-in animation. Transition from 'out' to 'in'
@@ -2802,6 +2822,11 @@ export class Game {
             // Outgoing has saluted + faded; transition to 'in' phase.
             this._swapAnimPhase = 'in';
             this._swapOutPlayer = null;
+        }
+        // He comes down with the flash (_drawSwapIncoming). player.js cannot tell: it stands still.
+        if (this._swapAnimT === 12) {
+            this.player._droppingIn = false;
+            audio.sfxFrom(this.player.character === 'bonzi' ? 'gorillaLand' : 'land', this.player.x + this.player.w / 2);
         }
         if (this._swapAnimT <= 0) {
             this._swapAnimT = 0;
@@ -3304,6 +3329,7 @@ export class Game {
                 this.camera.follow(lead, lead.facing);
             }
             this.camera.update();
+            audio.look(this.camera.viewX);
         } else {
             this.enemies.update(this.level, lead, mate);
             this.pickups.update(this.level, lead, mate);
@@ -3319,6 +3345,7 @@ export class Game {
                 this.camera.follow(lead, lead.facing);
             }
             this.camera.update();
+            audio.look(this.camera.viewX);
         }
         // R698: duo leash — hard-clamp both live players into the horizontal
         // view so a runaway can't push their partner off-screen (classic
@@ -3367,6 +3394,11 @@ export class Game {
         // Stage 4 blacks out where its mini-boss waits. Hold the card until it lifts.
         if (!this._bossEntrance || this._pipelineCineT != null) return;
         this._bossEntrance.age++;
+        // A mini-boss is heard as his name comes up, from where he stands: half a boss.
+        if (this._bossEntrance.isMini && this._bossEntrance.age === 1) {
+            const m = this.enemies.activeMiniBoss();
+            if (m) audio.sfxFrom('bossEntrance', m.x + m.w / 2, 0.8);
+        }
         const dur = this._bossEntrance.isMini ? 80 : 120;
         if (this._bossEntrance.age >= dur) this._bossEntrance = null;
     }
@@ -3450,6 +3482,7 @@ export class Game {
         this._keyWarnCD = 120;
         particles.floatingText?.(this.player.x + this.player.w / 2,
             this.player.textY(), 'FIND THE EXIT KEY', '#ffd45c', 90, -0.3, 1);
+        audio.sfx('doorLocked');
     }
 
     // Stage-clear gate: fires if the (real) boss is dead, or the player
@@ -3546,7 +3579,7 @@ export class Game {
                             '#ff6080', 60, -0.4, 1,
                         );
                     }
-                    audio.sfx?.('hurt');
+                    audio.sfxFrom('doorLocked', exitPl.x + exitPl.w / 2);
                 }
                 return;
             }
@@ -3646,6 +3679,7 @@ export class Game {
             if (touching && (this.stageTime & 7) === 0) {
                 particles.dust(pl.x + pl.w / 2, pl.y + pl.h - 2);
             }
+            if (touching && (this.stageTime & 15) === 0) audio.sfxAt('heartbeat', 0.5);     // he is coming round
             if (pl._duoDownT === 0) {
                 // R705: credit a touch-revive only when the partner was on
                 // the body at the finishing frame — the passive countdown
@@ -4193,7 +4227,7 @@ export class Game {
         if (intro.age < holdAt || intro.released) {
             intro.age++;
             if (villain && intro.age === 20) audio.sfx('bossEntrance');
-            if (!villain && intro.age === 12) audio.sfx('pounceStab');
+            if (!villain && intro.age === 12) audio.sfx('gunCock');
         }
         if (intro.age >= endAt) {
             if (villain) {
@@ -6074,6 +6108,9 @@ export class Game {
         // the fade, and its next tick started a stage in place of the ending.
         if (this.transition > 0) return;
         this.storyTimer++;
+        const scene = this._extraCards?.[0];
+        if (this.storyTimer === 1 && CARD_SOUND[scene]) audio.sfx(CARD_SOUND[scene]);
+        if (this.storyTimer % 10 === 1 && CARD_BURNS.has(scene)) audio.sfx('fireLoop');
         if (this.storyTimer > 240 || (this.storyTimer > 40 && ['shoot', 'jump', 'start'].some(a => input.isPressed(a)))) {
             audio.sfx('select');
             // R281: extra-cards queue lets stage transitions chain multiple
@@ -6667,7 +6704,6 @@ export class Game {
             // strictly limited.
             m._noPhase2 = true;
         }
-        audio.sfx('bossHit');
         this.camera.shake(6);
         this._triggerBossEntrance(true);
     }
@@ -6727,7 +6763,7 @@ export class Game {
                 particles.shockRing(e.x + e.w / 2, e.y + e.h / 2, 24, 16, '#ffe070');
                 e.alive = false;
                 e.hp = 0;
-                audio.sfx('bossHit');
+                audio.sfxFrom('explode', e.x + e.w / 2, 0.8);
             }
         }
         // R334: chase bosses (HELICOPTER) skip the cinematic intro —
@@ -7086,7 +7122,7 @@ export class Game {
         e.spawnCd = 0;
         e.state = 'active';
         e.bannerT = 90;
-        audio.sfx('bossEntrance');
+        audio.sfx('waveHorn');
         this.camera.shake(3);
     }
     _tickEndlessWaves() {
@@ -7325,10 +7361,9 @@ export class Game {
     // fully wired this.boss yet at the moment we trigger.
     _triggerBossEntrance(isMini = false, afterCard = false) {
         this._bossEntrance = { age: 0, isMini, shown: afterCard ? 55 : isMini ? 70 : 90 };
-        // Full boss gets the heavy entrance roar; mini-boss stays on the
-        // smaller bossHit cue so the two arrivals stay tonally distinct.
-        if (!isMini) audio.sfx('bossEntrance');
-        else audio.sfx('bossHit');
+        // The heavy roar of a boss, softer when his card has just played it. A mini-boss is
+        // heard when his name comes up (_tickPlayAdvanceBossEntrance).
+        if (!isMini) audio.sfxAt('bossEntrance', afterCard ? 0.5 : 1);
     }
 
     // R315+R318: shared safe-spawn helper. Given a desired (x,y) in world
@@ -7538,6 +7573,8 @@ export class Game {
         this._bossIntro = null;
         this._lastBossPhase = null;
         const data = STAGE_LOADERS[n]();
+        const engine = data.fpsMode ? 'fps' : data.beatMode ? 'beat' : data.doomMode ? 'doom' : data.turretMode ? 'turret' : 'platform';
+        audio.prepare('common', PACKAGE[engine], (this.coopMode || n === 26) && 'gorilla', 'world');
         // R384: init ambient prop manager early so FPS + beat-em-up modes
         // also get atmospheric layers (embers, lightning, drips, fog).
         // Previously only platformer mode received this — beat stages got
@@ -7896,22 +7933,24 @@ export class Game {
         audio.setMusicIntensity?.('normal');
         // R281: bossEscapes stages (e.g. Board Room — Ballmer flees) skip
         // the explosion burst payoff. Boss "escaping" shouldn't read as
-        // "boss exploding into chunks." Play a softer thump + small camera
+        // "boss exploding into chunks." His running feet + a small camera
         // shake instead.
         const stg = STAGES[this.currentStage];
         if (stg?.bossEscapes) {
-            audio.sfx('land');
             this.camera.shake?.(3);
             this._clearBursts = [];
             this._lastBossPos = null;
         } else if (this._lastBossPos) {
-            audio.sfx('explode');
             this._clearBursts = [];
             const bx = this._lastBossPos.x;
             const by = this._lastBossPos.y;
+            // Each boss has an end of his own (enemies.js), these are only the blasts around
+            // him: one now and two of the eight, or it is mush. Bonzi's story goes on at once.
+            if (this.currentStage !== 26) audio.sfxFrom('explode', bx, 0.7);
             for (let i = 0; i < 8; i++) {
                 this._clearBursts.push({
                     fireAt: i * 5,
+                    heard: i === 3 || i === 6,
                     x: bx + (Math.random() - 0.5) * 40,
                     y: by + (Math.random() - 0.5) * 30,
                 });
@@ -8369,11 +8408,16 @@ export class Game {
                 const b = this._clearBursts[i];
                 if (this.storyTimer >= b.fireAt) {
                     particles.explosion(b.x, b.y);
-                    audio.sfx('explode');
+                    if (b.heard) audio.sfxFrom('explode', b.x, 0.4);
                     this._clearBursts.splice(i, 1);
                 }
             }
         }
+        // On the panel, which counts from tick 95: the medals one after the other
+        // (_drawStageClearMedals), and the rank as it lands (_drawStageClearStats).
+        const panelT = this.storyTimer - 95, medal = { 81: 'noDamage', 91: 'allKills', 101: 'secret' }[panelT];
+        if (medal && this.stageStats.medals?.[medal] && awardableMedals(this.currentStage)[medal]) audio.sfxAt('pickup', 0.6);
+        if (panelT === 82) audio.sfx('rankStamp');
         // Block input until panel is in place + stats started populating
         if (this.storyTimer > 130 && (input.isPressed('shoot') || input.isPressed('jump') || input.isPressed('start'))) {
             this._clearScheduled = false;
@@ -8813,7 +8857,7 @@ export class Game {
         const startX = GAME.W / 2 - (slotW * 3) / 2 + slotW / 2;
         for (let i = 0; i < labels.length; i++) {
             const med = labels[i];
-            if (!med.on) continue;
+            if (!med.on || panelT <= 80 + i * 10) continue;     // each with its chime, see _tickStageClear
             const cx = startX + i * slotW;
             const earned = med.earned;
             ctx.fillStyle = earned ? '#a07028' : '#202028';
@@ -8923,6 +8967,7 @@ export class Game {
         // count once the screen could be read and they have been let go, or after
         // three seconds of it. Enter, which nobody hammers in a fight, always works.
         const age = this._gameOverT = (this._gameOverT || 0) + 1;   // storyTimer still runs from before an engine stage
+        if (age === 1) audio.sfx('gameOver');
         const still = this._stillFiring(age) && age < 180;
         const chosen = !still && age >= READABLE && (input.isPressed('shoot') || input.isPressed('jump'));
         this.gameOverCountdown = null;
@@ -9088,6 +9133,8 @@ export class Game {
             this._postGameToastFired = true;
             this._postGameNews = true;
         }
+        // Bonzi has climbed in at the lower left (_drawGameComplete)
+        if (this.storyTimer === ENDING_ALONE + 85 && achievements.stats.bonziDefeated) audio.sfxAt('bonziTagIn', 0.5, -0.5);
         // Leaderboard submit — fires once, on a clean (non-warped) campaign
         // clear that has a minted run id. Best-effort: never blocks the
         // cinematic. A verified toast appears if the server accepts the run.

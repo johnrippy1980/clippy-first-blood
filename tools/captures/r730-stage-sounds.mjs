@@ -77,25 +77,27 @@ const doom = await page.evaluate(async () => {
     p.weaponIdx = 0; e._pendingSwitch = 2; tick(2); r.swap = names();
     put(0); e._damagePlayer(1); r.hurt = names();
     put(0); p.lives = 2; e._damagePlayer(99); r.death = names();
-    // Every name exists in the mixer.
+    // Every name exists in the mixer, or since R732 as a recording.
+    const { INSTEAD } = await import('/src/recorded.js');
     const src = await (await fetch('/src/audio.js')).text(); const known = new Set([...src.matchAll(/^\s+case\s+'([a-zA-Z0-9_]+)'/gm)].map((m) => m[1]));
     const asked = (await Promise.all(['doom_engine', 'doom_partner', 'fps_arena', 'turret_arena', 'player'].map(async (f) => [...(await (await fetch(`/src/${f}.js`)).text()).matchAll(/(?:sfx|sfxAt|_heard)(?:\?\.)?\(\s*(?:[^'(),]*\?\s*)?'([a-zA-Z0-9_]+)'/g)].map((m) => m[1])))).flat();
-    r.unknown = [...new Set(asked)].filter((n) => !known.has(n) && n !== 'pickup_' && n !== 'combo');
+    r.unknown = [...new Set(asked)].filter((n) => !known.has(n) && !(n in INSTEAD) && n !== 'pickup_' && n !== 'combo');
     return r;
 });
 const has = (list, ...want) => want.every((w) => list.includes(w));
 check('running is heard, five steps a second', doom.steps >= 4 && doom.steps <= 6, `${doom.steps} steps in a second`);
 check('but not against a wall', doom.wallSteps === 0, `${doom.wallSteps}`);
-check('shots are heard, and where they hit the wall', has(doom.wall, 'mg', 'bulletWall'), doom.wall.join(', '));
+// The names since R732: tools/captures/r732-corridor.mjs looks at them one by one.
+check('shots are heard, and where they hit the wall', has(doom.wall, 'mg') && doom.wall.some((n) => /^bullet/.test(n)), doom.wall.join(', '));
 check('sounds come from the side they are on', doom.right.pan > 0.5 && doom.left.pan < -0.5 && Math.abs(doom.ahead.pan) < 0.1, `right ${doom.right.pan.toFixed(2)}, left ${doom.left.pan.toFixed(2)}`);
 check('and are softer from afar', doom.near.gain > doom.ahead.gain && doom.ahead.gain > doom.far.gain && doom.gone === 0, [doom.near, doom.ahead, doom.far].map((x) => x.gain.toFixed(2)).join(' > '));
-check('clones walk and growl', has(doom.clone, 'stepMetal', 'enemyGrowl'), doom.clone.join(', '));
-check('they shoot, suffer and die with voices of their own', has(doom.cloneShot, 'enemyShoot') && has(doom.cloneHit, 'hit', 'enemyPain') && has(doom.cloneDies, 'enemyDie') && !doom.cloneDies.includes('hurt'), [doom.cloneShot, doom.cloneHit, doom.cloneDies].join(' | '));
-check('so does the boss', has(doom.bossShot, 'bossChargeTell', 'boss_spindler_fire') && has(doom.bossHit, 'bossHit'), [doom.bossShot, doom.bossHit].join(' | '));
-check('barrels go up with a bang', has(doom.barrel, 'rpgImpact', 'explode'), doom.barrel.join(', '));
+check('clones walk and growl', has(doom.clone, 'cloneStep', 'enemyGrowl'), doom.clone.join(', '));
+check('they shoot, suffer and die with voices of their own', has(doom.cloneShot, 'cloneSpit') && has(doom.cloneHit, 'hit', 'enemyPain') && has(doom.cloneDies, 'cloneDie') && !doom.cloneDies.includes('hurt'), [doom.cloneShot, doom.cloneHit, doom.cloneDies].join(' | '));
+check('so does the boss', has(doom.bossShot, 'uziRack', 'uziBurst') && has(doom.bossHit, 'hit', 'doctorPain'), [doom.bossShot, doom.bossHit].join(' | '));
+check('barrels go up with a bang', has(doom.barrel, 'explode'), doom.barrel.join(', '));
 check('everything picked up has its sound', Object.values(doom.items).every((l) => l.length), JSON.stringify(doom.items));
 check('each weapon has its own', doom.shotgun.includes('shotgun') && doom.saw >= 9 && doom.sawIdle >= 2 && has(doom.bfg, 'bfgCharge', 'bfgFire'), `saw ${doom.saw} bursts a second, idling ${doom.sawIdle}, ${[...new Set(doom.bfg)].join(', ')}`);
-check('an empty gun clicks, swapping is heard', has(doom.empty, 'hudLowAmmo') && has(doom.swap, 'hudWeaponCycle'), [doom.empty, doom.swap].join(' | '));
+check('an empty gun clicks, swapping is heard', has(doom.empty, 'grenadeFail') && has(doom.swap, 'hudWeaponCycle'), [doom.empty, doom.swap].join(' | '));
 check('being hit and dying are heard', has(doom.hurt, 'hurt') && has(doom.death, 'playerDeath'), [doom.hurt, doom.death].join(' | '));
 check('no stage asks for a sound that does not exist', !doom.unknown.length, doom.unknown.join(', '));
 

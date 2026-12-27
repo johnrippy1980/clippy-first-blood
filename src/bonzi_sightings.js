@@ -135,7 +135,8 @@ export class BonziSightings {
                 this._active = null;
                 return { type: 'finished' };
             }
-            return null;
+            // For the ear: with reduced motion he fades in and never drops.
+            return a.age === LAND_AT && !a.reducedMotion ? { type: 'landed', x: a.x } : null;
         }
         if (this._count >= RUN_CAP || this._visited.has(this._stage)
             || this._stageFrames < this._delay || this._safeFrames < 60
@@ -149,7 +150,7 @@ export class BonziSightings {
         this._active = { ...spot, age: 0, vy: 0, leaping: false,
             taunt: TAUNTS[Math.floor(this._random() * TAUNTS.length)],
             reducedMotion: !!c.reducedMotion };
-        return { type: 'appeared', count: this._count, taunt: this._active.taunt };
+        return { type: 'appeared', count: this._count, taunt: this._active.taunt, x: spot.x };
     }
 
     draw(ctx, c) {

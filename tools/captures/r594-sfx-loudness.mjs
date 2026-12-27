@@ -1,6 +1,6 @@
 // R594: offline-render loudness/clip analysis of EVERY synthesized SFX.
 //
-// The game has no audio files — all sound is built live in WebAudio (audio.js).
+// The effects are built live in WebAudio (audio.js), out of recordings where there are any.
 // So to measure "is the mix balanced? is anything clipping?" we can't inspect a
 // WAV; we have to RENDER the synth and analyze the resulting PCM. This drives
 // the real audio engine through an OfflineAudioContext (deterministic, no
@@ -34,6 +34,11 @@ const names = await page.evaluate(async () => {
     const src = await (await fetch('/src/audio.js?probe=' + Date.now())).text();
     const set = new Set();
     for (const m of src.matchAll(/^\s+case\s+'([a-zA-Z0-9_]+)'/gm)) set.add(m[1]);
+    // Since R732 most of them are recordings, and many exist only as recordings.
+    const A = window.__audio;
+    A.init();
+    await A.everything('common', 'platform', 'first', 'turret', 'corridor', 'brawler', 'gorilla', 'world');
+    for (const name of A._takes.keys()) set.add(name);
     return [...set];
 });
 
@@ -84,6 +89,7 @@ const measure = await page.evaluate(async (names) => {
 
             // --- RAW render: sfxBus straight to destination ---
             sfxBus.connect(octx.destination);
+            A._sfxLast.clear();      // every render starts at second 0
             A.sfx(name);
             const rawBuf = (await octx.startRendering()).getChannelData(0);
 
@@ -91,8 +97,7 @@ const measure = await page.evaluate(async (names) => {
             const octx2 = new OfflineAudioContext(1, SR * DUR, SR);
             const live = window.AudioContext;
             window.AudioContext = function () { return octx2; };
-            const game = Object.create(Object.getPrototypeOf(A));
-            Object.assign(game, { ctx: null, muted: false });
+            const game = A.twin();
             try { game.init(); game.setSfxVolume(1); game.setMasterVolume(1); } finally { window.AudioContext = live; }
             game.sfx(name);
             const outBuf = (await octx2.startRendering()).getChannelData(0);
@@ -153,4 +158,7 @@ if (failed.length) {
     failed.forEach(([n, v]) => console.log(`  ${n}: ${v.err}`));
 }
 if (errors.length) { console.log('\nPAGE ERRORS:', errors.length); errors.forEach(e => console.log('  ' + e)); }
+// It passed once with 58 recordings that had not been unpacked and measured as nothing.
+const mute = rows.filter(([, v]) => !isFinite(v.raw.peakDb) || !isFinite(v.out.peakDb)).map(([n]) => n);
+if (mute.length || failed.length) { console.log(`\nFAILED: silent: ${mute.join(', ') || 'none'}; not rendered: ${failed.map(([n]) => n).join(', ') || 'none'}`); process.exit(1); }
 console.log('\nDONE');

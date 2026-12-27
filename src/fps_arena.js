@@ -63,6 +63,13 @@ const BARRIER_PERIOD = 110;       // electric barrier cycle (on/off)
 const BARRIER_ON_FRAMES = 20;
 const BARRIER_HALF_H = 10;        // half the height of the painted band
 
+// What the painted floors of the four rooms sound like under boots
+const FLOORS = {
+    boardroom: ['stepCarpet', 'stepCarpet', 'stepCarpet', 'stepCarpet'],
+    keynote: ['stepCarpet', 'stepCarpet', 'step', 'step'],
+    sewer: ['stepWet', 'stepMetal', 'stepMetal', 'stepMetal'],
+};
+
 const SHIELD_HP   = 4;
 const CORE_HP     = 30;
 const CORE_FIRE_PERIOD = 60;
@@ -74,6 +81,9 @@ function depthX(originX, t) {
     // Linear interp from vanishing point to the entity's anchor x at depth 1.
     return VANISH_X + (originX - VANISH_X) * t;
 }
+// And how loud: a little softer from the far end. Much softer, and his own held fire would
+// cover what he hits there and who shoots at him.
+const near = (t) => 0.7 + 0.3 * t;
 // The runners and everything that hits them are reckoned on a flat floor that begins
 // at BACK_WALL_Y, but shown on the painted one of the room (_onFloor), where they are
 // bigger at the far end.
@@ -158,24 +168,17 @@ export class FpsArena {
             shield: 'lab_shield',
             core:   'lab_core',
         }, stageData.spriteKeys || {});
-        // R273: per-stage SFX overrides for enemy fire / boss attacks. Lab
-        // defaults to differentiated weapon voices (R566i); office stage
-        // uses themed mechanical sounds (typewriter, faxRing, etc).
+        // R273: per-stage SFX overrides. The defaults are the lab's (stage 19): a gun
+        // turret, a pistol, the doctor's syringes, and creatures that are no men.
         this.sfxKeys = Object.assign({
-            // R566i: differentiated FPS enemy weapon voices. Was all
-            // 3 enemies sharing `enemyShoot` (a single thin gunshot
-            // variant), which made it impossible to tell what was
-            // shooting at you. Now: turret = mechanical pulse-cannon
-            // with capacitor whine, grunt = snappy small-caliber pistol,
-            // core (boss) = wall-shaking cannon with resonant tail.
             turretFire: 'enemyTurret',
+            gruntStart: 'enemySpot',
             gruntFire:  'enemyGrunt',
+            gruntDie:   'cloneDie',
             coreFire:   'enemyCore',
         }, stageData.sfxKeys || {});
-        // R273: ambient hum looper. Office stage sets a per-stage ambient
-        // SFX key (e.g. 'fluorescent') that re-triggers every ~1.5s.
+        // R273: what never stops in this stage (lamps, a crowd), see _ambience
         this.ambientKey = stageData.ambientKey || null;
-        this.ambientT = 0;
         // R307→R308: atmospheric particle pool — drifting embers/sparks/haze
         // across the corridor. Per-stage spec; INDOOR corridors get either
         // null (no embers) or a soft indoor variant (dust motes / stage haze).
@@ -289,6 +292,7 @@ export class FpsArena {
                 // R567j: boss-approach telegraph — same pattern as turret
                 // CRTRON intro (R567i).
                 audio.sfx?.('bossSpotted');
+                audio.setMusicIntensity?.('high');     // the music steps back, as for every boss
                 this._bossNameplateT = 90;
                 this._bossNameplateLabel = (this.data.bossDisplayName || 'CORE').toUpperCase();
                 const radius = 28;
@@ -494,17 +498,11 @@ export class FpsArena {
             this.game._ambientProps.update();
             for (const p of this.game._ambientProps.props) {
                 if (p._struck) { p._struck = false; this.game.camera.shake?.(3); }
+                // 7: the very tick in which a drop splashes
+                if (p.kind === 'drip' && p.splashT === 7) this._heard('waterDrip', p.x, 0.5);
             }
         }
-        // R273: ambient SFX looper (office fluorescent hum, etc.) — fires
-        // the configured ambient key every ~1.2s so the buzz feels continuous.
-        if (this.ambientKey) {
-            this.ambientT--;
-            if (this.ambientT <= 0) {
-                audio.sfx(this.ambientKey);
-                this.ambientT = 75;   // ~1.25s at 60fps
-            }
-        }
+        this._ambience();
         if (this.phase === 'clear') {
             this.clearT = (this.clearT || 0) + 1;
             this._windDown();
@@ -541,6 +539,7 @@ export class FpsArena {
         }
         if (this.phase === 'advance') {
             this.advanceT++;
+            if (this.advanceT === 12) audio.sfx?.('roomOpen');     // after the bang that cleared the room
             this._tickPlayers();         // players still strafe during dolly
             this._tickBullets();
             this._tickEnemyBullets();    // residual shots
@@ -567,7 +566,6 @@ export class FpsArena {
             if (this._segmentClear()) {
                 this.phase = 'advance';
                 this.advanceT = 0;
-                audio.sfx('bossEntrance');
             }
         } else if (this.phase === 'bossEntry') {
             this._tickBossEntry();
@@ -599,19 +597,26 @@ export class FpsArena {
     // The stage is won: shots fly on, a jump comes down, and the boss goes up in
     // several blasts instead of freezing in the first.
     _windDown() {
+        if (this.clearT === 1 && this.sfxKeys.arrive) audio.sfx?.(this.sfxKeys.arrive);
         this._tickBullets();
         this._tickShake();
         for (const p of this.players) {
             p._moving = false;
             if (p._hurtT > 0) p._hurtT--;
-            if (p.y >= RAIL_Y - PLAYER_H) continue;
+            if (p.y >= RAIL_Y - PLAYER_H) {
+                // Through a door he runs on while the picture goes dark
+                if (!this.core && p._duoDownT == null) this._step(p, 14);
+                continue;
+            }
             p.vy = (p.vy || 0) + 0.32;
             p.y = Math.min(RAIL_Y - PLAYER_H, p.y + p.vy);
         }
         const c = this.core;
         if (c && this.clearT <= 36 && this.clearT % 9 === 0) {
             particles.explosion(c.x + (Math.random() - 0.5) * c.w, c.y + (Math.random() - 0.5) * c.h, '#ffa040', 22);
+            audio.sfxAt?.('explode', 0.6);         // softer than his scream
         }
+        if (c && this.clearT === 46) audio.sfx?.('bossDefeated');       // once the blasts are over
     }
 
     // R709: tick every living player against their own input device;
@@ -646,19 +651,39 @@ export class FpsArena {
     // From where on the screen a sound comes, -1 to 1.
     _side(x) { return Math.max(-1, Math.min(1, x / GAME.W * 2 - 1)) * 0.8; }
 
+    // A sound from the place x on the screen
+    _heard(name, x, gain = 1) { audio.sfxAt?.(name, gain, this._side(x)); }
+
+    // What never stops: loops, so they are asked for again and again (recorded.js, hold).
+    _ambience() {
+        audio.look?.(0);
+        if (this.ambientKey !== 'crowdMurmur') {
+            // Lamps. Often enough for the half speed after a boss kill, and no oftener: until the
+            // recording is there each call computes 1.2 s of hum, and those would pile up.
+            if (this.ambientKey && this.t % 50 === 1) audio.sfx?.(this.ambientKey);
+            return;
+        }
+        // The crowd waits behind the last curtain: a whisper through the walls, nearer with
+        // every room, and it swells when he steps out in front of it. It was cut as a whisper,
+        // so out there it is louder than 1.
+        const out = (this.doorT || 0) / 180 + (this.phase === 'clear' ? this.clearT / 120 : 0);
+        if (this.t % 15 === 1) audio.sfxAt?.('crowdMurmur', 0.25 + this.segment * 0.12 + out * 1.2);
+    }
+
+    _floor() { return FLOORS[this.data.theme]?.[this.segment] || 'step'; }
+
     _step(p, every = 11) {
         p._stepT = (p._stepT || 0) + 1;
         if (p._stepT < every) return;
         p._stepT = 0;
         p._foot = -(p._foot || 1);
-        const floor = { boardroom: 'stepCarpet', sewer: 'stepMetal' }[this.data.theme] || 'step';
-        audio.sfxAt?.(floor, 4.5, this._side(p.x + p.w / 2) + p._foot * 0.12);
+        audio.sfxAt?.(this._floor(), 1, this._side(p.x + p.w / 2) + p._foot * 0.12);
     }
 
     _tickPlayer(p = this.player, src = input) {
         const ax = src.axis();
         // R418: rage tick + 1.5× movement
-        if (p.rageFrames > 0) p.rageFrames--;
+        if (p.rageFrames > 0 && --p.rageFrames === 0 && p.pIdx !== 1) audio.sfx?.('rageEnd');      // he can be hurt again
         const rageMul = p.rageFrames > 0 ? 1.5 : 1;
         p.x += ax.x * PLAYER_SPEED * rageMul * relicSpeed(p);
         if (p.x < PLAYER_X_MIN) p.x = PLAYER_X_MIN;
@@ -680,18 +705,20 @@ export class FpsArena {
             p.y = RAIL_Y - PLAYER_H;
             p.vy = 0;
             p.jumpsLeft = 2;
-            if (p._moving || this.phase === 'advance') this._step(p, this.phase === 'advance' ? 14 : 11);
+            // Between rooms and towards the door he runs by himself
+            const goes = this.phase === 'advance' || this.phase === 'doorApproach';
+            if (p._moving || goes) this._step(p, goes ? 14 : 11);
         }
         if (src.isPressed && src.isPressed('jump') && p.jumpsLeft > 0) {
             // First jump: full hop. Second: shorter (double-jump).
             p.vy = (p.jumpsLeft === 2) ? -5.5 : -4.0;
             p.jumpsLeft--;
-            audio.sfx?.('jump');
+            this._heard('jump', p.x + p.w / 2);
         }
         p.vy += 0.32;   // gravity
         p.y += p.vy;
         if (p.y > RAIL_Y - PLAYER_H) {
-            if (p.vy > 1.5) audio.sfxAt?.('land', 1, this._side(p.x + p.w / 2));
+            if (p.vy > 1.5) this._heard('land', p.x + p.w / 2);
             p.y = RAIL_Y - PLAYER_H;
             p.vy = 0;
             p.jumpsLeft = 2;
@@ -748,10 +775,10 @@ export class FpsArena {
                     if (t.hp <= 0) {
                         t.alive = false;
                         this._scoreKill(1000, tx + t.w / 2, ty, b._pIdx || 0);
-                        audio.sfx('bossHit');
+                        this._heard('bossHit', tx + t.w / 2, near(t.t));
                         this._explosion(tx + t.w / 2, ty + t.h / 2, '#ff6020');
                     } else {
-                        audio.sfx('hit');
+                        this._heard('bulletMetal', tx + t.w / 2, 0.9);
                     }
                     break;
                 }
@@ -775,10 +802,10 @@ export class FpsArena {
                         // Where he is seen: on the painted floor, see _onFloor
                         const at = this._runnerY(tt) - 12 * runnerScale(tt);
                         this._scoreKill(750, gx + gw / 2, at - gh / 2, b._pIdx || 0);
-                        audio.sfx('enemyDie');
+                        this._heard(this.sfxKeys.gruntDie, gx + gw / 2, near(tt));
                         this._explosion(gx + gw / 2, at, '#a8c060', tt < 0.5 ? 0.5 : 1);
                     } else {
-                        audio.sfx('hit');
+                        this._heard('hit', gx + gw / 2, 0.85 + 0.15 * tt);
                     }
                     break;
                 }
@@ -799,10 +826,10 @@ export class FpsArena {
                         if (s.hp <= 0) {
                             s.alive = false;
                             this._scoreKill(1500, sx, sy, b._pIdx || 0);
-                            audio.sfx('bossHit');
+                            this._heard('orbBreak', sx + 5);
                             this._explosion(sx + 5, sy + 5, '#a060ff');
                         } else {
-                            audio.sfx('hit');
+                            this._heard('bulletMetal', sx + 5, 0.9);
                         }
                         break;
                     }
@@ -839,8 +866,10 @@ export class FpsArena {
                                         (b._pIdx === 1) ? 'bonzi' : 'clippy';
                                 }
                                 audio.sfx('bossDie');
+                                audio.setMusicIntensity?.('normal');
                                 // The first of several blasts, see _windDown. His last shots go with him.
                                 particles.explosion(c.x, c.y, '#ff60a0', 24);
+                                audio.sfxAt?.('explode', 0.6);
                                 for (const s of this.enemyBullets) particles.hitSpark(s.x, s.y, '#ffb060');
                                 this.enemyBullets.length = 0;
                                 this._shake(7, 26);
@@ -856,9 +885,15 @@ export class FpsArena {
                                 if (this.game) this.game._creditStageClear?.();
                             }
                         } else {
-                            audio.sfx('bossHit');
+                            // An old man, no machine. He cries out, but not ten times a second.
+                            this._heard('hit', c.x);
+                            if (!(this.t - c._criedT < 60)) { c._criedT = this.t; this._heard('doctorPain', c.x); }
                         }
                     }
+                } else if (!b.rang && Math.abs(b.x - this.core.x) <= this.core.w / 2 && Math.abs(b.y - this.core.y) <= this.core.h / 2) {
+                    // As long as an orb lives shots pass right through him, and nothing said why.
+                    b.rang = true;
+                    if (!(this.t - this._rangT < 15)) { this._rangT = this.t; this._heard('ricochet', this.core.x); }
                 }
             }
         }
@@ -892,7 +927,7 @@ export class FpsArena {
                 const pdy = b.y - (wp.y + wp.h / 2);
                 const d2 = pdx * pdx + pdy * pdy;
                 if (b._prevD2 != null && d2 > b._prevD2 && b._prevD2 < 16 * 16) {
-                    audio.sfx?.('whizz');
+                    audio.sfxAt?.('whizz', 1, pdx / 20);       // past this ear or the other
                     this._whizzCooldown = 18;
                     b._whizzPlayed = true;
                 }
@@ -909,6 +944,7 @@ export class FpsArena {
                     b.y >= p.y - hitH/2 && b.y <= p.y + p.h + hitH/2) {
                     // R465: bullet velocity angle for damage indicator
                     this._lastHitAngle = Math.atan2(b.vy || 0, b.vx || 0) + Math.PI;
+                    if (p.rageFrames > 0) this._heard('ricochet', b.x, 0.7);       // glances off him
                     this._damagePlayer(b.isChair ? 2 : 1, p);
                     this.enemyBullets.splice(i, 1);
                     break;
@@ -930,7 +966,8 @@ export class FpsArena {
         p._hurtT = HURT_FRAMES;
         // R706: report damage so the noDamage medal isn't free (see beatem_up)
         if (this.game) this.game.stageStats.damageTaken += dmg;
-        audio.sfx('playerHit');
+        // Bonzi is an ape and has a voice of his own
+        this._heard(p.pIdx !== 1 ? 'playerHit' : p.hp > 0 ? 'gorillaHurt' : 'gorillaDie', p.x + p.w / 2);
         // R465: arm directional damage indicator
         this._damageIndicatorT = 30;
         // R709: duo deaths route to the shared-lives down/revive path
@@ -945,7 +982,7 @@ export class FpsArena {
         p.rageFrames = p.rageMaxFrames;
         p.rageUsedThisStage = true;
         audio.sfx?.('powerup');
-        audio.sfx?.('explosion');
+        this._heard(p.pIdx === 1 ? 'bonziTagIn' : 'rageRoar', p.x + p.w / 2);      // the ape beats his chest
         particles.floatingText?.(p.x + p.w / 2, p.y - 14, 'RAGE!!', '#ff3030', 70, -0.35, 1.4);
         // R418b: bark so the player reads WHY they're invuln
         const bark = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
@@ -994,11 +1031,12 @@ export class FpsArena {
         achievements.countLifeDeath();   // R695: lifetime STATS counter
         if (this.game) this.game.totalDeaths++;   // and the run's own count
         this.enemyBullets = [];
+        audio.sfx?.('playerDeath');               // the last life is heard going, too
+        this._heard('bodyFall', this.player.x + this.player.w / 2);
         if (this.player.lives < 0) {
             this.game._fadeTo('gameOver');
             return;
         }
-        audio.sfx('playerHit');
         // What he was stays lying where he fell while the next life blinks in.
         this._fallen = { x: this.player.x + this.player.w / 2, at: this.t };
         this.player._hurtT = 0;
@@ -1023,6 +1061,8 @@ export class FpsArena {
             // CARRY ON counts every partner death, matching _tickDuoDeaths
             if (g.coopStageStats) g.coopStageStats.partnerDeathsThisStage++;
         }
+        audio.sfxAt?.('playerDeath', 0.5);       // half of the team, half as loud
+        if (p.pIdx !== 1) this._heard('bodyFall', p.x + p.w / 2);
         p.rageFrames = 0;
         if (g && g.sharedLives > 0) {
             g.sharedLives--;
@@ -1111,23 +1151,25 @@ export class FpsArena {
                 life: 240,
             });
         }
-        audio.sfx(this.sfxKeys.turretFire);
+        this._heard(this.sfxKeys.turretFire, cx, near(t.t));
     }
 
     _tickGrunts() {
-        for (const g of this.grunts) {
+        for (const [i, g] of this.grunts.entries()) {
             if (!g.alive) continue;
             if (g.hitFlash > 0) g.hitFlash--;
             if (g.muzzleT > 0) g.muzzleT--;
             g.runT++;
             if (g.runT < g.spawnDelay) continue;
+            // At first all are in the middle, so his cry comes from the side he will come up on
+            if (g.runT === Math.max(1, g.spawnDelay)) this._heard(this.sfxKeys.gruntStart, g.originX, 0.8);
             const tt = (g.runT - g.spawnDelay) / GRUNT_RUN_FRAMES;
             // Grunt reaches the player's rail and explodes (rushes player)
             if (tt >= 1) {
                 g.alive = false;
                 const cx = depthX(g.originX, 1);
                 particles.explosion(cx, RAIL_Y - 12, '#a8c060', 22);
-                audio.sfxAt?.('explode', 1.1, this._side(cx));
+                this._heard('explode', cx);
                 // Splash damage — R709: test EVERY living player, the
                 // blast doesn't care who it lands next to.
                 for (const p of this.players) {
@@ -1140,8 +1182,8 @@ export class FpsArena {
                 }
                 continue;
             }
-            // Heard coming before he is there
-            if (g.runT % 13 === 0) audio.sfxAt?.('step', 1 + tt * 6, this._side(depthX(g.originX, tt)));
+            // Heard coming before he is there. They do not run in step, or three would sound like one.
+            if ((g.runT + 4 * i) % 13 === 0) this._heard(this._floor(), depthX(g.originX, tt), 0.2 + 0.8 * tt);
             // Fire forward periodically
             g.fireT++;
             if (g.fireT >= GRUNT_FIRE_PERIOD) {
@@ -1160,7 +1202,7 @@ export class FpsArena {
                     isFloppy: !!this.data.gruntBulletAnimKey,
                     spinT: 0,
                 });
-                audio.sfx(this.sfxKeys.gruntFire);
+                this._heard(this.sfxKeys.gruntFire, cx, near(tt));
             }
         }
     }
@@ -1168,7 +1210,10 @@ export class FpsArena {
     _tickBarriers() {
         for (const b of this.barriers) {
             b.phase = (b.phase + 1) % BARRIER_PERIOD;
-            if (b.phase === 0) { b.pulses = (b.pulses || 0) + 1; audio.sfxAt?.('electricalSpark', 3); }
+            // The picture powers up for its last 27 ticks: the moment to get ready to jump. Warnings
+            // are louder than they were cut, or they would drown in his own held fire.
+            if (b.phase === BARRIER_PERIOD - 27) audio.sfx?.('barrierCharge');
+            if (b.phase === 0) { b.pulses = (b.pulses || 0) + 1; audio.sfxAt?.('electricalSpark', 2); }
             const on = b.phase < BARRIER_ON_FRAMES;
             if (!on) continue;
             // R350: electric laser ACTUALLY damages the player when their
@@ -1191,7 +1236,7 @@ export class FpsArena {
                     this._lastHitAngle = Math.PI / 2;                   // from below
                     this._damagePlayer(1, p);
                     if (p.hp !== before) {
-                        audio.sfx?.('thunder');
+                        this._heard('electrocute', p.x + p.w / 2);
                         particles.hitBurst(p.x + p.w / 2, p.y + p.h - 4, '#a0e0ff');
                         if (this._shake) this._shake(4, 12);
                     }
@@ -1202,6 +1247,7 @@ export class FpsArena {
 
     _tickBossEntry() {
         this.bossEntryT = (this.bossEntryT || 0) + 1;
+        if (this.bossEntryT === 30 && this.data.bossKind === 'SPINDLER') audio.sfx?.('doctorLaugh');       // his portrait slides in
         if (this.bossEntryT >= 90) {
             this.phase = 'boss';
         }

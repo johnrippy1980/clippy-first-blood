@@ -23,8 +23,9 @@ await page.goto('http://localhost:8765/?art=lazy', { waitUntil: 'domcontentloade
 await page.waitForFunction(() => window.__game && window.__game.scene === 'title', null, { timeout: 40000 });
 
 await page.evaluate(async () => {
-    const { input } = await import('/src/input.js');
+    const { input } = await import('/src/input.js'), { audio } = await import('/src/audio.js');
     const g = window.__game;
+    audio.muted = true;                              // sounds go by the real clock and would use up some of the luck
     let live = false;
     g.isShellModalOpen = () => !live;                // the real loop stands still
     // The same luck every run
@@ -123,6 +124,13 @@ await page.evaluate(async () => {
     };
 });
 
+// HOLD THE LINE stands still until these are there, so how fast they come would decide the fight.
+const pictures = () => page.evaluate(async () => {
+    const { sprites } = await import('/src/sprites.js');
+    window.__game._startStage(25);
+    for (let i = 0; i < 400 && !sprites.settled(['r729_crt_walk', 'r729_turret_gun']); i++) await new Promise((ok) => setTimeout(ok, 50));
+});
+
 const median = (rows, k) => rows.map((r) => r[k]).sort((a, b) => a - b)[rows.length >> 1];
 async function measure(stage, careless = false) {
     const rows = [];
@@ -157,6 +165,7 @@ for (const [stage, name, lives, low, high, longest] of [
     [23, 'BLOCK 11, the boss', 1, 2, 10, 25],
     [16, 'FLOOR 11, the boss', 2, 3, 18, 40],
 ]) {
+    if (stage === 25) await pictures();
     const r = await measure(stage);
     check(`${name} (${stage}): a careful player wins, but not for free`, r.wins >= Math.ceil(RUNS * 0.8)
         && r.lives <= lives && r.damage >= low && r.damage <= high && r.seconds <= longest, tale(r));

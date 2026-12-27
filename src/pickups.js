@@ -30,15 +30,17 @@ class Crate {
                     this.hitFlash = 4;
                     particles.hitSpark(b.x, b.y, '#a07050');
                     if (!b.piercing) player.bullets.splice(i, 1);
+                    if (b.homing) player._rocketBursts(b.x, b.y);
                     if (this.hp <= 0) {
                         this.alive = false;
                         particles.explosion(this.x + this.w / 2, this.y + this.h / 2, '#604030', 12);
-                        audio.sfx('explode');
+                        audio.sfxFrom('crateBreak', this.x + this.w / 2);
                         return this.drop;
                     }
                     // Per-hit wood thunk so the player feels hits land before the
-                    // crate breaks. Final hit is punctuated by 'explode' above.
-                    audio.sfx('crateHit');
+                    // crate breaks. Final hit is punctuated by 'crateBreak' above. Fire does
+                    // not knock.
+                    if (b.weapon !== 'FLAME') audio.sfxFrom('crateHit', this.x + this.w / 2);
                 }
             }
         }
@@ -91,6 +93,9 @@ class Crate {
 // name in a table of capitals.)
 const WALL_ROWS = [THEME.JUNGLE, THEME.BREAKROOM, THEME.SERVERROOM, THEME.SEWER, THEME.BOARDROOM,
     THEME.KEYNOTE, THEME.FOUNDER, THEME.CLOUD, THEME.REALITY, 'apocalypse'];
+// How a shot into it sounds, by the same rows: earth and planks are dull, racks ring, the
+// rest is stone.
+const WALL_HITS = ['bulletWood', '', 'bulletMetal', '', 'bulletWood', 'bulletWood', '', 'bulletMetal'];
 
 class BreakableWall {
     constructor(x, y, w, h, drop, theme) {
@@ -127,13 +132,14 @@ class BreakableWall {
                     this.cracks = Math.min(3, Math.floor((6 - this.hp) / 2));
                     particles.hitSpark(b.x, b.y, '#8a6850');
                     if (!b.piercing) player.bullets.splice(i, 1);
+                    if (b.homing) player._rocketBursts(b.x, b.y);
                     if (this.hp <= 0) {
                         this.alive = false;
                         particles.explosion(this.x + this.w / 2, this.y + this.h / 2, '#604030', 16);
-                        audio.sfx('explode');
+                        audio.sfxFrom('wallBreak', this.x + this.w / 2);
                         return this.drop;
                     }
-                    audio.sfx('crateHit');
+                    if (b.weapon !== 'FLAME') audio.sfxFrom(WALL_HITS[this.row] || 'bulletWall', this.x + this.w / 2);
                 }
             }
         }
@@ -230,7 +236,7 @@ class Pickup {
             }
             if (pull > 0 && !this._attracting) {
                 this._attracting = true;
-                audio.sfx('attract');
+                audio.sfxFrom('attract', this.x + this.w / 2);
             }
             if (pull > 0) {
                 // Probe the target tile before moving — don't drag a pickup

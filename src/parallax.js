@@ -29,6 +29,19 @@ const BG_KEY_FOR_THEME = {
     [THEME.SEWER]:      'bg_sewer',
 };
 
+// What a place sounds like under the music: `hum` for as long as he is there, `now` every
+// few seconds, each with how loud. The jungle has its owls and bats, the city its storm.
+const TUBES = ['fluorescent', 1], GEAR = ['serverHum', 0.7];
+const TONE = {
+    [THEME.BREAKROOM]:  { hum: TUBES },
+    [THEME.BOARDROOM]:  { hum: TUBES },
+    [THEME.SERVERROOM]: { hum: ['serverHum', 1] },
+    [THEME.KEYNOTE]:    { hum: GEAR },
+    [THEME.REALITY]:    { hum: GEAR },
+    [THEME.CLOUD]:      { hum: GEAR, now: ['windHowl', 0.8] },
+    [THEME.SEWER]:      { now: ['metalCreak', 0.7] },
+};
+
 export class Parallax {
     constructor() {
         this.theme = THEME.JUNGLE;
@@ -264,8 +277,11 @@ export class Parallax {
         if (this._lightningCooldown <= 0) {
             this._lightningT = 16;   // ~16-frame strike+fade
             this._lightningCooldown = s.minGap + Math.random() * (s.maxGap - s.minGap);
+            // The burning city has bolts as well, and its thunder with them: ambient_props.js.
+            if (this.theme === THEME.CLOUD) this._thunderIn = 40;
         }
         if (this._lightningT > 0) this._lightningT--;
+        if (this._thunderIn > 0 && --this._thunderIn === 0 && this._heard) audio.sfxAt('thunderRoll', 0.5, 0.6 * Math.sin(this.t));
     }
     _drawLightning(ctx) {
         const s = this._lightningSpec();
@@ -406,7 +422,9 @@ export class Parallax {
         ctx.restore();
     }
     setOwlRoosts(roosts) { this.owlRoosts = roosts || []; }
-    update(playerWorldX = null, playerWorldY = null) {
+    // `heard`: the backdrop also moves behind the pause menu, but there the place is silent.
+    update(playerWorldX = null, playerWorldY = null, heard = true) {
+        this._heard = heard;
         this.t++;
         // Bat flocks only in dark/jungle themes — feels wrong in office break room
         const isDarkTheme = this.theme === THEME.JUNGLE || this.theme === THEME.FOUNDER;
@@ -416,6 +434,17 @@ export class Parallax {
         // R307: extra atmospheric layers — embers, lightning.
         this._updateEmbers();
         this._updateLightning();
+        if (heard) this._updateTone();
+    }
+
+    _updateTone() {
+        const { now, hum } = TONE[this.mood] || {};
+        // The second half of the sewer is a laboratory.
+        const lab = this.mood === THEME.SEWER && this.bgKeyOverride && this.bgKeyOverride !== 'bg_sewer';
+        const loop = lab ? TUBES : hum;
+        if (loop && this.t % 20 === 0 && audio.isRecorded(loop[0])) audio.sfxAt(...loop);      // computed it is no hum but a buzz
+        // Two beats that rarely meet: never at even intervals. Each time from another side.
+        if (now && (this.t % 670 === 400 || this.t % 1130 === 900)) audio.sfxAt(...now, 0.7 * Math.sin(this.t));
     }
 
     _updateBats() {
@@ -429,8 +458,12 @@ export class Parallax {
                 b.y = b.baseY + Math.sin((f.t + b.phase) * 0.18) * 14;
                 if (b.x > -20 && b.x < GAME.W + 20) anyOnScreen = true;
             }
-            // Chitter periodically during flyover
-            if (f.t % AMBIENT.BAT_CHITTER_PERIOD_F === 0) audio.sfx('batChitter');
+            // They chitter as they fly over, from where they are and not to a beat.
+            if (f.t >= (f.next ?? AMBIENT.BAT_CHITTER_PERIOD_F)) {
+                f.next = f.t + AMBIENT.BAT_CHITTER_PERIOD_F * (0.6 + f.t * 7 % 10 / 10);
+                const x = f.members.reduce((sum, b) => sum + b.x, 0) / f.members.length;
+                audio.sfxAt('batChitter', 1, 1.2 * (x / GAME.W - 0.5));
+            }
             if (!anyOnScreen && f.t > 120) this.batFlock = null;
         } else {
             this.batCooldown--;
@@ -468,7 +501,7 @@ export class Parallax {
             if (owl.near) {
                 owl.glow = Math.min(1, (owl.glow || 0) + 0.04);
                 if (this.owlHootCooldown <= 0 && Math.random() < AMBIENT.OWL_HOOT_PROB) {
-                    audio.sfx('owlHoot');
+                    audio.sfxFrom('owlHoot', owl.x);
                     this.owlHootCooldown = AMBIENT.OWL_HOOT_COOLDOWN_F;
                     // Emit event for game to consume — enemies pause when an owl calls
                     (this.pendingHoots ||= []).push({ x: owl.x, y: owl.y });

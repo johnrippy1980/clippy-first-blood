@@ -1,5 +1,6 @@
 // Verify audio.sfx('crateHit') fires per non-final crate hit and
-// 'explode' fires on the final hit (not crateHit).
+// 'crateBreak' fires on the final hit (not crateHit). Until R732 that was
+// 'explode': a wooden box went off like a grenade.
 import { chromium } from 'playwright';
 
 const browser = await chromium.launch();
@@ -37,12 +38,13 @@ const result = await page.evaluate(async () => {
     };
     fire(); crate.update(g.level, [player]);  // hit 1 → crateHit
     fire(); crate.update(g.level, [player]);  // hit 2 → crateHit
-    fire(); crate.update(g.level, [player]);  // hit 3 → explode (no crateHit)
+    fire(); crate.update(g.level, [player]);  // hit 3 → crateBreak (no crateHit)
 
     audio.sfx = orig;
     return {
         calls,
         crateHits: calls.filter(c => c === 'crateHit').length,
+        breaks: calls.filter(c => c === 'crateBreak').length,
         explodes: calls.filter(c => c === 'explode').length,
         crateAlive: crate.alive,
     };
@@ -54,6 +56,7 @@ console.log('ERRORS:', errors.length);
 errors.forEach(e => console.log('  ' + e));
 const ok = errors.length === 0
     && result.crateHits === 2  // 2 non-final hits → crateHit
-    && result.explodes === 1   // 1 final break → explode
+    && result.breaks === 1     // 1 final break → crateBreak
+    && result.explodes === 0
     && result.crateAlive === false;
 process.exit(ok ? 0 : 1);

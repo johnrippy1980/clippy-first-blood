@@ -19,8 +19,8 @@ const shown = (name) => {
 };
 
 export class DoomPartner {
-    // `world` answers three questions: who can be hit (nearest first), where on the
-    // screen something is, and what a hit does.
+    // `world` answers four questions: who can be hit (nearest first), where on the
+    // screen something is, what a hit does, and how a sound comes from there.
     constructor(world) {
         this.world = world;
         this.t = null;          // null = not here
@@ -41,8 +41,10 @@ export class DoomPartner {
             at, foe: foes[i % foes.length], name: WINDOWS[(this._calls + i) % WINDOWS.length], landed: null,
         }));
         this._calls++;
-        audio.sfx?.('popupStorm');
-        audio.sfx?.('dialUpScream');
+        // He leans in from the left with a grin and throws. The modem scream belongs to his
+        // other special: it lasts a second and buried the three hits.
+        audio.sfxAt?.('gorillaChuckle', 1, -0.6);
+        audio.sfxAt?.('popupStorm', 0.7, -0.6);
         return true;
     }
 
@@ -54,6 +56,7 @@ export class DoomPartner {
             if (this.t < w.at + FLIGHT) { w.spot = this.world.project(w.foe) || w.spot; continue; }
             if (w.landed !== null) continue;
             w.landed = this.t;
+            this.world.heard('popupPop', w.foe);
             this.world.hit(w.foe, DAMAGE);
         }
         if (this.t >= OUT) { this.t = null; this.windows = []; }

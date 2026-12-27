@@ -39,6 +39,15 @@ const look = (page) => page.evaluate(() => {
         label: document.getElementById('scene-label').textContent, game: !!window.__game, scene: window.__game?.scene,
     };
 });
+// Every file that is going to come has come, however busy the computer is.
+const settled = async (page) => {
+    for (let n = 0, same = 0, i = 0; same < 4 && i < 120; i++) {
+        await page.waitForTimeout(250);
+        const now = await page.evaluate(() => performance.getEntriesByType('resource').length);
+        same = now > 50 && now === n ? same + 1 : 0;
+        n = now;
+    }
+};
 const told = (s) => s.seen && /reload/i.test(s.text) && s.button === 'Reload' && !/Loading/.test(s.label);
 const appears = (page) => page.waitForFunction(() => document.getElementById('load-failed')?.checkVisibility(), null, { timeout: 5000 }).catch(() => {});
 
@@ -68,7 +77,7 @@ async function slowLine() {
     const page = await open(async (p) => {
         for (const f of ['daily', 'ghost', 'hud']) await p.route(`**/src/${f}.js`, (route) => { held.push(route); });
     }, { clock: true });
-    await page.waitForFunction(() => performance.getEntriesByType('resource').length > 50, null, { timeout: 15000 });
+    await settled(page);
     await page.clock.runFor(2000);
     const seen = [];
     for (let i = 0; i < 3; i++) {
@@ -86,7 +95,7 @@ async function slowLine() {
 async function neverAnswers() {
     let held;
     const page = await open((p) => p.route('**/src/daily.js', (route) => { held = route; }), { clock: true });
-    await page.waitForFunction(() => performance.getEntriesByType('resource').length > 50, null, { timeout: 15000 });
+    await settled(page);
     await page.clock.runFor(100000);
     const s = await look(page);
     check('a file the server never answers for: told after a minute and a half', told(s), JSON.stringify(s));

@@ -76,6 +76,18 @@ const USABLE_FACE = { door: 'doom_wall_2', doorKey: 'doom_blast_door', switch: '
 const DOOR_LAMP = { x0: 15, x1: 113, y0: 3, y1: 12, red: '#ff3a30', yellow: '#ffd51e', blue: '#3a8cff' };
 // Height of the things on the floor, as a part of the wall's.
 const ITEM_HEIGHT = { barrel: 0.68, health: 0.4, ammo: 0.42, shells: 0.32, key: 0.44, weapon: 0.27, blast: 0.95 };
+// Wall faces that ring when a bullet hits them: racks behind glass, machines, blinds.
+const METAL_FACES = new Set([3, 5, 7, 8, 9, 13]);
+// What the building does by itself, out of sight: how loud, and how many seconds pass
+// before the next of its kind, at least and at most. There is water only in the sewer.
+const AMBIENCE = [
+    { name: 'waterDrip', gain: 0.6, every: [5, 12], theme: 'sewer' },
+    { name: 'sewerPlop', gain: 0.75, every: [6, 18], theme: 'sewer' },
+    { name: 'electricalSpark', gain: 0.35, every: [12, 28] },
+    { name: 'metalCreak', gain: 0.5, every: [18, 45] },
+    { name: 'distantGunfire', gain: 0.6, every: [20, 45] },
+    { name: 'windHowl', gain: 0.65, every: [25, 55] },
+];
 // Soft = walk-through (non-solid). Exit pad qualifies; doors don't.
 function isSolidTile(id, openedDoors) {
     if (!id) return false;
@@ -180,6 +192,7 @@ export class DoomEngine {
             inSight: () => this._foesInSight(),
             project: (e) => this._project(e),
             hit: (e, dmg) => this._strike(e, relicDamage(this.player, dmg)),
+            heard: (name, e) => this._heard(name, e, { reach: 20 }),
         });
         // Spawn entities from stage data (clones, keys, pickups, boss).
         const spawns = stageData.doomEntities || [];
@@ -205,7 +218,11 @@ export class DoomEngine {
         this._weaponSwapT = 0;
         this._weaponSwapTarget = null;
         this._pendingSwitch = null;
-
+        this._later = [];            // what follows something in a moment: _after()
+        this._sawIdleT = 0;
+        // The first noise comes while the camera still turns, the others when they like.
+        this._ambience = AMBIENCE.filter(a => !a.theme || a.theme === stageData.theme)
+            .map((a, i) => ({ ...a, t: i ? Math.random() * a.every[1] * 60 : 40 }));
 
         // R423b: click-to-lock-mouse. Listener installed once; the engine
         // owns the canvas listener so other scenes aren't affected (the
@@ -248,17 +265,11 @@ export class DoomEngine {
         this.t++;
         if (this._toasts) this._toasts = this._toasts.filter(m => --m.life > 0);
         this.hitMasks.prepare(sprites);
-        // R530: tick deferred floaters (replaces setTimeout from R437)
-        if (this._deferredFloats && this._deferredFloats.length) {
-            for (let i = this._deferredFloats.length - 1; i >= 0; i--) {
-                const d = this._deferredFloats[i];
-                d.t--;
-                if (d.t <= 0) {
-                    this._floatText(d.text, d.x, d.y);
-                    this._deferredFloats.splice(i, 1);
-                }
-            }
-        }
+        // What was to follow by now (_after)
+        const later = this._later;
+        this._later = [];
+        for (const l of later) { if (--l.t > 0) this._later.push(l); else l.act(); }
+        this._roomTone();
         // R442: level intro fly-through — spin camera + lock input
         if (this._introT > 0) {
             this._introT--;
@@ -284,37 +295,6 @@ export class DoomEngine {
             }
         } else {
             this._hbTick = 0;
-        }
-        // R434: ambient atmosphere SFX — fluorescent buzz every 4s, drip every
-        // ~3s on sewer levels, occasional distant clone snarl. Cheap atmospherics.
-        if (this.t % 240 === 0) audio.sfx?.('fluorescent');
-        const isSewer = this.data.theme === 'sewer';
-        if (isSewer && this.t % 180 === 0) audio.sfx?.('splash');
-        // R566l: expanded ambient palette — drips, sparks, distant gunfire,
-        // creaking metal, wind howl. Cycle through them at random offset
-        // moments so the corridor doesn't feel like a single looping room.
-        // Probability-gated per tick so we don't flood the bus.
-        if (isSewer && this.t % 200 === 73 && Math.random() < 0.5) {
-            audio.sfx?.('waterDrip');
-        }
-        // Server-room / sewer-style decay: electrical sparks every ~8s
-        if (this.t % 480 === 213 && Math.random() < 0.6) {
-            audio.sfx?.('electricalSpark');
-        }
-        // Distant gunfire — sells "battle is happening elsewhere", every ~12s
-        if (this.t % 720 === 380 && Math.random() < 0.55) {
-            audio.sfx?.('distantGunfire');
-        }
-        // Wind howl — sustained whistle through ducts, every ~14s on
-        // post-game / "abandoned" stages (anything past stage 14).
-        const game = (typeof window !== 'undefined') ? window.__game : null;
-        const stageNum = game?.currentStage || 0;
-        if (stageNum > 14 && this.t % 840 === 200 && Math.random() < 0.5) {
-            audio.sfx?.('windHowl');
-        }
-        // Metal creak — structure groaning, every ~10s
-        if (this.t % 600 === 450 && Math.random() < 0.4) {
-            audio.sfx?.('metalCreak');
         }
     }
 
@@ -363,6 +343,8 @@ export class DoomEngine {
         // ammo + cooldown ready, tick chargeT up to 30. At 30, fire.
         // Releasing shoot mid-charge cancels (preserves ammo).
         const isBFG = (w === p.weapons.bfg);
+        // Another gun in his hands ends the charge, and its whine.
+        if (!isBFG && this._bfgChargeT != null) { this._bfgChargeT = null; audio.hush?.('bfgCharge'); }
         if (isBFG && w.cooldown <= 0 && w.owned && w.ammo > 0) {
             if (input.isHeld?.('shoot')) {
                 if (this._bfgChargeT == null) this._bfgChargeT = 0;
@@ -376,26 +358,21 @@ export class DoomEngine {
             } else if (this._bfgChargeT != null && this._bfgChargeT > 0) {
                 // Released mid-charge — cancel
                 this._bfgChargeT = null;
+                audio.hush?.('bfgCharge');
+                audio.sfx?.('electricalSpark');     // it leaks away: no shot will come
             }
         } else if (input.isHeld?.('shoot') && w.cooldown <= 0 && w.owned && (w.ammo > 0 || w.ammo === Infinity)) {
             this._fire();
-        } else if (input.isPressed?.('shoot') && w.ammo <= 0) audio.sfxAt?.('hudLowAmmo', 1.5);   // click: empty
+        } else if (input.isPressed?.('shoot') && w.ammo <= 0) audio.sfx?.('grenadeFail');   // click: empty
         if (p.muzzleFlash > 0) p.muzzleFlash--;
-        if (p.rageFrames > 0) p.rageFrames--;
+        if (p.rageFrames > 0 && --p.rageFrames === 0) audio.sfx?.('rageEnd');      // he can be hurt again
         if (p.iframes > 0) p.iframes--;
-        // R566q: chainsaw idle loop. When chainsaw is equipped + not
-        // actively firing, re-fire the quiet idle sputter every ~30
-        // frames so the engine reads as "running" between cuts. Without
-        // this the chainsaw goes silent the moment the player stops
-        // mashing fire — breaks the running-engine illusion.
-        if (p.weapons.chainsaw?.owned && p.weaponIdx === 2 && p.muzzleFlash === 0) {
-            this._chainsawIdleT = (this._chainsawIdleT || 0) + 1;
-            if (this._chainsawIdleT >= 23) {
-                this._chainsawIdleT = 0;
-                audio.sfxAt?.('chainsawIdle', 1.3);
-            }
-        } else {
-            this._chainsawIdleT = 0;
+        // The saw's motor ticks over for as long as he holds it. While it cuts, that is
+        // heard instead (_fire), and the two fade into each other.
+        if (p.weaponIdx !== 2 || input.isHeld?.('shoot')) this._sawIdleT = 0;
+        else if (--this._sawIdleT <= 0) {
+            this._sawIdleT = 20;
+            audio.sfx?.('chainsawIdle');
         }
         // R423e: USE (Space/jump) — try to open a door / hit a switch
         if (input.isPressed?.('jump') && !this._useEdge) {
@@ -422,6 +399,7 @@ export class DoomEngine {
                 const d = Math.hypot(boss.x - p.x, boss.y - p.y);
                 if (d < 5 && this._hasLOS(p.x, p.y, boss.x, boss.y)) {
                     this._bossIntroFired = true;
+                    this._bossGreets = true;     // with a laugh, once his card is gone
                     const game = (typeof window !== 'undefined') ? window.__game : null;
                     if (game) {
                         // Reuse the platformer boss-intro flow — it auto-reads
@@ -448,11 +426,12 @@ export class DoomEngine {
                 this._toast('STEP INTO THE GREEN LIGHT');
             }
         }
+        // The light can be found by ear, too. It hums as it pulses (_drawExitPillar).
+        if (this._exitTilePos && this.t % 6 === 0) this._heard('exitBeam', this._exitTilePos, { reach: 16, gain: 0.8 + 0.2 * Math.sin(this.t * 0.2) });
         if (this._onExitPad() && !this._levelCleared) {
             this._levelCleared = true;
             this._exitT = 0;
             audio.sfx?.('powerup');
-            audio.sfx?.('secretFound');
             const game = (typeof window !== 'undefined') ? window.__game : null;
             game?.triggerScreenFlash?.(20, '#80ff80', 0.6);
         }
@@ -573,7 +552,7 @@ export class DoomEngine {
             if (w) {
                 w.ammo = (w.ammo === Infinity ? Infinity : (w.ammo || 0) + (e.amount || 8));
                 // R566h: ammo gets click+magazine slap — mechanical, not chime.
-                audio.sfxAt?.('pickup_ammo', 2);
+                audio.sfx?.('pickup_ammo');
                 this._toast(`+${e.amount || 8} ${target.toUpperCase()}`);
                 // R448: yellow pulse flash on ammo pickup
                 game?.triggerScreenFlash?.(4, '#ffe070', 0.18);
@@ -591,6 +570,7 @@ export class DoomEngine {
                 // hints at its character (MG=chunk, shotgun=shell-rack,
                 // chainsaw=sputter, BFG=hum-charge). Was generic powerup.
                 audio.sfx?.('pickup_' + target);
+                if (target === 'chainsaw') this._sawIdleT = 50;     // he starts it first, that takes a second
                 this._toast(`GOT ${w.name}!`);
                 // Big screen flash for weapon pickup
                 const game = (typeof window !== 'undefined') ? window.__game : null;
@@ -630,6 +610,10 @@ export class DoomEngine {
         // He waits where the map put him until they have met. Walking at the
         // player through the walls, he ended up right behind his own door.
         if (isBoss && !this._bossIntroFired) return;
+        if (isBoss && this._bossGreets) {
+            this._bossGreets = false;
+            this._says(e, 'doctorLaugh', 60, 20);
+        }
         const dx = p.x - e.x;
         const dy = p.y - e.y;
         const dist = Math.hypot(dx, dy);
@@ -643,9 +627,10 @@ export class DoomEngine {
                 this._floatText('!', e.x, e.y - 0.5);
                 // R566h: dedicated enemy-spot snarl, not the player's hurt grunt.
                 // Reads as "thing in the corridor saw you" not "you took damage."
-                this._heard('enemySpot', e, { reach: 16, gain: 1.6 });
+                this._heard('enemySpot', e, { reach: 16 });
             } else {
-                // Idle — light bob in place
+                // It waits where it is. Who listens hears it breathe round the corner.
+                if (dist < 9) this._breathes(e, 300, { reach: 9, gain: 0.6 });
                 return;
             }
         }
@@ -656,8 +641,8 @@ export class DoomEngine {
             e._phase2Announced = true;
             e._attackArtT = 0;
             this._floatText('!!!', e.x, e.y);
-            this._heard('bossChargeTell', e, { reach: 20, gain: 1.6 });
-            this._heard('enemyGrowl', e, { reach: 20, gain: 2.2 });
+            e._talksT = 0;                       // whatever he was saying
+            this._says(e, 'doctorRage', 66, 20);
             // Big visual shake
             const game = (typeof window !== 'undefined') ? window.__game : null;
             game?.triggerScreenFlash?.(8, '#ff3030', 0.4);
@@ -683,7 +668,10 @@ export class DoomEngine {
                 e._charging = true;
                 e._chargeT = 20;
                 e._attackArtT = 0;
-                this._heard('bossChargeTell', e, { reach: 20, gain: 1.6 });
+                // His guns give the warning, a third of a second before the burst. It has to
+                // come through the player's own fire, so it carries further than the rest.
+                // The two short clacks of the bolts need a little more than a motor does.
+                this._heard(this._seated ? 'minigunSpin' : 'uziRack', e, { reach: 30 });
             } else if (!isBoss) {
                 // Clones: no charge, fire immediately
                 this._enemyAttack(e, dx, dy, dist, phase2);
@@ -703,26 +691,15 @@ export class DoomEngine {
                 e.fireCD = phase2 ? 30 : 44;
             }
         }
-        return;   // skip legacy single-bullet code below
-        // ↓ unreachable but kept for diff cleanliness
-        {
-            this.bullets.push({
-                x: e.x, y: e.y,
-                vx: (dx / dist) * 0.12,
-                vy: (dy / dist) * 0.12,
-                life: 80,
-                fromEnemy: true,
-                dmg: isBoss ? 2 : 1,
-            });
-            e.fireCD = isBoss ? 30 : (80 + Math.random() * 40) | 0;
-            // R427: enemy fire SFX — bosses get heavier punch
-            audio.sfx?.(e.kind === 'boss' ? 'mg' : 'spread');
-        }
     }
 
+    // FLOOR 11: the doctor in a wheelchair, between two rotary guns. In BLOCK 11 he is on
+    // his feet with a submachine gun in each hand.
+    get _seated() { return this.bossKind === 'SPINDLER_WHEELCHAIR'; }
+
+    // One burst, one sound, however many bullets.
     _bossFire(e) {
-        this._heard('mg', e, { reach: 20 });
-        this._heard('boss_spindler_fire', e, { reach: 20, gain: 1.4 });
+        this._heard(this._seated ? 'minigunBurst' : 'uziBurst', e, { reach: 20 });
     }
 
     // R439: per-enemy attack patterns. Spawns bullets with proper spreads.
@@ -741,9 +718,9 @@ export class DoomEngine {
             });
         };
         if (!isBoss) {
-            // Clones: single shot
+            // Clones: single shot. They have no gun: it comes out of the mouth.
             spawnB(baseAng, 1);
-            this._heard('enemyShoot', e, { reach: 15 });
+            this._heard('cloneSpit', e, { reach: 15 });
             return;
         }
         // BOSS attack patterns. One heart a bullet: he lives long enough now to
@@ -772,7 +749,8 @@ export class DoomEngine {
                     if (!this._solidAt(e.x + ndx, e.y + ndy)) {
                         e.x += ndx;
                         e.y += ndy;
-                        this._heard('chairWhoosh', e, { gain: 3 });
+                        // Right after the burst: under it nobody would hear the wheels.
+                        this._after(14, () => { if (e.alive) this._heard('chairWhoosh', e, { reach: 16 }); });
                     }
                 }
             } else {
@@ -803,26 +781,89 @@ export class DoomEngine {
     }
 
     // ---- sound ----
-    // A sound from its place in the level: softer with every step away and behind walls,
-    // and from the side it is on. `reach` is how far it carries, in tiles.
-    _heard(name, at, { reach = 12, gain = 1 } = {}) {
+    // A sound from its place in the level: softer and duller with every step away, much
+    // duller behind a wall, and from the side it is on. `reach` is how far it carries, in
+    // tiles.
+    _heard(name, at, { reach = 12, gain = 1, dull = 0 } = {}) {
         const p = this.player, dx = at.x - p.x, dy = at.y - p.y, far = Math.hypot(dx, dy);
         if (far >= reach) return;
         const side = far < 0.4 ? 0 : (dy * Math.cos(p.angle) - dx * Math.sin(p.angle)) / far;
-        const muffled = far > 1 && !this._hasLOS(p.x, p.y, at.x, at.y) ? 0.45 : 1;
-        audio.sfxAt?.(name, gain * muffled * (1 - far / reach) ** 1.2, side * 0.85);
+        const walled = far > 1 && !this._hasLOS(p.x, p.y, at.x, at.y);
+        audio.sfxAt?.(name, gain * (walled ? 0.6 : 1) * (1 - far / reach) ** 1.2, side * 0.85, undefined,
+            dull + 0.3 * far / reach + (walled ? 0.5 : 0));
     }
 
-    // Hit, but standing. The boss is hit fifteen times a second, so he has to draw breath.
-    _ouch(e) {
-        if (e.kind === 'boss') {
-            if (this.t - (e._ouchT ?? -99) < 9) return;
-            e._ouchT = this.t;
-            this._heard('bossHit', e, { reach: 16, gain: 0.9 });
-        } else {
-            this._heard('hit', e, { reach: 14, gain: 0.7 });
-            this._heard('enemyPain', e, { reach: 14, gain: 1.8 });
+    // Something that follows its cause a moment later, in ticks: it waits while the game does.
+    _after(ticks, act) { this._later.push({ t: ticks, act }); }
+
+    // The office has carpet, which takes the edge off all that falls or walks on it.
+    get _carpet() { return this.data.theme !== 'sewer'; }
+
+    // Lamps, for as long as they are asked for, and now and then something in the walls to
+    // the left or to the right.
+    _roomTone() {
+        if (this.t % 60 === 1) audio.sfx?.('fluorescent');
+        for (const a of this._ambience) {
+            if (--a.t > 0) continue;
+            a.t = 60 * (a.every[0] + Math.random() * (a.every[1] - a.every[0]));
+            audio.sfxAt?.(a.name, a.gain, Math.random() * 1.6 - 0.8, undefined, 0.3);
         }
+    }
+
+    // Hit, but standing. `shot` is false when it was no bullet: the saw and the blast have
+    // sounds of their own. Hits come fifteen times a second, cries only as fast as they breathe.
+    _ouch(e, shot = true) {
+        if (e.kind === 'barrel') { this._heard('barrelClang', e, { reach: 14 }); return; }
+        if (e.kind === 'boss') {
+            if (shot && this.t - (e._ouchT ?? -99) >= 9) {
+                e._ouchT = this.t;
+                this._heard(this._seated ? 'bossHit' : 'hit', e, { reach: 16 });
+            }
+            this._says(e, 'doctorPain', 42, 16);
+            return;
+        }
+        if (shot) this._heard('hit', e, { reach: 14 });
+        if (this.t - (e._ouchT ?? -99) < 15) return;
+        e._ouchT = this.t;
+        this._heard('enemyPain', e, { reach: 14 });
+    }
+
+    // The doctor has only one mouth: for so many ticks he says nothing else.
+    _says(e, name, ticks, reach) {
+        if (this.t < (e._talksT || 0)) return;
+        e._talksT = this.t + ticks;
+        this._heard(name, e, { reach });
+    }
+
+    // He screams, over the depth of a blast without its splinters: nothing explodes here. The
+    // fall comes when the picture shows it, the fanfare when he lies there. The game stands
+    // still for 12 ticks now and then runs at half speed (_onBossKill), so 30 ticks are more
+    // than a second.
+    _doctorDies(e) {
+        this._heard('doctorDie', e, { reach: 24 });
+        audio.sfxAt?.('bossExplode', 0.5, 0, undefined, 1);
+        this._after(this._seated ? 10 : 14, () => this._heard(this._seated ? 'wheelchairCrash' : 'bodyFall', e, { reach: 24 }));
+        this._after(30, () => audio.sfx?.('bossDefeated'));
+    }
+
+    // A bullet in the wall. The enemies' own are heard only where they strike close to him.
+    // It has gone in already, so it is heard from the last place in front of the wall.
+    _strikesWall(b) {
+        const at = { x: b.x - b.vx, y: b.y - b.vy };
+        if (b.isBFG) { this._heard('bfgImpact', at, { reach: 24 }); return; }
+        if (b.fromEnemy && Math.hypot(at.x - this.player.x, at.y - this.player.y) > 3) return;
+        if (this.t - (this._chipT ?? -9) < 3) return;        // the pellets of one shot are one sound
+        this._chipT = this.t;
+        this._heard(this._wallSound(b.x, b.y), at, { reach: 16, gain: b.fromEnemy ? 0.35 : 1 });
+    }
+
+    // What the wall there is made of, by the face that is painted on it.
+    _wallSound(x, y) {
+        const mx = Math.floor(x), my = Math.floor(y), id = this.map[my]?.[mx] || 1, kind = WALL_LIGHT[id]?.kind;
+        if (kind) return kind === 'door' ? 'bulletWood' : 'bulletMetal';
+        const face = this._wallFace(id, mx, my);
+        if (METAL_FACES.has(face)) return 'bulletMetal';
+        return face !== 4 && this._carpet ? 'bulletPanel' : 'bulletWall';     // cloth and chipboard, or tiles
     }
 
     // His own steps, one for every three quarters of a tile he really covers.
@@ -831,25 +872,31 @@ export class DoomEngine {
         if (this._stride < 0.75) return;
         this._stride = 0;
         this._foot = -(this._foot || 1);
-        const wet = this.data.theme === 'sewer';
-        audio.sfxAt?.(wet ? (this._foot > 0 ? 'step' : 'stepWet') : 'stepCarpet', !wet ? 7 : this._foot > 0 ? 9 : 5.5, this._foot * 0.18);
+        audio.sfxAt?.(this._carpet ? 'stepCarpet' : this._foot > 0 ? 'step' : 'stepWet', 1, this._foot * 0.18);
     }
 
-    // What they do between shots: wire feet on the floor, breath, the squeak of his wheelchair.
+    // What they do between shots: wire claws on the floor, softer on carpet, and breath. The
+    // doctor walks in shoes or rolls, and chuckles to himself.
     _enemyNoise(e, moved) {
-        const boss = e.kind === 'boss', rolls = boss && this.bossKind === 'SPINDLER_WHEELCHAIR';
+        const boss = e.kind === 'boss';
         if (moved) {
             e._stride = (e._stride || 0) + moved;
-            if (e._stride > (rolls ? 1.6 : boss ? 0.7 : 0.45)) {
+            if (e._stride > (!boss ? 0.45 : this._seated ? 1.6 : 0.7)) {
                 e._stride = 0;
-                this._heard(rolls ? 'metalCreak' : boss ? 'step' : 'stepMetal', e, { reach: boss ? 12 : 8, gain: rolls ? 0.7 : boss ? 5 : 2.6 });
+                if (boss) this._heard(this._seated ? 'wheelchairRoll' : 'step', e);
+                else this._heard('cloneStep', e, this._carpet ? { reach: 10, gain: 0.7, dull: 0.3 } : { reach: 10 });
             }
         }
+        this._breathes(e, 190, { reach: 10 });
+    }
+
+    // One breath, then none for `least` ticks and up to 220 more.
+    _breathes(e, least, how) {
         e._breathT = (e._breathT ?? 60 + Math.random() * 200) - 1;
-        if (e._breathT <= 0) {
-            e._breathT = 190 + Math.random() * 220;
-            this._heard('enemyGrowl', e, { reach: boss ? 16 : 10, gain: boss ? 1.5 : 0.8 });
-        }
+        if (e._breathT > 0) return;
+        e._breathT = least + Math.random() * 220;
+        if (e.kind === 'boss') this._says(e, 'doctorMutter', 30, 16);
+        else this._heard('enemyGrowl', e, how);
     }
 
     // ---- the partner (doom_partner.js) ----
@@ -908,19 +955,19 @@ export class DoomEngine {
                 const pdx = b.x - p.x, pdy = b.y - p.y;
                 const d2 = pdx * pdx + pdy * pdy;
                 if (b._prevD2 != null && d2 > b._prevD2 && b._prevD2 < 1.0) {
-                    audio.sfx?.('whizz');
+                    this._heard('whizz', b);
                     this._whizzCooldown = 18;
                     b._whizzPlayed = true;
                 }
                 b._prevD2 = d2;
             }
-            if (b.life <= 0 || this._solidAt(b.x, b.y)) {
+            const inWall = this._solidAt(b.x, b.y);
+            if (b.life <= 0 || inWall) {
+                if (inWall) this._strikesWall(b);
                 // R433: spark burst on wall hit — small short-lived particle
                 // entities at impact point. Only for player bullets (enemy
                 // shots passing into walls don't need feedback).
-                if (this._solidAt(b.x, b.y) && !b.fromEnemy) {
-                    if (b.isBFG) this._heard('rpgImpact', b, { reach: 24, gain: 1.2 });
-                    else this._heard('bulletWall', b, { reach: 10, gain: 0.8 });
+                if (inWall && !b.fromEnemy) {
                     for (let k = 0; k < 4; k++) {
                         this.entities.push({
                             alive: true, kind: 'spark',
@@ -961,6 +1008,8 @@ export class DoomEngine {
                     // the bullet (atan2 of velocity); converted to view-relative
                     // bearing later.
                     this._lastHitAngle = Math.atan2(b.vy, b.vx) + Math.PI;
+                    // In RAGE they bounce off him, and that is how he knows.
+                    if (p.rageFrames > 0) audio.sfxAt?.('ricochet', 1, 0.7 * Math.sin(this._lastHitAngle - p.angle));
                     this._damagePlayer(b.dmg || 1);
                     this.bullets.splice(i, 1);
                 }
@@ -1000,6 +1049,7 @@ export class DoomEngine {
                             e._alerted = true;
                         }
                         if (b.isBFG) {
+                            this._heard('bfgImpact', b, { reach: 24, gain: 0.6 });
                             // BFG pierces — register hit + reduce pierce count
                             if (!b._hitIds) b._hitIds = new Set();
                             b._hitIds.add(e);
@@ -1050,7 +1100,8 @@ export class DoomEngine {
         p.rageFrames = p.rageMaxFrames;
         p.rageUsedThisStage = true;
         audio.sfx?.('powerup');
-        audio.sfx?.('explode');
+        // The hit still makes him groan. Then he loses his temper.
+        this._after(10, () => audio.sfx?.('rageRoar'));
         this._toast('RAGE!!');
     }
 
@@ -1061,6 +1112,10 @@ export class DoomEngine {
         else if (left >= 0) this.game.sharedLives--;
         achievements.countLifeDeath();   // R695: lifetime STATS counter
         if (this.game) this.game.totalDeaths++;   // and the run's own count
+        // R566m: dramatic player-death sting (replaces generic enemy `die`). The last
+        // life too: it used to end without a sound.
+        audio.sfx?.('playerDeath');
+        audio.sfxAt?.('bodyFall', left < 0 ? 1 : 0.6);
         if (left < 0) {
             const game = (typeof window !== 'undefined') ? window.__game : null;
             game?._fadeTo?.('gameOver');
@@ -1080,15 +1135,12 @@ export class DoomEngine {
         this._damageIndicatorT = 0;
         // Clear bullets in flight so player doesn't insta-die on respawn
         this.bullets.length = 0;
-        // R566m: dramatic player-death sting (replaces generic enemy `die`).
-        audio.sfx?.('playerDeath');
     }
 
     // R451: barrel detonation. Splash damage to all enemies + player in
     // radius 1.5 tiles. Chains: a barrel can detonate adjacent barrels.
     _explodeBarrel(b) {
         b.alive = false;
-        this._heard('rpgImpact', b, { reach: 24, gain: 1.3 });
         this._heard('explode', b, { reach: 24 });
         const game = (typeof window !== 'undefined') ? window.__game : null;
         game?.triggerScreenFlash?.(8, '#ff8030', 0.4);
@@ -1107,6 +1159,7 @@ export class DoomEngine {
                 e.hitFlash = 8;
                 e._alerted = true;
                 if (e.hp <= 0) this._killEnemy(e);
+                else this._after(12, () => { if (e.alive) this._ouch(e, false); });   // once the blast lets him be heard
             } else if (e.kind === 'barrel') {
                 // Chain reaction
                 this._explodeBarrel(e);
@@ -1130,9 +1183,8 @@ export class DoomEngine {
             e._charging = false;
             e._chargeT = 0;
         }
-        // Their own voice. It used to be a blast and Clippy's own cry of pain.
-        this._heard(isBoss ? 'bossDie' : 'enemyDie', e, { reach: 18 });
-        if (isBoss) { audio.sfx?.('bossExplode'); audio.sfx?.('bossDefeated'); }
+        if (isBoss) this._doctorDies(e);
+        else this._heard('cloneDie', e, { reach: 18 });
         // R441: kill combo — chained kills within 4s bump multiplier
         const now = this.t;
         if (this._lastKillT == null || (now - this._lastKillT) > 240) {
@@ -1233,17 +1285,7 @@ export class DoomEngine {
         }
         this._floatText('BOSS DOWN', boss.x, boss.y);
         // R437: another floater pointing at exit pad
-        // R530: was setTimeout (fired regardless of pause/scene); now a
-        // frame-counted deferred floater that respects the game loop.
-        if (this._exitTilePos) {
-            this._deferredFloats = this._deferredFloats || [];
-            this._deferredFloats.push({
-                t: 48,                              // ~800ms at 60fps
-                text: 'FIND EXIT',
-                x: boss.x,
-                y: boss.y - 0.6,
-            });
-        }
+        if (this._exitTilePos) this._after(48, () => this._floatText('FIND EXIT', boss.x, boss.y - 0.6));
         // R437: end-of-stage music change — calmer track for the victory walk
         audio.playTrack?.('hope');
     }
@@ -1297,14 +1339,14 @@ export class DoomEngine {
                 this._pendingSwitch !== this.player.weaponIdx) {
                 this._weaponSwapTarget = this._pendingSwitch;
                 this._weaponSwapT = 12;
-                // R566p: mechanical ratchet for weapon swap. Was UI 'select'
-                // (menu blip) — now reads as weapon-wheel rotation.
-                audio.sfxAt?.('hudWeaponCycle', 2.5);
+                // The gun in his hands goes down, the next one comes up.
+                audio.sfx?.('hudWeaponCycle');
             }
             this._pendingSwitch = null;
         }
         // Mid-swap: at frame 6, commit the new weaponIdx
         if (this._weaponSwapT === 6 && this._weaponSwapTarget != null) {
+            if (this._weaponSwapTarget === 2) audio.sfxAt?.('chainsawRev', 0.5);    // the saw answers his grip
             this.player.weaponIdx = this._weaponSwapTarget;
             this._weaponSwapTarget = null;
         }
@@ -1327,12 +1369,12 @@ export class DoomEngine {
         p.muzzleFlash = 12;
         // Per-weapon SFX cue. Painted gun art will replace these flat
         // beats later; for now the audio carries the differentiation.
-        // R427: dedicated SFX per weapon
+        // R427: dedicated SFX per weapon. The saw's depends on what it meets, see below.
         if (w === p.weapons.mg)       audio.sfx?.('mg');
-        else if (w === p.weapons.shotgun)  audio.sfx?.('shotgun');
-        else if (w === p.weapons.chainsaw) {
-            // Each burst runs into the next one: a motor, not single coughs.
-            audio.sfxAt?.('chainsaw', 1.5);
+        else if (w === p.weapons.shotgun) {
+            audio.sfx?.('shotgun');
+            // The two shells that fly out of it land beside him.
+            this._after(21, () => audio.sfxAt?.('shellDrop', this._carpet ? 0.5 : 1, 0.3, undefined, this._carpet ? 0.4 : 0));
         }
         else if (w === p.weapons.bfg) audio.sfx?.('bfgFire');
         // R423e: spawn projectile(s) per weapon
@@ -1354,19 +1396,23 @@ export class DoomEngine {
             const reach = 1.2;
             const tx = p.x + fx * reach;
             const ty = p.y + fy * reach;
+            let bites = false;
             for (const e of this.entities) {
                 if (!e.alive || (e.kind !== 'clone' && e.kind !== 'boss')) continue;
                 if (Math.hypot(e.x - tx, e.y - ty) < 0.7) {
+                    bites = true;
                     e.hp = (e.hp || 4) - relicDamage(p, 2);
                     e.hitFlash = 6;
                     if (e.hp <= 0) {
                         this._killEnemy(e);
                     } else {
-                        this._ouch(e);
+                        this._ouch(e, false);
                     }
                     break;
                 }
             }
+            // Both are loops that go on from one burst to the next: a motor, not single coughs.
+            audio.sfx?.(bites ? 'sawBite' : 'chainsaw');
         } else if (w === p.weapons.bfg) {
             this.bullets.push({ x: p.x + fx * 0.3, y: p.y + fy * 0.3, vx: fx * 0.18, vy: fy * 0.18, life: 200, dmg: 12, isBFG: true });
         }
@@ -1423,18 +1469,14 @@ export class DoomEngine {
         const { mx, my, info } = ahead;
         if (info.kind === 'door') {
             this.doorsOpened.add(`${mx},${my}`);
-            // R566h: was `select` (UI menu blip). Now `doorSlide` —
-            // hydraulic-hiss + sub rumble + mechanical clack, no tonal beeps.
-            audio.sfx?.('doorSlide');
+            audio.sfx?.('doorOpen');           // brown wood with a brass knob
         } else if (info.kind === 'doorKey') {
             if (this.keys.has(info.key)) {
                 this.doorsOpened.add(`${mx},${my}`);
-                // R566h: same swap — keyed doors slide too, not chime.
-                audio.sfx?.('doorSlide');
+                audio.sfx?.('doorSlide');      // two leaves of riveted steel
                 this._toast(`${info.key.toUpperCase()} DOOR UNLOCKED`);
             } else {
-                // R427: denial click for locked doors
-                audio.sfxAt?.('grenadeFail', 3);
+                audio.sfx?.('doorLocked');
                 this._toast(`NEED ${info.key.toUpperCase()} KEYCARD`);
             }
         } else if (info.kind === 'switch') {
@@ -1445,14 +1487,20 @@ export class DoomEngine {
                 // Open all 'door' tiles that have switchTriggered flag — for
                 // simplicity, this implementation opens ALL plain doors so
                 // a switch effectively unlocks paths.
+                audio.sfx?.('switchLever');
+                let wait = 20;
                 for (let y2 = 0; y2 < this.mapH; y2++) {
                     for (let x2 = 0; x2 < this.mapW; x2++) {
                         if (this.map[y2][x2] === 10) {
+                            // Each door that was still shut is heard from where it is.
+                            if (!this.doorsOpened.has(`${x2},${y2}`)) {
+                                this._after(wait, () => this._heard('doorOpen', { x: x2 + 0.5, y: y2 + 0.5 }, { reach: 30 }));
+                                wait += 12;
+                            }
                             this.doorsOpened.add(`${x2},${y2}`);
                         }
                     }
                 }
-                audio.sfx?.('powerup');
                 this._toast('SWITCH ACTIVATED');
             }
         }
@@ -2302,6 +2350,45 @@ export class DoomEngine {
         return img._cachedTexData;
     }
 
+    // Which painting a wall tile wears (doom_wall_N). What it sounds like when it is shot
+    // at goes by this, too.
+    // R537/R538b: the maps use mostly tile 1 (cubicle). A hash of the place gives it one of
+    // the other faces, so the same tile always looks the same but its neighbours differ,
+    // and TEAMWORK does not hang on every wall.
+    _wallFace(cell, mapX, mapY) {
+        if (cell !== 1) return cell;
+        const phash = ((mapX * 2654435761) ^ (mapY * 40503) ^ 0xDEADBEEF) >>> 0;
+        const r = phash % 100;
+        let face = 1;                // cubicle baseline (~40%)
+        // Faces 2 and 15 look like doors and are kept for real ones.
+        if (r < 8)       face = 1;
+        else if (r < 14) face = 3;   // glass+racks (6%)
+        else if (r < 19) face = 4;   // bathroom tile (5%)
+        else if (r < 22) face = 5;   // vending machine (3%)
+        else if (r < 28) face = 6;   // water cooler (6%)
+        else if (r < 33) face = 7;   // copier (5%)
+        else if (r < 37) face = 8;   // fire extinguisher (4%)
+        else if (r < 42) face = 9;   // open server rack (5%)
+        else if (r < 48) face = 10;  // PERSISTENCE poster (6%)
+        else if (r < 53) face = 11;  // sticky-note chaos (5%)
+        // R587: four more faces folded into the pool.
+        else if (r < 58) face = 12;  // whiteboard (5%)
+        else if (r < 63) face = 13;  // window blinds (5%)
+        else if (r < 68) face = 14;  // corkboard (5%)
+
+        // R591: all of these are office art. In the sewer (BLOCK 11) posters, whiteboard and
+        // blinds would be out of place, so they turn into the neutral, industrial ones.
+        if (this.data.theme === 'sewer') {
+            if (face === 1)  face = 4;       // TEAMWORK poster → bathroom tile
+            else if (face === 10) face = 9;  // PERSISTENCE → server rack
+            else if (face === 12) face = 3;  // whiteboard → glass+racks
+            else if (face === 14) face = 8;  // corkboard → extinguisher
+            else if (face === 11) face = 9;  // sticky-notes → server rack
+            else if (face === 13) face = 4;  // blinds → tile
+        }
+        return face;
+    }
+
     _raycast() {
         const ctx = this.ctx;
         const p = this.player;
@@ -2362,48 +2449,7 @@ export class DoomEngine {
                 tex = sprites.images?.get(USABLE_FACE[used ? 'switchUsed' : usable.kind]);
                 if (tex && (!tex.complete || tex.naturalWidth === 0)) tex = null;
             } else if (cell >= 1 && cell <= 15) {
-                // R537/R538b: procedural wall-texture variation. Map data
-                // uses mostly tile id 1 (cubicle). Hash (mapX,mapY) and
-                // substitute textures 2-11. Floor 11 corridors now have
-                // 11 distinct wall faces mixed by deterministic hash so
-                // the same tile always looks the same but adjacent walls
-                // vary — eliminating the "TEAMWORK on repeat" feel.
-                if (cell === 1) {
-                    const phash = ((mapX * 2654435761) ^ (mapY * 40503) ^ 0xDEADBEEF) >>> 0;
-                    const r = phash % 100;
-                    // Faces 2 and 15 look like doors and are kept for real ones.
-                    if (r < 8)       effectiveCell = 1;
-                    else if (r < 14) effectiveCell = 3;  // glass+racks (6%)
-                    else if (r < 19) effectiveCell = 4;  // bathroom tile (5%)
-                    else if (r < 22) effectiveCell = 5;  // vending machine (3%)
-                    else if (r < 28) effectiveCell = 6;  // water cooler (6%)
-                    else if (r < 33) effectiveCell = 7;  // copier (5%)
-                    else if (r < 37) effectiveCell = 8;  // fire extinguisher (4%)
-                    else if (r < 42) effectiveCell = 9;  // open server rack (5%)
-                    else if (r < 48) effectiveCell = 10; // PERSISTENCE poster (6%)
-                    else if (r < 53) effectiveCell = 11; // sticky-note chaos (5%)
-                    // R587: four more faces folded into the pool.
-                    else if (r < 58) effectiveCell = 12; // whiteboard (5%)
-                    else if (r < 63) effectiveCell = 13; // window blinds (5%)
-                    else if (r < 68) effectiveCell = 14; // corkboard (5%)
-                    // else stays as 1 (cubicle baseline ~40%)
-
-                    // R591: the substitution pool is all OFFICE art. In the
-                    // sewer theme (BLOCK 11) the recognizable framed posters
-                    // and the bright whiteboard read as out-of-place — a
-                    // "TEAMWORK" poster in a sewer breaks immersion. Remap just
-                    // those loud office faces to the neutral, industrial-reading
-                    // ones (glass+racks, server rack, tile, extinguisher) so the
-                    // sewer keeps wall variety without the office decor.
-                    if (this.data.theme === 'sewer') {
-                        if (effectiveCell === 1)  effectiveCell = 4;  // TEAMWORK poster → bathroom tile
-                        else if (effectiveCell === 10) effectiveCell = 9;  // PERSISTENCE → server rack
-                        else if (effectiveCell === 12) effectiveCell = 3;  // whiteboard → glass+racks
-                        else if (effectiveCell === 14) effectiveCell = 8;  // corkboard → extinguisher
-                        else if (effectiveCell === 11) effectiveCell = 9;  // sticky-notes → server rack
-                        else if (effectiveCell === 13) effectiveCell = 4;  // blinds → tile
-                    }
-                }
+                effectiveCell = this._wallFace(cell, mapX, mapY);
                 tex = sprites.images?.get(`doom_wall_${effectiveCell}`);
                 if (tex && (!tex.complete || tex.naturalWidth === 0)) tex = null;
             }

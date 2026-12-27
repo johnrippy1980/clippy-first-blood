@@ -2,6 +2,7 @@
 // authored in TILES below. Collision is AABB-vs-tile.
 
 import { TILE, GAME, THEME } from './constants.js';
+import { audio } from './audio.js';
 import { sprites } from './sprites.js';
 
 // ============================================================
@@ -2386,8 +2387,11 @@ const BALLMER_SPRITE_KEYS = {
 };
 const BALLMER_SFX_KEYS = {
     turretFire: 'faxRing',
-    gruntFire:  'typewriter',
+    gruntStart: 'suitShout',
+    gruntFire:  'typewriter',  // a disk whipped out of the hand
+    gruntDie:   'enemyDie',
     coreFire:   'chairWhoosh',
+    arrive:     'liftDoor',    // the steel doors at the end of the exec floor
 };
 
 function makeFpsStageBallmer() {
@@ -2479,8 +2483,10 @@ const GATES_SPRITE_KEYS = {
     core:   'boss_gates_fps',
 };
 const GATES_SFX_KEYS = {
-    turretFire: 'faxRing',     // overhead-projector ticks read fine
-    gruntFire:  'typewriter',  // CD-rom case throw clatter
+    turretFire: 'projectorShot',
+    gruntStart: 'suitShout',
+    gruntFire:  'typewriter',  // a disk whipped out of the hand
+    gruntDie:   'enemyDie',
     coreFire:   'chairWhoosh', // generic boss-launch whoosh
 };
 
@@ -2504,7 +2510,7 @@ function makeFpsStageGates() {
             "SEGMENT 4 / BACKSTAGE",
         ],
         sfxKeys: GATES_SFX_KEYS,
-        ambientKey: 'fluorescent',
+        ambientKey: 'crowdMurmur',     // his audience waits at the end of the corridor
         gruntBulletAnimKey: 'floppy',
         endingStyle: 'door',
         nextStage: 10,            // R291: chains into the Gates arena (stage 10)
@@ -3122,6 +3128,9 @@ export class Level {
         this._cracks = new Map();     // tx,ty -> crack progress (0..30)
         this._broken = new Map();     // tx,ty -> respawn countdown (300..0)
         this._crumbleDebris = [];     // {x, y, life} debris when a tile fully crumbles
+        this._crackHeard = -60;       // when a ledge last cracked: he runs over several of them
+        // The columns with an electric arc: the nearest one is heard.
+        this._arcCols = data.tiles[0].map((_, c) => c).filter((c) => data.tiles.some((row) => row[c] === TILE.ARC));
 
         // R652: auto-lower lift cars. Stage data declares `lifts:[{col,topRow,
         // bottomRow}]`; the grid carries a single TILE.LIFT at (topRow,col) as
@@ -3173,8 +3182,9 @@ export class Level {
                 (player.x + player.w) > carLeft && player.x < carRight &&
                 Math.abs((player.y + player.h) - deckTop) <= 3;
 
-            if (L.state === 'idle') {
-                if (riderOn) L.state = 'descending';
+            if (L.state === 'idle' && riderOn) {
+                L.state = 'descending';
+                audio.sfxFrom('liftRide', carLeft + GAME.TILE / 2);
             }
             if (L.state === 'descending') {
                 L.y = Math.min(L.bottomY, L.y + L.speed);
@@ -3195,15 +3205,32 @@ export class Level {
     // and the static shaft rails behind it.
     liftCars() { return this._lifts; }
 
+    // The arcs strike to a fixed beat, and it can be heard: first the sparks that warn, then
+    // the bolt. Only of the one nearest to him, louder the closer he gets.
+    _hearArcs(player) {
+        const x = player.x + player.w / 2, from = (col) => (col + 0.5) * GAME.TILE;
+        // Each column has a clock of its own, as in arcPhase(). Of those that strike in this
+        // tick the nearest is heard.
+        for (const [tick, name] of [[80, 'electricalSpark'], [100, 'arcZap']]) {
+            const due = this._arcCols.filter((col) => (this.frame + this.arcOffsetForTile(col)) % 120 === tick);
+            if (!due.length) continue;
+            const col = due.reduce((a, b) => (Math.abs(from(b) - x) < Math.abs(from(a) - x) ? b : a));
+            audio.sfxFrom(name, from(col), Math.max(0, 1 - Math.abs(from(col) - x) / 240));
+        }
+    }
+
     update(player = null) {
         this.frame++;
         if (this.frame % 8 === 0) this.tileAnimTick++;
+        if (player && this._arcCols.length && !this.arcDisabled) this._hearArcs(player);
         this._updateLifts(player);
         // Decay cracks for tiles that aren't being stood on anymore. The player
         // calls `notifyStanding` each tick from `_landed`; we tag those tiles
         // here via `_crackTouched`. Anything not touched this frame heals.
         for (const [key, prog] of this._cracks) {
             if (!this._crackTouched?.has(key)) {
+                // He stepped off in time. (While he stands he does not touch it on every tick.)
+                if (this._cracking && this.frame - this._stoodAt > 5) { this._cracking = false; audio.hush('ledgeCrack'); }
                 const next = prog - 0.5;
                 if (next <= 0) this._cracks.delete(key);
                 else this._cracks.set(key, next);
@@ -3235,12 +3262,19 @@ export class Level {
         if (this._broken.has(key)) return;
         if (!this._crackTouched) this._crackTouched = new Set();
         this._crackTouched.add(key);
+        this._stoodAt = this.frame;
         const prog = (this._cracks.get(key) || 0) + 1;
+        const cx = tx * GAME.TILE + GAME.TILE / 2;
+        if (prog === 1 && this.frame - this._crackHeard >= 15) {     // it holds him for half a second at most
+            this._crackHeard = this.frame;
+            this._cracking = true;
+            audio.sfxFrom('ledgeCrack', cx);
+        }
         if (prog >= 30) {
             // Break — eject debris, mark broken with respawn timer.
             this._cracks.delete(key);
             this._broken.set(key, 300);
-            const cx = tx * GAME.TILE + GAME.TILE / 2;
+            audio.sfxFrom('ledgeFall', cx);
             const cy = ty * GAME.TILE + GAME.TILE / 2;
             for (let i = 0; i < 6; i++) {
                 this._crumbleDebris.push({

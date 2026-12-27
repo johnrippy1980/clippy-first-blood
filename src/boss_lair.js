@@ -781,6 +781,13 @@ function drawGate(ctx, x, y, w, h, spec, enterProgress, exitProgress) {
     ctx.restore();
 }
 
+// How each gate sounds, and at which frame of its way that begins: a steel door is heard
+// when it hits the floor, the others all the way.
+const GATE_SOUNDS = {
+    metalDoor: ['gateSteel', 53], serverDoor: ['gateSteel', 53], labDoor: ['gateSteel', 53],
+    curtainDrop: ['gateCurtain', 6], vine: ['gateVine', 6], lavaWall: ['gateLava', 3], dataWall: ['gateData', 3],
+};
+
 export class BossLair {
     constructor(bossKind, arenaX, arenaY, arenaW, arenaH) {
         this.spec = BOSS_LAIRS[bossKind];
@@ -809,6 +816,7 @@ export class BossLair {
         this.nameTagT++;
         if (this.state === 'entering') {
             this.enterT++;
+            if (this.enterT === GATE_SOUNDS[this.spec?.gateStyle]?.[1]) this._gateSound();
             if (this.enterT >= BossLair.ENTER_FRAMES) {
                 this.state = 'active';
             }
@@ -826,8 +834,15 @@ export class BossLair {
             this.state = 'exiting';
             this.exitT = 0;
             this.stays = stays;
-            audio.sfx?.('unlock');
+            this._gateSound(0.5);     // the same way back
         }
+    }
+
+    // It shuts behind him, in most stages two pictures away. He is to know that he is locked
+    // in, so then it is heard softly from the left, as if it were just out of sight.
+    _gateSound(gain) {
+        const [gate] = GATE_SOUNDS[this.spec?.gateStyle] || [];
+        if (gate) audio.sfxFrom(gate, Math.max(this.gateWorldX + this.gateW / 2, (this._viewX ?? 0) - 72), gain);
     }
 
     // Returns the world-x the player can't walk left of (the lair's
@@ -928,6 +943,7 @@ export class BossLair {
         // backtrack (the leftWall collision still applies in world
         // coords), they just don't see a column splitting the arena.
         const worldX = this.arenaX;
+        this._viewX = camera.viewX;
         const screenX = worldX - camera.viewX;
         // If the gate would land in the visible playfield + the
         // entrance animation is already done, push it offscreen left.

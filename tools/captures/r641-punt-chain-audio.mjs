@@ -31,9 +31,13 @@ const out = await page.evaluate(async () => {
     // Force audio actually active so the dispatch runs the synth bodies (would
     // early-return on !ctx || muted). We don't need to HEAR anything — we just
     // need sfx() to reach the switch so a bad case would throw.
-    const realSfx = audio.sfx.bind(audio);
+    // R732: enemies ask for their sounds from a place in the world, and what is far off the
+    // picture is not played. This is about which sound comes when, so it listens to the asking.
+    const realSfx = audio.sfx.bind(audio), realFrom = audio.sfxFrom.bind(audio);
     const calls = [];
-    audio.sfx = (name, arg) => { calls.push({ name, arg }); return realSfx(name, arg); };
+    let inside = false;
+    audio.sfx = (name, arg) => { if (!inside) calls.push({ name, arg }); return realSfx(name, arg); };
+    audio.sfxFrom = (name, x, gain, arg) => { calls.push({ name, arg }); inside = true; try { return realFrom(name, x, gain, arg); } finally { inside = false; } };
 
     // ---- new names dispatch without throwing (ctx may be suspended, but the
     // switch is reached before any node work that needs a running context). ----
@@ -114,6 +118,8 @@ const out = await page.evaluate(async () => {
         const det = g.enemies._chainDetonateMines(
             [{ x: mines[0].x, y: mines[0].y, r: chainR, vsEnemies: true }], level);
         r.detonated = det;
+        // R732: they go off in one tick and are heard one after the other.
+        for (let i = 0; i < 20; i++) g.enemies.update(level, mkPlayer());
         const popCalls = calls.filter(c => c.name === 'mineChainPop');
         const explodeCalls = calls.filter(c => c.name === 'explosion' || c.name === 'explode');
         r.chainPops = popCalls.length;
@@ -124,7 +130,7 @@ const out = await page.evaluate(async () => {
         r.noFlatBoomOnChain = explodeCalls.length === 0;
     }
 
-    audio.sfx = realSfx;
+    audio.sfx = realSfx; audio.sfxFrom = realFrom;
     return r;
 });
 

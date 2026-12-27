@@ -63,6 +63,55 @@ const MUZZLES = {
     CLIPPY_2: [52, 44], ALGORITHM: [0, 50], JOBS: [38, 74],
 };
 
+// What is heard of each of them: a shot that goes in, now and then a cry, the end, and of
+// the bosses the breath before an attack, the attack and the rage.
+const STEEL = { hit: 'bossHit', die: 'breakMachine', windup: 'bossChargeTell', rage: 'rageMachine' };
+const MAN = { hit: 'hit', cry: 'painHuman', die: 'enemyDie', windup: 'humanWindup', rage: 'rageHuman' };
+const SOUNDS = {
+    folder: { ...STEEL, hit: 'hitPaper', die: 'diePaper' },
+    dive_bomber: { ...STEEL, hit: 'hitPaper', die: 'diePaper' },
+    stapler: { ...STEEL, die: 'dieStapler' },
+    cabinet: { ...STEEL, die: 'dieCabinet' },
+    shielder: { ...STEEL, die: 'dieCabinet' },
+    holepunch: STEEL,
+    summoner: { ...STEEL, die: 'dieWire' },
+    turret: { ...STEEL, die: 'dieTurret' },
+    mortar: { ...STEEL, die: 'dieTurret' },
+    sapper: { ...STEEL, die: 'dieTurret' },
+    COPIER_3000: { ...STEEL, die: 'dieCopier', fire: 'boss_copier_fire' },
+    SHREDDER: { ...STEEL, die: 'dieShredder', fire: 'boss_shredder_fire' },
+    CTRL_ALT_DEL: { ...STEEL, die: 'dieServer', fire: 'boss_bsod_fire' },
+    CLIPPY_2: { ...STEEL, die: 'dieChromeRobot', fire: 'boss_clippy2_fire' },
+    HELICOPTER: { ...STEEL, die: 'chopperCrash' },
+    ALGORITHM: { ...STEEL, hit: 'hitCrystal', die: 'dieCrystal', rage: 'shieldBreak', fire: 'boss_algorithm_fire' },
+    SPINDLER: { ...MAN, die: 'bossDie', fire: 'boss_spindler_fire' },
+    BALLMER: { ...MAN, fire: 'boss_ballmer_fire' },
+    GATES: { ...MAN, fire: 'boss_gates_fire' },
+    JOBS: { ...MAN, fire: 'boss_jobs_fire' },
+    BONZI: { ...MAN, cry: 'gorillaHurt', die: 'gorillaDie', windup: 'gorillaWindup', rage: 'gorillaRage' },
+};
+
+// A shot that ends in the scenery, and how loud. What is not named here is a round, a disc
+// or a clip: a tick on the wall.
+const LANDS = {
+    missile: ['explosion', 0.55], vial: ['vialBreak', 1], syringe: ['vialBreak', 1], banana: ['bananaStick', 1],
+    popup: ['popupPop', 1], imac: ['hitCrystal', 1], chair: ['bossHit', 0.8], shard: ['hitCrystal', 0.4],
+    paper: ['hitPaper', 0.3], strip: ['hitPaper', 0.3], ink: [], sweat: [], scream: [], bolt: [], apple: [],
+};
+
+// Enemies act in step: hole punches that were placed together fire on the same tick. The
+// mixer takes a name only once at a time, so while the manager lets everybody act it
+// collects what is asked for, and of those that sound alike the one nearest to the hero is
+// heard, not whoever comes first in the list.
+let ear = null;                 // where the hero is, meanwhile
+let howling = null;             // the paper jet that was the last to dive
+const asked = new Map();
+function sfxFrom(name, x, gain, arg) {
+    if (ear === null) { audio.sfxFrom(name, x, gain, arg); return; }
+    const other = asked.get(name);
+    if (!other || Math.abs(x - ear) < Math.abs(other[0] - ear)) asked.set(name, [x, gain, arg]);
+}
+
 // 0 to 1: how brightly his last hits light a boss up, CRTRON too. The first one is a
 // flash, but held fire only keeps him a little lighter, or a machine gun would make a
 // strobe of him. With reduced motion there is no flash at all.
@@ -359,7 +408,7 @@ class Bullet {
                     while (level.isSolid(this.x, this.y + 1)) this.y -= 1;
                 }
             }
-            if (this._mineArm > 0) this._mineArm--;     // arming countdown
+            if (this._mineArm > 0 && --this._mineArm === 0) sfxFrom('hudLowAmmo', this.x, 0.8);     // armed: a beep
             return;                                      // skip the wall-divot path
         }
         if (level.isSolid(this.x, this.y)) {
@@ -418,11 +467,11 @@ class Bullet {
         if (this._intercepted) {
             // Harmless mid-air pop — a smaller, white-hot burst, no ground splash.
             if (!this._paintedImpact('intercept', true, 'hazard_clear')) particles.explosion(cx, cy, '#fff0c0', 8);
-            audio.sfx?.('hitSpark');
+            sfxFrom('hitSpark', cx);
             return;
         }
         if (!this._paintedImpact('detonate', true, 'mortar_blast')) particles.explosion(cx, cy, '#ff9040', 16);
-        audio.sfx?.('explosion');
+        sfxFrom('explosion', cx);
         this._spawnShrapnel(cx, cy);
     }
     // R632: shared shrapnel burst — a low ring of short-lived splash sub-bullets
@@ -468,7 +517,7 @@ class Bullet {
         const cx = this.x, cy = this.y;
         if (this._intercepted) {
             if (!this._paintedImpact('intercept', true, 'hazard_clear')) particles.explosion(cx, cy, '#fff0c0', 6);
-            audio.sfx?.('hitSpark');
+            sfxFrom('hitSpark', cx);
             return;
         }
         const vsEnemies = !!this._minePunt;
@@ -478,7 +527,7 @@ class Bullet {
         // R641: chain links get the rising 'mineChainPop' cascade voice from
         // the manager instead of this flat boom, so a cluster sounds like a
         // building ripple. Standalone (non-chained) mines keep 'explosion'.
-        if (!this._chaining) audio.sfx?.('explosion');
+        if (!this._chaining) sfxFrom('explosion', cx);
         this._spawnShrapnel(cx, cy, vsEnemies);
     }
     draw(ctx, camera) {
@@ -666,6 +715,9 @@ class Enemy {
         this._breathPhase = Math.random() * Math.PI * 2;
     }
 
+    // A sound from where this one is.
+    _heard(name, gain, arg) { sfxFrom(name, this.x + this.w / 2, gain, arg); }
+
     // What stands on the ground but never walks or falls starts on it, whatever
     // row the level gives it. Everyone else lands or hovers by himself.
     settle(level) {
@@ -821,6 +873,7 @@ class Enemy {
             const b = new Bullet(this.x + this.w / 2, this.y + this.h / 2, vx, vy);
             b._art = 'paper';
             globalEnemyBullets.push(b);
+            this._heard('folderShoot');
             this._artAction = 8;
             this._preFire = 0;
             this._shotCooldown = Math.max(1, fireRate - windupFrames);
@@ -847,6 +900,7 @@ class Enemy {
         const distAbs = Math.abs(dx);
         if (onGround && this.timer % tpl.hopInterval === 0) {
             this.facing = dx > 0 ? 1 : -1;
+            this._heard('staplerHop', distAbs < tpl.leapTriggerDx ? 1 : 0.6);     // a leap at him, or just a hop
             if (distAbs < 28) {
                 // Point-blank panic-leap AWAY — gives player breathing room
                 this.vy = tpl.leapV * 0.9;
@@ -883,7 +937,7 @@ class Enemy {
                 // begins so the charge is telegraphed and reads fairly — the
                 // player gets a visual "it's about to lunge" beat.
                 particles.dust(this.x + this.w / 2, this.y + this.h - 2);
-                audio.sfx('select');
+                this._heard('cabinetWindup');
             }
             this.subTimer = 0;
         } else if (this.subState === 1) {
@@ -898,6 +952,7 @@ class Enemy {
         } else if (this.subState === 2) {
             this.vx = this.facing * tpl.chargeSpeed;
             this.subTimer++;
+            if (this.subTimer % 8 === 1) this._heard('stepMetal', 0.8);     // it runs, two steps to a round of its gait
             if (this.subTimer > 45) {
                 // R623: a charge that whiffs (runs its full duration without
                 // hitting a wall) leaves the cabinet winded — a short recovery
@@ -919,7 +974,7 @@ class Enemy {
                 this.subState = 0;
                 this.knockStun = 60;
                 this.vx = -this.facing * 1.2; // recoil
-                audio.sfx('bossHit');
+                this._heard('cabinetSlam');
                 particles.dust(this.x + this.w / 2, this.y + this.h - 2);
             } else {
                 this.vx = 0;
@@ -961,7 +1016,7 @@ class Enemy {
                 b.color = '#ff5050';
                 b._art = 'round';
                 globalEnemyBullets.push(b);
-                audio.sfx?.('shoot');
+                this._heard('shoot');
             }
         }
     }
@@ -1041,11 +1096,14 @@ class Enemy {
                 b.color = '#ff7040';
                 b._art = 'round';
                 globalEnemyBullets.push(b);
-                audio.sfx?.('shoot');
+                this._heard('enemyShoot');     // the same gun as a hole punch, but bolted down and bigger
                 this._burstLeft--;
                 this._burstTimer = tpl.burstGap;
                 // Last shot of the burst -> enter the overheat punish window.
-                if (this._burstLeft === 0) this._overheat = tpl.overheatTime;
+                if (this._burstLeft === 0) {
+                    this._overheat = tpl.overheatTime;
+                    this._heard('turretOverheat');
+                }
             } else {
                 this._burstTimer--;
             }
@@ -1122,7 +1180,7 @@ class Enemy {
         shell.color = '#ffb060';
         globalEnemyBullets.push(shell);
         this._artAction = 12;
-        audio.sfx?.('shoot');
+        this._heard('mortarLaunch');
         // Muzzle puff at the barrel.
         for (let i = 0; i < 4; i++) {
             particles.spawn(ox, oy, (Math.random() - 0.5) * 0.8, -0.6 - Math.random() * 0.5,
@@ -1159,7 +1217,7 @@ class Enemy {
                 this._dropMine(level, off);
             }
             particles.floatingText(this.x + this.w / 2, this.y - 8, 'PANIC!', '#ff6040', 30, -0.6, 1);
-            audio.sfx?.('explosion');
+            this._heard('sapperPanic');     // with the clatter of its mines
         }
 
         // While fleeing, run AWAY from the player at panicSpeed; otherwise pace
@@ -1229,7 +1287,7 @@ class Enemy {
         mine.color = '#ff7030';
         globalEnemyBullets.push(mine);
         this._artAction = 12;
-        audio.sfx?.('select');
+        if (offsetX == null) this._heard('mineDrop');
         // Small drop puff.
         for (let i = 0; i < 3; i++) {
             particles.spawn(ox, oy, (Math.random() - 0.5) * 0.6, -0.2 - Math.random() * 0.3,
@@ -1258,6 +1316,7 @@ class Enemy {
         mine.life = tpl.mineLife;
         mine.color = '#ff7030';
         globalEnemyBullets.push(mine);
+        sfxFrom('hudLowAmmo', ox, 0.8);     // live at once, see Bullet.update
         particles.floatingText(ox, oy - 8, 'DEAD MAN', '#ff6040', 26, -0.5, 1);
     }
 
@@ -1284,6 +1343,7 @@ class Enemy {
                 this.hp = 0;
                 this.alive = false;
                 const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
+                this._heard('jetCrash');
                 if (this._defeatVisuals?.add(this, sprites)) particles.hitSpark(cx, cy, '#ffaa50');
                 else particles.explosion(cx, cy, '#ffaa50', 14);
                 return;
@@ -1304,7 +1364,8 @@ class Enemy {
             const a = Math.atan2(dy, dx);
             this._diveVx = Math.cos(a) * tpl.diveSpeed;
             this._diveVy = Math.sin(a) * tpl.diveSpeed;
-            audio.sfx?.('bossChargeTell');
+            this._heard('jetDive');     // rises with the pause, howls with the dive
+            howling = this;
         }
     }
 
@@ -1333,7 +1394,8 @@ class Enemy {
         if (summonPhase >= tpl.summonInterval - 30) {
             this._telegraph = 1 - (tpl.summonInterval - summonPhase) / 30;
             this._artSummonWindup = true;
-        }
+            if (!this._cast) { this._cast = true; this._heard('summonCast'); }      // over when the folder is there
+        } else this._cast = false;
         if (summonPhase === 0 && this.timer > 0) {
             const spawnX = this.x + (this.facing > 0 ? 16 : -16);
             const spawnY = this.y - 6;
@@ -1342,7 +1404,6 @@ class Enemy {
             this._pendingSummon = { x: spawnX, y: spawnY, type: tpl.summonType, summoner: this };
             this._artAction = 16;
             particles.shockRing(this.x + this.w / 2, this.y + this.h / 2, 14, 18, '#a0a0ff');
-            audio.sfx?.('respawn');
         }
     }
 
@@ -1367,6 +1428,7 @@ class Enemy {
         const cycleLen = tpl.shieldUpTime + tpl.shieldDownTime;
         const phaseT = this._shieldT % cycleLen;
         this.shieldUp = phaseT < tpl.shieldUpTime;
+        if (phaseT === tpl.shieldUpTime) this._heard('shieldDrop');     // now is the moment to shoot
         // Falling to gravity if not on ground
         if (!this._isOnGround(level)) {
             this.y += 1.6;
@@ -1433,7 +1495,7 @@ class Enemy {
             this.burnDPS = opts.burnDPS || 0.05;
             this._burnBy = opts.burnBy;     // whoever lit it gets the kill
         }
-        audio.sfx('bossHit');
+        this._hitSound(opts.sound);
         if (this.hp <= 0) {
             this.alive = false;
             this._clearAttackArt?.();
@@ -1462,13 +1524,40 @@ class Enemy {
             // Outward shock ring — bosses get a bigger second ring on top.
             particles.shockRing(cx, cy, this.behavior === 'boss' ? 36 : paintedDefeat ? 10 : 22, 14, '#fff');
             if (this.behavior === 'boss') particles.shockRing(cx, cy, 52, 22, '#ffe070');
-            audio.sfx('explode');
+            this._deathSound();
             // R639: dead man's switch — a killed sapper leaves a live mine.
             if (this.tpl.deathMine) this._dropDeathMine();
             this._leaveBossCorpse();
             return true;
         }
         return false;
+    }
+
+    // A hit as it is heard. `how` says what struck, if that is heard more than what it struck
+    // (a blade, a ram), and '' stands for fire, which has a sound of its own.
+    _hitSound(how) {
+        const { hit, cry } = SOUNDS[this.kind || this.type];
+        if (how) this._heard(how);
+        if (this.hp <= 0) return;     // the end is heard instead
+        // One thud for all the pellets of a volley. None while the saw is in there (it sets
+        // _shakeTimer): the hero's file plays that.
+        if (how == null && !(this._shakeTimer > 0) && !(this.timer - this._hitHeard < 4)) {
+            this._hitHeard = this.timer;
+            this._heard(hit);
+        }
+        // The living cry out, but not at every one of ten shots a second, and not like a clock.
+        if (cry && !(this.timer < this._nextCry)) {
+            this._nextCry = this.timer + 75 + Math.floor(this.hp * 17) % 60;
+            this._heard(cry);
+        }
+    }
+
+    // The end of it. A machine as big as a boss blows up, and is heard falling apart in that.
+    _deathSound() {
+        if (this.escapes) { this._heard('painHuman'); return; }     // beaten, but he runs: see tickFallen
+        if (BURNS[this.kind]) this._heard('explode');
+        this._heard(SOUNDS[this.kind || this.type].die);
+        if (howling === this) { howling = null; audio.hush('jetDive'); }      // his own howl, not that of the next one
     }
 
     // R662: if this is a boss with a painted death frame, leave a fading
@@ -1499,7 +1588,9 @@ class Enemy {
             leave('run', { t: 260, flipH: false, runs: 0, passing: picture('run_2') });
         } else if (VANISHES.has(this.kind)) {
             // The last hit is still seen on him, then he is gone (tickFallen). There
-            // is no such picture of Steve Jobs: he goes at once.
+            // is no such picture of Steve Jobs: he goes at once. It takes the sound a third
+            // of a second to rise to that flash.
+            this._heard('vanish');
             if (!leave('hurt', { t: 26, vanishes: true })) goUp(this.x + this.w / 2, this.y + this.h);
         } else leave('death');
         // The chopper goes down burning, nose first, under its own explosions.
@@ -1514,6 +1605,7 @@ class Enemy {
         if (this.burnTimer > 0) {
             this.burnTimer--;
             this.hp -= this.burnDPS || 0.05;
+            if (this.timer % 6 === 0) this._heard('fireLoop');
             if (this.burnTimer % 6 === 0) {
                 particles.spawn(
                     this.x + Math.random() * this.w,
@@ -1531,7 +1623,7 @@ class Enemy {
                 else particles.explosion(cx, cy);
                 if (!paintedDefeat && this.gibPalette) particles.gibChunks(cx, cy, this.gibPalette);
                 particles.shockRing(cx, cy, paintedDefeat ? 10 : 22, 14, '#ff8050');
-                audio.sfx('explode');
+                this._deathSound();
                 // R639: dead man's switch fires on a burn-death too.
                 if (this.tpl.deathMine) this._dropDeathMine();
                 this._leaveBossCorpse();
@@ -1943,6 +2035,7 @@ class Boss extends Enemy {
             this._hitAt = this.timer;
         }
         if (this.hitFlash > 0) this.hitFlash--;
+        if (this._shakeTimer > 0) this._shakeTimer--;     // the saw is out again: see _hitSound()
         // R662: fire-pose window — set when a pattern actually fires so the
         // boss_<KIND>_fire frame (if painted) shows for a beat.
         if (this._fireFlash > 0) this._fireFlash--;
@@ -1955,7 +2048,11 @@ class Boss extends Enemy {
             this.vy += GAME.GRAVITY * 0.5;
             const yRes = level.moveY(this, this.vy, true, this.vy);
             this.y = yRes.y;
-            if (yRes.hit && yRes.landed) { this.vy = 0; this._landedAt = this.timer; }
+            if (yRes.hit && yRes.landed) {
+                if (this.vy > 2) this._heard('stomp', 0.4);     // from a hop: at rest he only sinks
+                this.vy = 0;
+                this._landedAt = this.timer;
+            }
         }
         // R232: PATROL MOVEMENT. Every boss visibly moves around its arena
         // anchor so the fight reads as dynamic. Camera does followBossArena
@@ -2035,12 +2132,9 @@ class Boss extends Enemy {
             desiredVX = (desiredX - cx) * (swooping ? 0.10 : 0.05);
             // Vertical lerp toward desiredY — no gravity (it flies)
             this.y += (desiredY - this.y) * 0.05;
-            // R334: rotor WHUP loop — emit a short thump every ~7 frames
-            // (≈8.5 Hz) so the chopper is constantly audible while alive.
+            // The rotor, from where he hangs: it runs on for as long as it is asked for.
             this._chopperT = (this._chopperT || 0) + 1;
-            if (this._chopperT % 7 === 0) {
-                audio.sfx?.('chopper');
-            }
+            if (this._chopperT % 7 === 0) this._heard('chopper');
         }
         // 'static' bosses skip patrol entirely (use case: bosses whose
         // pattern is "stand and chuck projectiles" by design).
@@ -2077,6 +2171,7 @@ class Boss extends Enemy {
             const cycleLen = 180; // 3s at 60Hz
             const c = this._guardCycle % cycleLen;
             // Pre-flash 12f, guard 24f, then idle for the rest of the cycle.
+            if (c === cycleLen - 36) this._heard('gateData');     // 'shieldUp' is Clippy's, and too fine to be heard while he fires
             this._guardTell = (c >= cycleLen - 36 && c < cycleLen - 24);
             this._guardActive = (c >= cycleLen - 24 && c < cycleLen);
             // Reset parry-count cap when the guard window re-opens. Without
@@ -2092,8 +2187,7 @@ class Boss extends Enemy {
             this.attackTimer = 60;
             this._clearAttackArt();
             this.hitFlash = 18;
-            audio.sfx('explode');
-            audio.sfx('bossHit');
+            this._heard(SOUNDS[this.kind].rage);
             particles.explosion(this.x + this.w / 2, this.y + this.h / 2);
             particles.shout(this, 17, 'RAGE', '#ff5050', 70, -0.5, 2);
             // Phase-2 bark — boss-specific catchphrase, slightly delayed so it
@@ -2169,8 +2263,12 @@ class Boss extends Enemy {
             const startR = Math.min(48, Math.max(this.w, this.h) * 0.9 + 8);
             const color = this.phase === 2 ? '#ff3030' : '#ff8030';
             if (this.kind !== 'BONZI' || !options.get('reducedMotion')) particles.chargeRing(cx, cy, startR, 30, color, this);
-            audio.sfx?.('bossChargeTell');
+            this._heard(SOUNDS[this.kind].windup);
+            // The clamps of his bombs open now. They fall for less than half a second, and
+            // their whistle is to come before the blast, not after it.
+            if (this.kind === 'HELICOPTER' && this.attackIndex % (this.phase === 2 ? 4 : 3) === 0) this._heard('bombsDrop');
         }
+        if (BURNS[this.kind] && this.hp <= this.maxHp / 2 && this.timer % 8 === 0) this._heard('fireLoop');
         // R325: tick hazard zones (SHREDDER Shred Field, etc.).
         if (this.hazards && this.hazards.length) {
             for (let i = this.hazards.length - 1; i >= 0; i--) {
@@ -2238,22 +2336,9 @@ class Boss extends Enemy {
             return { cx, cy, shots: out };
         };
 
-        // R566k: per-boss attack sounds. Was silent — bosses fired projectiles
-        // with no audio cue. Each boss now has a distinct firing voice that
-        // matches their attack flavor (paper expulsion for COPIER, grinding
-        // teeth for SHREDDER, glitch tone for BSOD, etc).
-        const BOSS_FIRE_SFX = {
-            COPIER_3000:  'boss_copier_fire',
-            SHREDDER:     'boss_shredder_fire',
-            CTRL_ALT_DEL: 'boss_bsod_fire',
-            BALLMER:      'boss_ballmer_fire',
-            GATES:        'boss_gates_fire',
-            ALGORITHM:    'boss_algorithm_fire',
-            CLIPPY_2:     'boss_clippy2_fire',
-            SPINDLER:     'boss_spindler_fire',
-        };
-        const fireSfx = BOSS_FIRE_SFX[this.kind];
-        if (fireSfx) audio.sfx?.(fireSfx);
+        // One sound for the whole volley. An attack that is something else than his usual
+        // throw names its own below.
+        let { fire } = SOUNDS[this.kind];
 
         const firstShot = globalEnemyBullets.length;
         switch (this.kind) {
@@ -2277,7 +2362,7 @@ class Boss extends Enemy {
                         b.color = '#e5c86a'; b.life = 120;
                         globalEnemyBullets.push(b);
                     }
-                    audio.sfx?.('popupStorm');
+                    fire = 'bananaFire';
                 } else {
                     const base = Math.atan2(target.y - cy, target.x - cx);
                     const popup = target.variant === 1;
@@ -2292,7 +2377,7 @@ class Boss extends Enemy {
                         b.life = popup ? 100 : 90;
                         globalEnemyBullets.push(b);
                     }
-                    audio.sfx?.(popup ? 'popupStorm' : 'dialUpScream');
+                    fire = popup ? 'popupStorm' : 'dialUpScream';
                 }
                 this._bonziAttack = null;
                 break;
@@ -2352,6 +2437,7 @@ class Boss extends Enemy {
                         }
                     } else if (variant === 1) {
                         // Ink rain from above
+                        fire = 'inkRain';
                         for (let i = 0; i < 5 + this.phase * 2; i++) {
                             const bx = this.x + (i - 2) * 16 + (Math.random() - 0.5) * 12;
                             const b = new Bullet(bx, this.y - 10, 0, 1.4, 1);
@@ -2455,6 +2541,10 @@ class Boss extends Enemy {
                                 warning: 30,         // frames remaining as warning blink
                             });
                         }
+                        // The blades themselves, from where they come up and as long as they
+                        // are there: the warning is heard too.
+                        fire = null;
+                        if (this.hazards.length) sfxFrom('sawField', px);
                     }
                 }
                 break;
@@ -2518,6 +2608,7 @@ class Boss extends Enemy {
                     }
                 } else if (this.attackIndex % 3 === 1) {
                     // R232: ground stomp wave — 2 shockwave shots out from feet
+                    fire = 'stomp';
                     const cy = this.y + this.h - 4;
                     for (const dir of [-1, 1]) {
                         const b = new Bullet(this.x + this.w / 2, cy, dir * speed * 1.1, 0, 1);
@@ -2680,6 +2771,7 @@ class Boss extends Enemy {
                 {
                     const mod = (this.phase === 2) ? 4 : 3;
                     const variant = this.attackIndex % mod;
+                    if (variant > 1) fire = 'boss_jobs_glitch';     // he bends reality instead of throwing
                     if (variant === 0) {
                         // iPod barrage
                         const shots = this.phase === 2 ? 4 : 3;
@@ -2769,6 +2861,7 @@ class Boss extends Enemy {
                 {
                     const mod = (this.phase === 2) ? 4 : 3;
                     const variant = this.attackIndex % mod;
+                    fire = [null, 'chopperGun', 'rpgLaunch', 'chopperGun'][variant];     // the bombs are heard before: see update()
                     if (variant === 0) {
                         // CARPET BOMB — bombs evenly across the chopper width.
                         // R412: bumped color from dark grey #404048 to hot
@@ -2791,7 +2884,6 @@ class Boss extends Enemy {
                             b.color = '#ffc060'; b._art = 'round';
                             globalEnemyBullets.push(b);
                         }
-                        audio.sfx?.('chopperGun');
                     } else if (variant === 2) {
                         // MISSILE SALVO — 4 missiles from wing pods,
                         // angled downward + slight track toward player
@@ -2805,7 +2897,6 @@ class Boss extends Enemy {
                             b.color = '#ff3040'; b._art = 'missile';
                             globalEnemyBullets.push(b);
                         }
-                        audio.sfx?.('chopperGun');
                     } else {
                         // STRAFE RUN (phase 2): 7-shot wide spray
                         // R365: widened for the new 240px chopper —
@@ -2821,11 +2912,11 @@ class Boss extends Enemy {
                             b.color = '#ff8030'; b._art = 'round';
                             globalEnemyBullets.push(b);
                         }
-                        audio.sfx?.('chopperGun');
                     }
                 }
                 break;
         }
+        if (fire) this._heard(fire);
 
         const muzzle = MUZZLES[this.kind];
         for (let i = firstShot; muzzle && i < globalEnemyBullets.length; i++) {
@@ -3700,6 +3791,9 @@ export class EnemyManager {
         this.bossEscapes = false;   // the story lets the boss of this stage run (set per stage)
         this.lostCount = 0;         // # of new "target lost" bubbles this stage
         this._whizzCooldown = 0;    // cap whizz SFX retriggers in dense barrages
+        this._ticks = 0;
+        this._quiet = {};           // until when a sound that comes often is not heard again
+        this._pops = [];            // mines of a chain that are yet to be heard
     }
     // Total "target lost" bubbles fired since the last clear(). Used by the
     // GHILLIE SUIT achievement and resets on stage start.
@@ -3707,6 +3801,7 @@ export class EnemyManager {
     clear() {
         this.enemies.length = 0;
         this.defeats.clear();
+        this._pops.length = 0;
         resetEnemyTransientState();
     }
     // Owl hoot: enemies within radius briefly look up — attack timers freeze
@@ -3771,6 +3866,7 @@ export class EnemyManager {
     }
     spawnBoss(x, y, kind) {
         const tpl = BOSS_TEMPLATES[kind];
+        if (kind === 'BONZI') audio.prepare('platform', 'gorilla', 'world');     // his voice: stage 26 has it already, practice has not
         const boss = new Boss(x - tpl.w / 2, y - tpl.h, kind);
         // Bosses scale less aggressively — already tuned individually.
         // R649: campaign difficulty applies at HALF strength to bosses too, so
@@ -3815,8 +3911,9 @@ export class EnemyManager {
                 particles.floatingText(m.x, m.y - 6, 'CHAIN', '#ffd060', 22, -0.4, 1);
                 m._detonateMine(level);
                 // R641: rising cascade pop — each link pitches up off `detonated`
-                // so a packed cluster reads as a building "bup-bup-BUP" ripple.
-                audio.sfx?.('mineChainPop', detonated);
+                // so a packed cluster reads as a building "bup-bup-BUP" ripple. They all
+                // go off in this tick, and the mixer would drop every one but the first.
+                this._pops.push({ wait: 3 * detonated + 3, x: m.x, link: detonated });
                 this.bullets.splice(i, 1);
                 detonated++;
                 // This link seeds the next ring of the cascade.
@@ -3824,6 +3921,34 @@ export class EnemyManager {
             }
         }
         return detonated;
+    }
+
+    // For what would rattle on without a pause: true at most once in so many ticks.
+    _mayHear(what, ticks) {
+        if (this._ticks < this._quiet[what]) return false;
+        this._quiet[what] = this._ticks + ticks;
+        return true;
+    }
+
+    // A shot that does nothing rings off the steel. Fire does not ring.
+    _blocked(b) {
+        if (b.weapon !== 'FLAME' && this._mayHear('plate', 5)) sfxFrom('ricochet', b.x);
+    }
+
+    // A shot has ended in the scenery, or on him. What bursts is always heard, a round only
+    // now and then, and not where he cries out himself.
+    _landed(b, onHim = false) {
+        const [name, gain] = LANDS[b._bonziShot || b._spindlerShot || b._art] || ['bulletWall', 0.4];
+        if (name && (gain > 0.5 || !onHim && this._mayHear('wall', 9))) sfxFrom(name, b.x, gain);
+    }
+
+    // A shot that has only just missed him, once for each. What lies there, is stuck or
+    // flies back does not pass him.
+    _whizz(b, player) {
+        const away = (b.x - player.x - player.w / 2) * b.vx + (b.y - player.y - player.h / 2) * b.vy;
+        if (away <= 0 || b.stuck || b._parried || b._whizzHeard || !this._mayHear('whizz', 9)) return;
+        b._whizzHeard = true;
+        sfxFrom('whizz', b.x);
     }
 
     // Pounce target scan — while the player is hidden (grass/water/cover),
@@ -3867,7 +3992,7 @@ export class EnemyManager {
         if (player.state === STATE.DASH_ATTACK && e.intersects(player)) {
             if (!player.dashAtkHits.has(e)) {
                 player.dashAtkHits.add(e);
-                const killed = e.hurt(3, player.facing, { knockBack: 1.8 });
+                const killed = e.hurt(3, player.facing, { knockBack: 1.8, sound: 'knifeHit' });
                 particles.hitBurst?.(e.x + e.w / 2, e.y + e.h / 2, '#ffe070');
                 player.dmgDealt['MELEE'] = (player.dmgDealt['MELEE'] || 0) + 3;
                 if (killed) {
@@ -3915,7 +4040,7 @@ export class EnemyManager {
                 const baseDmg = 3;
                 const dmg = player._tantrum ? baseDmg * 2 : baseDmg;
                 const knockDir = (e.x + e.w / 2) < (player.x + player.w / 2) ? -1 : 1;
-                const killed = e.hurt(dmg, knockDir, { knockBack: 2.0 });
+                const killed = e.hurt(dmg, knockDir, { knockBack: 2.0, sound: 'kick' });
                 if (player._tantrum) {
                     particles.floatingText(
                         e.x + e.w / 2, e.y - 6, 'RAGE!', '#ff5050', 30, -0.5, 1
@@ -3946,7 +4071,7 @@ export class EnemyManager {
                     // Deflect: reverse bullet, mark deflected so it
                     // doesn't damage same enemy again immediately.
                     particles.hitSpark(b.x, b.y, '#a0a0c0');
-                    audio.sfx?.('bossHit');
+                    this._blocked(b);
                     b.vx = -b.vx * 0.7;
                     b.vy = (Math.random() - 0.5) * 1.2;
                     b.damage = 0;  // deflected bullets become harmless
@@ -3984,7 +4109,7 @@ export class EnemyManager {
                         this.bullets.push(reflected);
                         particles.hitSpark(b.x, b.y, '#80e0ff');
                         particles.floatingText(e.x + e.w / 2, e.y - 4, 'PARRY', '#80e0ff', 36, -0.4, 1);
-                        audio.sfx('bossHit');
+                        this._blocked(b);
                         continue;
                     }
                     // Past the cap: bullet passes through, damages the
@@ -3995,7 +4120,7 @@ export class EnemyManager {
                 const opts = {};
                 if (b.weapon === 'SPREAD') opts.knockBack = 1.4;
                 if (b.weapon === 'THUNDER') opts.knockBack = 2.0;
-                if (b.weapon === 'FLAME')  { opts.burn = 90; opts.burnDPS = 0.08; opts.burnBy = player; }
+                if (b.weapon === 'FLAME')  { opts.burn = 90; opts.burnDPS = 0.08; opts.burnBy = player; opts.sound = ''; }
                 const knockDir = b.vx > 0 ? 1 : (b.vx < 0 ? -1 : (e.x < player.x ? 1 : -1));
                 // R627: pass the shot's travel direction so directional
                 // weak points (turret blind side) can read it in hurt().
@@ -4031,6 +4156,7 @@ export class EnemyManager {
                 continue;
             }
             if (c.runs != null && ++c.runs > 10) {
+                if (c.runs === 11) sfxFrom('bossRun', c.cx);
                 c.cx += Math.min(3, (c.runs - 10) * 0.2);
                 // Dust where he comes down.
                 if ((c.runs - 10) % STRIDE === LEAP && standsOn(level, c.cx, c.groundY) && sprites.has('dust_1')) particles.spriteBurst(c.cx - 8, c.groundY - 11, 1, 4, 'dust');
@@ -4056,6 +4182,8 @@ export class EnemyManager {
         // runs for both. One-shot manager effects (whizz SFX, cull score,
         // punt-flight kill credit) stay anchored to the first arg.
         const duoPls = partner ? [player, partner] : [player];
+        this._ticks++;
+        ear = player.x + player.w / 2;     // from here on sfxFrom() collects, until the end of this
         if (this._whizzCooldown > 0) this._whizzCooldown--;
         this.tickFallen(level);
         for (const pl of duoPls) this._scanPounce(pl);
@@ -4213,7 +4341,7 @@ export class EnemyManager {
                     mine.life = 90;                     // travel budget before fizzle
                     mine.color = '#80e0ff';
                     particles.floatingText(mine.x, mine.y - 8, 'PUNT!', '#80e0ff', 26, -0.6, 1);
-                    audio.sfx?.('minePunt');     // R641: metallic kick-clang, not a UI blip
+                    sfxFrom('minePunt', mine.x);     // R641: metallic kick-clang, not a UI blip
                     punted = true;
                     break;
                 }
@@ -4265,8 +4393,9 @@ export class EnemyManager {
         // Enemy bullets
         if (this._whizzCooldown > 0) this._whizzCooldown--;
         for (let i = this.bullets.length - 1; i >= 0; i--) {
-            const b = this.bullets[i];
+            const b = this.bullets[i], flew = !b.stuck;
             b.update(level);
+            if (flew && b.stuck) this._landed(b);
             // R636: a punted mine that wall/floor-detonated inside Bullet.update
             // leaves a _chainSeed — touch off the surrounding cluster here, where
             // we have the bullet array, before the dead mine is spliced out.
@@ -4282,7 +4411,7 @@ export class EnemyManager {
                 const d2 = pdx * pdx + pdy * pdy;
                 if (b._prevD2 != null && d2 > b._prevD2 && b._prevD2 < 16 * 16) {
                     // d2 is now INCREASING after a near-miss → fire whizz
-                    audio.sfx?.('whizz');
+                    this._whizz(b, player);
                     this._whizzCooldown = 18;
                     b._whizzPlayed = true;
                 }
@@ -4337,6 +4466,7 @@ export class EnemyManager {
                 // is consumed.
                 if (pl.state === STATE.COVER) {
                     pl.coverHp = (pl.coverHp || 0) - 1;
+                    sfxFrom('bulletWall', b.x);     // five of these and he is thrown out
                     if (!b._paintedImpact?.('cover')) particles.hitSpark(b.x, b.y, '#a08070');
                     this.bullets.splice(i, 1);
                     outcome = 'consumed';
@@ -4347,6 +4477,7 @@ export class EnemyManager {
                 // ownership flipped so it now damages enemies. Reward for
                 // perfectly-timed dash-attacks into a barrage. Skill expression.
                 if (pl.state === STATE.DASH_ATTACK) {
+                    sfxFrom('parry', b.x);
                     b._paintedImpact?.('parry', false);
                     // Reflect: keep magnitude, flip toward where the bullet came from
                     b.vx = -b.vx * 1.2;
@@ -4371,6 +4502,7 @@ export class EnemyManager {
                         particles.hitSpark(b.x, b.y, b.color || '#ff8050');
                     }
                     pl.hurt(b.dmg, b.vx > 0 ? -1 : 1, b.x, b.y);
+                    this._landed(b, true);
                     this.bullets.splice(i, 1);
                     outcome = 'consumed';
                     break;
@@ -4388,7 +4520,7 @@ export class EnemyManager {
                 if (Math.abs(dx) < 18 && Math.abs(dy) < 8) {
                     b._whizzed = true;
                     this._whizzCooldown = 8;
-                    audio.sfx('whizz');
+                    this._whizz(b, player);     // or a moment later, above, if it is still coming
                     // Visual whizz: 4 white streak particles aligned with the
                     // bullet's velocity. Short-lived, no gravity — reads as a
                     // motion blur where the bullet just passed.
@@ -4421,6 +4553,15 @@ export class EnemyManager {
                 }
             }
         }
+
+        this._pops = this._pops.filter((pop) => {
+            if (pop.wait-- > 0) return true;
+            sfxFrom('mineChainPop', pop.x, 1, pop.link);
+            return false;
+        });
+        for (const [name, from] of asked) audio.sfxFrom(name, ...from);
+        asked.clear();
+        ear = null;
     }
 
     // Does this one pass in front of a hiding spot it is in? The paintings are solid (the
@@ -4442,6 +4583,7 @@ export class EnemyManager {
     }
 
     draw(ctx, camera, level = null) {
+        audio.look(camera.viewX);     // for sfxFrom(): the stages say so every tick, the practice arena does not
         for (const e of this.enemies) e._later = e._inFront = this._passesInFront(e, level);
         // R662: boss corpses render under live enemies, fading over the
         // last 45 frames.

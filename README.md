@@ -159,6 +159,34 @@ only turns each one down so that all stages are equally loud. After adding or re
 track run `node tools/music-levels.mjs` (needs ffmpeg) and put the table it prints into
 `src/music_levels.js`.
 
+## Sound effects
+
+Shots, blasts, steps, voices and machines are recordings, 247 effects with several takes
+each. They come in packages, `assets/sfx/<package>.bank`, one after the other and behind the
+pictures: `common` (guns, hits, steps), the one of the stage, then `world` (long and rare
+ones). The others follow with the stages that need them.
+
+- `tools/sounds.json` lists every effect: the description it was made from, which takes are
+  used, how long and how loud it is (a machine gun shot is -15), and what is done to it.
+- `python3 tools/make-sounds.py` cuts what has changed in that list out of the originals and
+  packs it (needs ffmpeg, numpy and scipy). The originals are in `_reference/sfx/`, not in
+  git: keep a copy.
+- `tools/new-takes.mjs` has new takes made from a description (fal.ai, needs a key).
+- `python3 tools/hear-sounds.py` lets a trained recogniser listen to every take and names
+  those with an animal in them that does not belong there. Run it after new takes: "he ducks
+  into a doorway" came back as a duck, and the gorilla once barked. (Needs torch and
+  transformers, fetches 350 MB the first time.)
+- `src/recorded.js` says how the game plays them: loops, echo after a burst, which take of
+  another effect is borrowed, when the music steps back.
+
+In the code: `audio.sfx('mg')`, `audio.sfxAt(name, gain, pan)` or, on platform and brawler
+stages, `audio.sfxFrom(name, x)` for a place in the world. Loops are asked for again and
+again while they are on. The level is in the file, so a gain is only for distance.
+
+Without its package an effect is computed, as all of them were up to R731. Menus and the
+short musical signals still are. `npm run test:assets` checks that every name the code plays
+exists and that packages and lists agree.
+
 ## Layout
 
 - `src/` — engine
@@ -177,10 +205,11 @@ track run `node tools/music-levels.mjs` (needs ffmpeg) and put the table it prin
   - `parallax.js` — multi-layer painted backgrounds
   - `art.js`, `sprites.js` — which pictures load when, and the loader
   - `input.js`, `control_prompts.js` — keyboard, mouse, controller, touch, and their labels
-  - `audio.js`, `hud.js`, `camera.js`, `particles.js`, `pickups.js`, `pixelfont.js`
+  - `audio.js`, `recorded.js`, `music_levels.js` — mixer, sound effects, music
+  - `hud.js`, `camera.js`, `particles.js`, `pickups.js`, `pixelfont.js`
   - `achievements.js`, `options.js`, `ghost.js`, `leaderboard.js` — what is saved
 - `api/` — leaderboard (Vercel function + Neon Postgres)
-- `assets/` — sprites, painted backgrounds, music
+- `assets/` — sprites, painted backgrounds, music, sound effects
 - `sourceart/` — PNG masters of the large paintings
 - `tools/` — canonical test + audit scripts
 - `tools/captures/` — ad-hoc visual capture scripts kept for archaeology
@@ -193,10 +222,10 @@ track run `node tools/music-levels.mjs` (needs ffmpeg) and put the table it prin
 - Scene state machine: BOOT → TITLE → STORY → STAGE_INTRO → READY → PLAY / FPS_PLAY / BEAT_PLAY → BOSS_INTRO → STAGE_CLEAR → STAGE_CARD → ... → GAME_COMPLETE → EPILOGUE
 - 27 stages: a 15-stage campaign (1-13, plus 3B and 4B), the Recycle Bin secret, Training, eight post-game stages (P1-P8, Time Trial among them), and the Boss Rush and Endless modes
 - Five kinds of play: platformer (default), corridor shooter, brawler, turret defense, first-person
-- Web Audio for SFX (procedural) + HTML5 audio for music (cross-faded tracks)
+- Web Audio for effects (recordings, computed where one is missing) + HTML5 audio for music (cross-faded tracks)
 
 ## Conventions
 
 - No build step. ES modules served direct.
-- Art is painted. Procedural drawing is only a fallback for a file that failed to load.
+- Art is painted, effects are recorded. Drawing and computing them is only a fallback for a file that failed to load.
 - Visual changes verified via `tools/quick-tour.mjs` or a one-off in `tools/captures/`.

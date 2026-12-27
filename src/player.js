@@ -1,7 +1,7 @@
 // Player. State machine, physics, weapons. The whole feel of the game
 // lives here, so we tune by hand.
 
-import { GAME, STATE, AIM, WEAPON, HURT_FLASH, AMBIENT, STAGES } from './constants.js';
+import { GAME, STATE, AIM, WEAPON, HURT_FLASH, AMBIENT, TILE } from './constants.js';
 import { input } from './input.js';
 import { promptFor } from './control_prompts.js';
 import { audio } from './audio.js';
@@ -67,6 +67,23 @@ const JUMP_V = -7.5;         // ~3 tiles of vertical clearance; reaches platform
 export const CHARACTER_PROFILE = {
     clippy: { speedMul: 1.0, accelMul: 1.0, jumpMul: 1.0, airFricMul: 1.0 },
     bonzi:  { speedMul: 0.8, accelMul: 0.85, jumpMul: 1.1, airFricMul: 0.95 },
+};
+// What each of the two sounds like: a wire figure in boots, and two hundred kilos of gorilla.
+export const BODY_SOUND = {
+    clippy: { jump: 'jump', land: 'land', slide: 'slide', grab: 'ledgeGrab', rage: 'rageRoar', hurt: 'hurt', die: 'hurt' },
+    bonzi:  { jump: 'backdash', land: 'gorillaLand', slide: 'gorillaCharge', grab: 'land', rage: 'bonziTagIn', hurt: 'gorillaHurt', die: 'gorillaDie' },
+};
+// What a stage is made of in the paintings of level.js: his step on it, a shot into it, and
+// whether an empty case rings on it. `on`: platforms of another kind. `rung`: wooden ladders.
+const STONE = { step: 'step', shot: 'bulletWall', hard: true };
+export const GROUND = {
+    jungle:     { step: 'stepGrass',  shot: 'bulletWood', on: 'stepWood', rung: 'stepWood' },
+    breakroom:  { ...STONE, rung: 'stepWood' },
+    serverroom: { step: 'stepMetal',  shot: 'bulletMetal', hard: true },
+    sewer:      { step: 'stepWet',    shot: 'bulletMetal', hard: true, on: 'stepMetal' },
+    boardroom:  { step: 'stepCarpet', shot: 'bulletWood', on: 'stepWood', rung: 'stepWood' },
+    keynote:    { step: 'stepWood',   shot: 'bulletWood', hard: true, on: 'stepMetal' },
+    founder: STONE, cloud: STONE, reality: STONE, ground_apocalypse: STONE,
 };
 const JUMP_CUT = 0.42;       // velocity * this when jump released early
 const SLIDE_V = 3.2;
@@ -206,6 +223,12 @@ export class Player {
         // input2 to the second live player.
         this.input = input;
         this._profile = CHARACTER_PROFILE[character] || CHARACTER_PROFILE.clippy;
+        // Only for what is heard: the voice, the floor, a clock and when things last sounded.
+        this._sound = BODY_SOUND[character] || BODY_SOUND.clippy;
+        this._ground = STONE;
+        this._ticks = 0;
+        this._soundedAt = {};
+        this._caseLands = (x) => { if (this._now('case', 12)) audio.sfxFrom('shellDrop', x); };
         this.state = STATE.IDLE;
         this.onGround = false;
         this.coyote = 0;
@@ -499,6 +522,8 @@ export class Player {
         this._chainsawImpactCooldown = 0;
         this._chainsawContacts = new Set();
         this._shotRecoil = null;
+        this._gunFalls = 0;
+        this._droppingIn = false;
         this._chargeTimer = 0;
         this._chargeActive = false;
         this.comboTimer = 0;
@@ -546,6 +571,9 @@ export class Player {
         // Cache camera origin for aim-relative-to-screen calculation
         if (camera) { this._cameraX = camera.viewX; this._cameraY = camera.viewY; }
         else { this._cameraX = this._cameraX || 0; this._cameraY = this._cameraY || 0; }
+        if (camera) audio.look(camera.viewX);      // game.js does it too, but not in BOSS PRACTICE
+        this._ticks++;
+        this._ground = GROUND[level?.data?.groundOverride || level?.data?.theme] || STONE;
         this._updateChainsawAnimation();
         // Bullet-time slows everything else; player still moves normally.
         if (this.bulletTimeFrames > 0) this.bulletTimeFrames--;
@@ -576,6 +604,11 @@ export class Player {
                 if (xRes.hit) this.vx = 0;
                 const yRes = level.moveY(this, this.vy, true, this.vy);
                 this.y = yRes.y;
+                // His body comes down, once. Bonzi's death cry ends on that already.
+                if (yRes.landed && this.vy > 1 && !this._isDown) {
+                    this._isDown = true;
+                    if (this.character !== 'bonzi') audio.sfx(level.isWater?.(this.x + this.w / 2, this.y + this.h - 2) ? 'splash' : 'bodyFall');
+                }
                 if (yRes.hit) this.vy = 0;
                 // Dying over a pit: there's no floor to catch the body, so cap
                 // the fall at the level floor rather than letting it sink an
@@ -604,12 +637,12 @@ export class Player {
             this.rageFrames--;
             if (this.rageFrames === 0) {
                 particles.floatingText(this.x + this.w / 2, this.textY(), 'CALM', '#a0c0ff', 50);
+                if (this.character !== 'bonzi') audio.sfx('rageEnd');      // he can be hurt again
             }
         } else if (!this.rageUsedThisStage && this.hp > 0 && this.hp <= 1 && this.state !== STATE.DIE) {
             this.rageFrames = this.rageMaxFrames;
             this.rageUsedThisStage = true;
-            audio.sfx?.('powerup');
-            audio.sfx?.('explosion');
+            audio.sfx(this._sound.rage);
             particles.floatingText(this.x + this.w / 2, this.textY(2) - 12, 'RAGE!!', '#ff3030', 70, -0.9, 1.4);
             // R418b: speech-bubble bark so the player reads WHY they're invuln
             this._idleBarkText = RAGE_BARKS[(Math.random() * RAGE_BARKS.length) | 0];
@@ -630,7 +663,12 @@ export class Player {
         // runs during PAUSE while update() doesn't — letting players cool an
         // overheated MG and reset grapple/taunt by sitting on the pause menu.
         // Ticking them here keeps them frozen while paused.
-        if (this.recoilTimer > 0) this.recoilTimer--;
+        if (this.recoilTimer > 0 && --this.recoilTimer === 0 && this.weapon === 'SHOTGUN' && this.fireCooldown >= 6) {
+            // From now on the picture shows him pumping (r720-player-art.js). In RAGE and
+            // overcharge the next shot is too close for it.
+            audio.sfx('shotgunPump');
+        }
+        if (this._gunFalls > 0 && --this._gunFalls === 0) audio.sfx('weaponLost');     // see hurt()
         if (this._squashFrames > 0) this._squashFrames--;
         if (this.mgHeat > 0) this.mgHeat = Math.max(0, this.mgHeat - 1.5);
         if (this.mgVentLock > 0) this.mgVentLock--;
@@ -720,7 +758,7 @@ export class Player {
                 this.dashAtkTimer = DASH_ATK_FRAMES;
                 this.dashAtkHits = new Set();
                 this.iFrames = Math.max(this.iFrames, DASH_ATK_FRAMES - 4);
-                audio.sfx('slide');
+                audio.sfx('dashAttack');
                 particles.dust(this.x + this.w / 2, this.y + this.h);
             }
         } else if (this.state === STATE.ROLL) {
@@ -825,7 +863,7 @@ export class Player {
                     this.vy = -2.2;
                     audio.sfx('crateBreak');
                     particles.dust(this.x + this.w / 2, this.y + this.h - 2);
-                }
+                } else if (this._now('cover', 20)) audio.sfxAt('coverIn', 0.6);
                 this.coverHp = 5;
             }
         } else {
@@ -852,8 +890,7 @@ export class Player {
         // An interrupted charge must not survive a dash, hit, or climb and
         // unexpectedly discharge when ordinary controls resume.
         if (![STATE.IDLE, STATE.RUN, STATE.CROUCH, STATE.CRAWL, STATE.PRONE].includes(this.state)) {
-            this._chargeTimer = 0;
-            this._chargeActive = false;
+            this._endCharge();
         }
 
         // Move and resolve collision
@@ -873,7 +910,14 @@ export class Player {
             if (yRes.landed) {
                 if (!this.onGround && this.vy > 2) {
                     particles.dust(this.x + this.w / 2, this.y + this.h);
-                    audio.sfx('land');
+                    // As loud as he comes down hard, and on what he comes down on. Bonzi shakes
+                    // the ground, but after every jump that must not drown his own gun.
+                    // Tagged in, he is not there yet: he is heard when he drops in (game.js).
+                    const hard = Math.min(1, this.vy / GAME.MAX_FALL);
+                    if (!this._droppingIn) {
+                        audio.sfxAt(this._sound.land, this.character === 'bonzi' ? hard * 0.6 : hard);
+                        this._footfall(level, hard);
+                    }
                     // Hard-landing squash — 8 frames of vertical squish that
                     // bounces back. Magnitude scales with impact velocity.
                     this._squashFrames = Math.min(10, 4 + Math.floor(this.vy));
@@ -956,13 +1000,14 @@ export class Player {
             // Occasional frog croak from the surrounding swamp
             this._frogTick = (this._frogTick || 0) + 1;
             if (this._frogTick >= AMBIENT.FROG_CROAK_MIN_GAP_F && Math.random() < AMBIENT.FROG_CROAK_PROB) {
-                audio.sfx('frogCroak');
+                this._frogSide = -(this._frogSide || 1);
+                audio.sfxFrom('frogCroak', this.x + this._frogSide * 80);
                 this._frogTick = 0;
             }
         } else {
             // Splash exit burst
             if (wasInWater) {
-                audio.sfx('splash');
+                audio.sfxAt('splash', 0.5);
                 particles.waterSplash(this.x + this.w / 2, this.y + this.h);
             }
             this.waterHidden = false;
@@ -975,22 +1020,15 @@ export class Player {
         this.grassHidden = level.isGrass(this.x + this.w / 2, this.y + this.h / 2)
             || level.isGrass(this.x + this.w / 2, this.y + 4);
 
-        // Footstep tick when running on the ground.
-        // Skip footstep sfx when grass-hidden — sells the "stealth" beat,
-        // and prevents step audio from giving the player's position away
-        // while the AI thought-bubbles say "WHERE'D HE GO?".
+        // Neither steps nor dust while he hides in tall grass and the enemies think
+        // "WHERE'D HE GO?".
+        if (!this.grassHidden) this._hearFeet(level);
         if (this.onGround && Math.abs(this.vx) > 0.8 && this.state !== STATE.SLIDE && !this.grassHidden) {
             this._footstepTick = (this._footstepTick || 0) + 1;
             if (this._footstepTick >= 14) {
                 this._footstepTick = 0;
-                // R566j: surface-aware footstep variants. Look up the stage
-                // theme from the game scope; map to a synth flavor. Water
-                // beats theme (wade has its own sustained sound).
-                const stepKey = this.inWater ? 'wade' : this._footstepKeyForTheme();
-                audio.sfxAt(stepKey, this.inWater ? 1 : 4);     // or the music covers them
                 // Foot-plant dust at the trailing heel. Suppressed in water
-                // (the wade SFX + ripple already sell that beat) and grass
-                // (stealth — no telltale dust either).
+                // (the wade SFX + ripple already sell that beat).
                 if (!this.inWater) {
                     const heelX = this.x + this.w / 2 - this.facing * 3;
                     particles.spawn(
@@ -1040,28 +1078,32 @@ export class Player {
         this._updateAfterimages();
     }
 
-    // R566j: pick footstep flavor by current stage theme. Falls back to
-    // the generic concrete 'step' if no theme info / no override. Stays
-    // null-safe for early-boot ticks before currentStage is set.
-    _footstepKeyForTheme() {
-        const game = (typeof window !== 'undefined') ? window.__game : null;
-        const stage = game?.currentStage;
-        if (!stage || !Array.isArray(STAGES) || !STAGES[stage]) return 'step';
-        const theme = STAGES[stage].theme;
-        switch (theme) {
-            case 'serverroom':
-            case 'cloud':
-                return 'stepMetal';        // server-grate clank + faint ring
-            case 'sewer':
-                return 'stepWet';          // wet-concrete slosh
-            case 'boardroom':
-            case 'keynote':
-                return 'stepCarpet';       // muted plush carpet thud
-            case 'jungle':
-                return 'stepGrass';        // leafy crunch + rustle
-            default:
-                return 'step';             // breakroom, founder, reality
-        }
+    // For what can come in bursts: true if `name` has not sounded for `gap` ticks. Then it does now.
+    _now(name, gap) {
+        if (this._ticks - (this._soundedAt[name] ?? -gap) < gap) return false;
+        this._soundedAt[name] = this._ticks;
+        return true;
+    }
+
+    // A step is heard when the picture puts a foot down (r720-player-art.js): in a run that is
+    // the second and the fifth of six. Bonzi waddles eight of them a second, too many for his
+    // weight: only one foot counts. Every other step is softer, and in water not heard at all.
+    _hearFeet(level) {
+        const crawls = this.state === STATE.CRAWL, picture = Math.floor(this.animFrame);
+        if (!this.onGround || !(crawls || this.state === STATE.RUN) || Math.abs(this.vx) < (crawls ? 0.3 : 0.8)) return;
+        const [apart, foot] = crawls ? [2, 0] : this.character === 'bonzi' ? [4, 0] : [3, 1];
+        if (picture % apart !== foot || picture === this._stepped) return;
+        this._stepped = picture;
+        const second = Math.floor(picture / apart) % 2 === 1;
+        if (crawls) { if (!this.inWater) audio.sfx('crawl'); }
+        else if (!this.inWater || !second) this._footfall(level, second ? 0.7 : 1);
+    }
+
+    // His boot on whatever is under it.
+    _footfall(level, gain = 1) {
+        if (!this._now('step', 6)) return;      // not when he lands and again when he runs on
+        const up = [this.w / 2, 2, this.w - 2].some((at) => level.tileAt(this.x + at, this.y + this.h + 1) === TILE.PLATFORM);
+        audio.sfxAt(this.inWater ? 'wade' : up && this._ground.on || this._ground.step, gain);
     }
 
     _updateAfterimages() {
@@ -1147,7 +1189,7 @@ export class Player {
             this.onCover = true;
             // R344: track frames-in-cover for the enter/exit fade.
             this._coverT = 0;
-            audio.sfx('select');
+            if (this._now('cover', 20)) audio.sfx('coverIn');      // UP still held, he is back at once after a shot
             return;
         }
 
@@ -1161,7 +1203,7 @@ export class Player {
             this.dashAtkTimer = DASH_ATK_FRAMES;
             this.dashAtkHits = new Set(); // each enemy hit only once per dash
             this.iFrames = Math.max(this.iFrames, DASH_ATK_FRAMES - 4);
-            audio.sfx('slide');
+            audio.sfx('dashAttack');
             particles.dust(this.x + this.w / 2, this.y + this.h);
             return;
         }
@@ -1178,7 +1220,7 @@ export class Player {
                 this.weaponLevel = 1;
                 this.weaponTimer = -1;   // R181: persist until hit
                 this.weaponPickupFlash = 18;
-                audio.sfx('select');
+                audio.sfx('hudWeaponCycle');
             }
         }
 
@@ -1214,15 +1256,13 @@ export class Player {
                 this.state = STATE.BACKDASH;
                 this.backdashTimer = BACKDASH_FRAMES;
                 this.iFrames = Math.max(this.iFrames, BACKDASH_FRAMES);
-                audio.sfx('slide');
+                audio.sfx('backdash');
                 particles.dust(this.x + this.w / 2, this.y + this.h);
             } else {
                 this.state = STATE.DASH_ATTACK;
                 this.dashAtkTimer = DASH_ATK_FRAMES;
                 this.dashAtkHits = new Set();
                 this.iFrames = Math.max(this.iFrames, DASH_ATK_FRAMES - 4);
-                // R566k: dedicated knife-strike sound — air-cut whoosh +
-                // impact crack + sub punch. Was reusing the slide rush.
                 audio.sfx('dashAttack');
                 particles.dust(this.x + this.w / 2, this.y + this.h);
             }
@@ -1307,7 +1347,7 @@ export class Player {
             this.state = STATE.SPIN_JUMP;
             this.spinAngle = 0;
             this._spinJumpVisual = false;
-            audio.sfxAt('jump', 2);
+            audio.sfx(this._sound.jump);
         }
         // Mid-air jump press — try wall-jump first, fall through to
         // double-jump if no wall. Previously these were two separate
@@ -1332,7 +1372,7 @@ export class Player {
                     this.state = STATE.SPIN_JUMP;
                     this.spinAngle = 0;
                     this._spinJumpVisual = true;
-                    audio.sfxAt('jump', 2);
+                    audio.sfx(this._sound.jump);
                     const dustX = this.x + (leftWall ? 0 : this.w);
                     particles.dust(dustX, this.y + this.h - 4);
                     wallJumped = true;
@@ -1346,7 +1386,7 @@ export class Player {
                 this.state = STATE.SPIN_JUMP;
                 this.spinAngle = 0;
                 this._spinJumpVisual = true;
-                audio.sfxAt('jump', 2);
+                audio.sfx(this._sound.jump);
                 // Visual: ring puff at feet to telegraph the double-jump
                 particles.dust(this.x + this.w / 2, this.y + this.h);
                 for (let i = 0; i < 6; i++) {
@@ -1380,9 +1420,11 @@ export class Player {
         if (eligible && this.input.isHeld('shoot')) {
             // Charging — don't spam-fire while building up.
             this._chargeTimer++;
+            // Not on the first tick: a tap from a crouch is an ordinary shot.
+            if (this._chargeTimer === 10) audio.sfx('mgCharge');
             if (this._chargeTimer >= CHARGE_FULL && !this._chargeActive) {
                 this._chargeActive = true;
-                audio.sfx('select');  // small "ready" tick at full charge
+                audio.sfx('gunCock');      // full: let go
             }
             // While charging, suppress normal MG fire by not calling _shoot.
             return;
@@ -1397,15 +1439,13 @@ export class Player {
             } else if (this.fireCooldown <= 0) {
                 this._shoot(level);
             }
-            this._chargeTimer = 0;
-            this._chargeActive = false;
+            this._endCharge();
             return;
         }
         // Releasing before full charge, jumping, or changing weapons clears
         // the meter. Separate taps cannot bank fragments of a charged shot.
         if (!eligible || !this.input.isHeld('shoot')) {
-            this._chargeTimer = 0;
-            this._chargeActive = false;
+            this._endCharge();
         }
         if (this.input.isHeld('shoot') && this.fireCooldown <= 0) {
             this._shoot(level);
@@ -1473,7 +1513,7 @@ export class Player {
             this._climbTick = (this._climbTick || 0) + 1;
             if (this._climbTick >= 14) {
                 this._climbTick = 0;
-                audio.sfx('climbRung');
+                audio.sfx(this._ground.rung || 'climbRung');
             }
         } else {
             this._climbTick = 0;
@@ -1484,7 +1524,7 @@ export class Player {
             this.state = STATE.JUMP;
             this.vy = JUMP_V * 0.7;
             this.onLadder = false;
-            audio.sfxAt('jump', 2);
+            audio.sfx(this._sound.jump);
         }
         // Off at the top, the bottom or the side. While his feet are on a rung he holds on.
         if (!this._atLadder(level) && this._ladderTop(level, this.y + this.h - 1) == null) {
@@ -1583,7 +1623,7 @@ export class Player {
         this.input.consume('jump');
         this.slideTimer = SLIDE_FRAMES;
         this.iFrames = Math.max(this.iFrames, SLIDE_FRAMES); // brief invincibility
-        audio.sfx('slide');
+        audio.sfx(this._sound.slide);
         particles.dust(this.x + this.w / 2, this.y + this.h);
         // R568e: Bonzi's shoulder-charge tracks hit enemies per charge so a
         // single charge can chain through a crowd but not double-hit one enemy.
@@ -1714,6 +1754,7 @@ export class Player {
             life: 80,
             piercing: true,   // punches through anything in its line
             hits: new Set(),
+            volley: this.shotsFired,
             _charged: true,    // flag so onBulletHit can render bigger hit FX
         });
         particles.muzzleFlash(baseX, baseY, ndx, ndy, '#ffffff');
@@ -1759,7 +1800,7 @@ export class Player {
                 // Remove every stuck banana that we just detonated.
                 this.bullets = this.bullets.filter(b => !(b.banana && b.stuck));
                 this.fireCooldown = WEAPON.BANANA.fireRate;
-                audio.sfx('bananaDetonateChain');
+                if (stuckBananas.length > 1) audio.sfx('bananaDetonateChain');
                 return;
             }
         }
@@ -1824,6 +1865,7 @@ export class Player {
                 chain: w.chain || false,
                 dot: w.dot || false,
                 hits: new Set(),
+                volley: this.shotsFired,    // see _shotLands
             };
             this.bullets.push(b);
         };
@@ -1931,13 +1973,13 @@ export class Player {
                         if (c.hp <= 0) {
                             c.alive = false;
                             particles.explosion(ccx, ccy, '#604030', 12);
-                            audio.sfx('explode');
+                            audio.sfxFrom('crateBreak', ccx);
                             // Spawn the crate's drop
                             if (c.drop && game?.pickups?.spawn) {
                                 game.pickups.spawn(ccx - 4, ccy - 4, c.drop);
                             }
                         } else {
-                            audio.sfx('crateHit');
+                            audio.sfxFrom('crateHit', ccx);
                         }
                     }
                 }
@@ -1956,12 +1998,12 @@ export class Player {
                         if (wall.hp <= 0) {
                             wall.alive = false;
                             particles.explosion(wcx, wcy, '#604030', 16);
-                            audio.sfx('explode');
+                            audio.sfxFrom('wallBreak', wcx);
                             if (wall.drop && game?.pickups?.spawn) {
                                 game.pickups.spawn(wcx - 4, wcy - 4, wall.drop);
                             }
                         } else {
-                            audio.sfx('crateHit');
+                            audio.sfxFrom(this._ground.shot, wcx);
                         }
                     }
                 }
@@ -2052,15 +2094,13 @@ export class Player {
             if (this.weapon === 'MG' || this.weapon === 'SPREAD' || this.weapon === 'SHOTGUN') {
                 const shellFloor = this.onGround ? this.y + this.h : null;
                 particles.shellEject(this.x + this.w / 2 - this.facing * 2, this.y + 8,
-                    this.facing, shellFloor, this.weapon === 'SHOTGUN');
+                    this.facing, shellFloor, this.weapon === 'SHOTGUN', this._ground.hard ? this._caseLands : null);
             }
         }
+        // The saw roars on for as long as it is asked for now and then (recorded.js: hold).
         if (this.weapon !== 'CHAINSAW' || this._chainsawSfxCooldown <= 0) {
-            // One burst of the saw lasts eight ticks. Every sixteen, as it was, it coughed.
-            if (this.weapon === 'CHAINSAW') {
-                audio.sfxAt(w.sound, 1.5);
-                this._chainsawSfxCooldown = 6;
-            } else audio.sfx(w.sound);
+            audio.sfx(w.sound);
+            if (this.weapon === 'CHAINSAW') this._chainsawSfxCooldown = 6;
         }
         this.shotsFired++;
         // Camera kick on each shot. Only THUNDER actually shakes — the smaller
@@ -2118,7 +2158,7 @@ export class Player {
                 // Cooldown ended — start refilling immediately so the player
                 // doesn't sit with 0 charge waiting indefinitely. Audio cue.
                 this.shieldCharge = 0.0001;  // non-zero so recharge takes over
-                if (typeof audio !== 'undefined') audio.sfx('select');
+                audio.sfxAt('shieldUp', 0.5);
             }
             return;
         }
@@ -2143,6 +2183,7 @@ export class Player {
                      || this.state === STATE.DASH_ATTACK
                      || this.shieldCharge <= 0;
         const held = this.input.held.has('shield');
+        if (held && !blocked && !this.shieldActive) audio.sfx('shieldUp');
         this.shieldActive = held && !blocked;
     }
 
@@ -2165,7 +2206,7 @@ export class Player {
             if (this._chainsawRevTimer > 0) this._sawIdleT = 0;
             else if ((this._sawIdleT = (this._sawIdleT || 0) - 1) <= 0) {
                 this._sawIdleT = 23;        // each sputter runs into the next
-                audio.sfxAt('chainsawIdle', 1.2);
+                audio.sfx('chainsawIdle');
             }
         }
         if (this._chainsawHitTimer > 0) this._chainsawHitTimer--;
@@ -2221,15 +2262,17 @@ export class Player {
         const dmg = w.damage * (1 + (this.weaponLevel - 1) * 0.5)
             * this._overchargeMult() * this.damageDealtMult * this.relicDmgMult;
         this._chainsawContacts.clear();
-        let impact = null;
+        let impact = null, grinds = false;      // paper and crates it goes through at once
         for (const enemy of game?.enemies?.enemies || []) {
             if (!enemy.alive) continue;
             const contact = chainsawContact(blade, enemy);
             if (!contact || !chainsawCanReach(blade, contact, collisionLevel)) continue;
             const hpBefore = enemy.hp;
-            const killed = enemy.hurt(dmg, this.facing, { knockBack: 0.3, fromDir: this.facing });
+            // `grind`: thirty bites a second are one long sound (sawBite below), not thirty hits.
+            const killed = enemy.hurt(dmg, this.facing, { knockBack: 0.3, fromDir: this.facing, grind: true });
             const dealt = Math.max(0, Math.min(hpBefore, hpBefore - enemy.hp));
             if (dealt <= 0) continue;
+            grinds ||= !killed;
             this._chainsawContacts.add(enemy);
             // Grinding pins ordinary enemies without interrupting boss phases.
             if (enemy.behavior !== 'boss' && !enemy.isMini) enemy._stunTimer = Math.max(enemy._stunTimer || 0, 10);
@@ -2248,20 +2291,22 @@ export class Player {
             if (!contact || !chainsawCanReach(blade, contact, collisionLevel, target)) continue;
             target.hp -= dmg;
             target.hitFlash = 5;
-            if ('cracks' in target) target.cracks = Math.min(3, Math.floor((6 - target.hp) / 2));
+            const wall = 'cracks' in target;
+            if (wall) target.cracks = Math.min(3, Math.floor((6 - target.hp) / 2));
             this._chainsawHitTimer = 8;
             impact = contact;
+            grinds ||= wall && target.hp > 0;
             if (target.hp <= 0) {
                 target.alive = false;
                 particles.explosion(target.x + target.w / 2, target.y + target.h / 2, '#806040', 12);
-                audio.sfx('explode');
+                audio.sfxFrom(wall ? 'wallBreak' : 'crateBreak', target.x + target.w / 2);
                 if (target.drop) game.pickups.spawn(target.x + target.w / 2 - 6, target.y + target.h / 2 - 6, target.drop);
             }
         }
         if (impact && this._chainsawImpactCooldown <= 0) {
             particles.hitSpark(impact.x, impact.y, '#ffb040');
             particles.hitStar(impact.x, impact.y);
-            audio.sfxAt('crateHit', 3);
+            if (grinds) audio.sfx('sawBite');
             this.input.rumble?.(0.12, 0.3, 45);
             this._chainsawImpactCooldown = 6;
         }
@@ -2270,8 +2315,8 @@ export class Player {
     _hitArcSwitch(level, x, y, color) {
         if (!level?.isArcSwitch?.(x, y) || !level.disableArcs) return false;
         if (level.disableArcs()) {
-            audio.sfx?.('explosion');
-            audio.sfx?.('powerup');
+            audio.sfxFrom('explosion', x);
+            audio.sfx('powerup');
             particles.explosion(x, y, '#80e0ff', 12);
             particles.floatingText(x, y - 10, 'ARCS OFFLINE', '#80e0ff', 50, -0.5, 1.1);
             for (let s = 0; s < 8; s++) {
@@ -2348,13 +2393,14 @@ export class Player {
             // so this resolves inside the wall-hit branch before the usual
             // stick/splice logic. Only the first hit does the work + fanfare.
             if (this._hitArcSwitch(level, b.x, b.y, b.color)) {
+                this._shotLands(b);
                 this.bullets.splice(i, 1);
                 continue;
             }
             if (level.isSolid(b.x, b.y) && !onBreakableWall) {
                 particles.hitSpark(b.x, b.y, b.color);
+                if (!b.banana) this._shotLands(b);
                 // Impact-stick: MG/SPREAD/LASER bury into the wall and fade.
-                // FLAME/HOMING have their own impact effects and vanish here.
                 // Thunder after-images bypass this physical collision path.
                 if (b.weapon === 'MG' || b.weapon === 'SPREAD' || b.weapon === 'LASER') {
                     // Step back to last clear position so the bullet sits flush
@@ -2372,17 +2418,42 @@ export class Player {
                     b.stuck = true;
                     b.stuckLife = WEAPON.BANANA.stickLife;
                     b.stuckLifeMax = b.stuckLife;
-                    audio.sfx('bananaStick');
+                    audio.sfxFrom('bananaStick', b.x);
                 } else {
                     this.bullets.splice(i, 1);
                 }
                 continue;
             }
             if (b.life <= 0) {
+                if (b.homing) this._rocketBursts(b.x, b.y);
                 this.bullets.splice(i, 1);
                 continue;
             }
         }
+    }
+
+    // A shot meets a wall or the floor. One is heard for a whole volley, and in a burst every
+    // other one. A flame makes no sound there.
+    _shotLands(b) {
+        if (b.homing) { this._rocketBursts(b.prevX, b.prevY); return; }
+        if (b.weapon === 'FLAME' || (b.volley != null && b.volley === this._volleyHeard) || !this._now('shot', 6)) return;
+        this._volleyHeard = b.volley;
+        audio.sfxFrom(b.weapon === 'BANANA' ? 'bananaStick' : this._ground.shot, b.x);
+    }
+
+    // The hum of a charge that is let go, or knocked out of his hands, stops with it.
+    _endCharge() {
+        if (this._chargeTimer >= 10) audio.hush('mgCharge');
+        this._chargeTimer = 0;
+        this._chargeActive = false;
+    }
+
+    // A rocket goes off against a wall and at the end of its flight, too. Only for the eye
+    // and the ear: what does harm is a hit (onBulletHit). In RAGE every other one is heard.
+    _rocketBursts(x, y) {
+        if (this._now('burst', 10)) audio.sfxFrom('rpgImpact', x);
+        particles.spriteBurst(x, y, 1, 5, 'fx_explosion');
+        particles.shockRing(x, y, 14, 16, '#ff5030');
     }
 
     // Throw a grenade. Decrements inventory and spawns an arcing projectile
@@ -2584,6 +2655,7 @@ export class Player {
                     if (e.hurt(1.5, p.vx > 0 ? 1 : -1, { knockBack: 0.6 })) this._creditKill(e);
                     e._stunTimer = Math.max(e._stunTimer || 0, 30);
                     // Window pops out of existence after one hit
+                    audio.sfxFrom('popupPop', p.x + p.w / 2);
                     this._popups.splice(i, 1);
                     break;
                 }
@@ -2736,6 +2808,8 @@ export class Player {
             }
             // Ground / wall bounce — soft bounce on solid floor
             if (level.isSolid(g.x, g.y + 2)) {
+                // As loud as it comes down hard; on moss and carpet only half of it is left.
+                if (g.vy > 1) audio.sfxFrom('grenadeBounce', g.x, Math.min(1, g.vy / 4) * (this._ground.hard ? 1 : 0.5));
                 g.y -= 1;
                 g.vy = -g.vy * 0.4;
                 g.vx *= 0.78;
@@ -2748,6 +2822,7 @@ export class Player {
             }
             // Wall bounce
             if (level.isSolid(g.x + (g.vx > 0 ? 2 : -2), g.y)) {
+                if (Math.abs(g.vx) > 0.8) audio.sfxFrom('grenadeBounce', g.x, Math.min(1, Math.abs(g.vx) / 2.5));
                 g.vx = -g.vx * 0.5;
             }
             // Fuse expired — detonate in place
@@ -2824,7 +2899,7 @@ export class Player {
         // R422: massive expanding outer ring + white screen flash so the
         // grenade reads as ORDNANCE, not a firecracker.
         particles.shockRing(bx, by, R + 20, 30, '#fff');
-        audio.sfx('explode');
+        audio.sfxFrom('explode', bx);
         this.requestShake = Math.max(this.requestShake || 0, 7);
         game?.triggerScreenFlash?.(6, '#ffffff', 0.55);
     }
@@ -2866,7 +2941,7 @@ export class Player {
             if (c.hp <= 0) {
                 c.alive = false;
                 particles.explosion(ccx, ccy, '#604030', 12);
-                audio.sfx('explode');
+                audio.sfxFrom('crateBreak', ccx);
                 if (c.drop) game.pickups.spawn(ccx - 4, ccy - 4, c.drop);
             }
         }
@@ -2880,14 +2955,14 @@ export class Player {
             if (wl.hp <= 0) {
                 wl.alive = false;
                 particles.explosion(wcx, wcy, '#604030', 16);
-                audio.sfx('explode');
+                audio.sfxFrom('wallBreak', wcx);
                 if (wl.drop) game.pickups.spawn(wcx - 4, wcy - 4, wl.drop);
             }
         }
         // FX: purple goo splash + shock ring
         particles.explosion(bx, by, '#b860ff', 14);
         particles.shockRing(bx, by, 10, 12, '#d090ff');
-        audio.sfx('bananaDetonate');
+        audio.sfxFrom('bananaDetonate', bx);
         this.requestShake = Math.max(this.requestShake || 0, 1.4);
     }
 
@@ -2906,7 +2981,7 @@ export class Player {
             bullet._stickTarget = enemy;
             bullet._stickOffX = bullet.x - (enemy.x + enemy.w / 2);
             bullet._stickOffY = bullet.y - (enemy.y + enemy.h / 2);
-            audio.sfx('bananaStick');
+            audio.sfxFrom('bananaStick', bullet.x);
             return;
         }
         if (!bullet.piercing) {
@@ -2925,7 +3000,7 @@ export class Player {
         // The rocket detonates regardless of kill/no-kill (warhead doesn't care).
         if (bullet.weapon === 'HOMING') {
             const bx = bullet.x, by = bullet.y;
-            audio.sfx('rpgImpact');
+            if (this._now('burst', 10)) audio.sfxFrom('rpgImpact', bx);
             // R646: prefer the painted RPG-impact FX pack; explosionFx falls
             // back to the stock fireball when fx_explosion_* isn't loaded.
             particles.explosionFx(bx, by, 'fx_explosion', '#ff8030', 24);
@@ -2967,7 +3042,7 @@ export class Player {
                 if (c.hp <= 0) {
                     c.alive = false;
                     particles.explosion(ccx, ccy, '#604030', 12);
-                    audio.sfx('explode');
+                    audio.sfxFrom('crateBreak', ccx);
                     if (c.drop && game?.pickups?.spawn) {
                         game.pickups.spawn(ccx - 4, ccy - 4, c.drop);
                     }
@@ -2985,7 +3060,7 @@ export class Player {
                 if (wall.hp <= 0) {
                     wall.alive = false;
                     particles.explosion(wcx, wcy, '#604030', 16);
-                    audio.sfx('explode');
+                    audio.sfxFrom('wallBreak', wcx);
                     if (wall.drop && game?.pickups?.spawn) {
                         game.pickups.spawn(wcx - 4, wcy - 4, wall.drop);
                     }
@@ -3126,7 +3201,8 @@ export class Player {
         if (type === 'LIFE') {
             this.hp = Math.min(this.maxHp, this.hp + 1);
             this.score += 50;
-            audio.sfx('pickup');
+            audio.sfx('pickup_health');
+            audio.sfxAt('pickup', 0.5);
             burstBurst('#50ff70');
             particles.shockRing(cx, cy, 18, 12, '#50ff70');
             particles.floatingText(cx, this.textY(), '+1 HP', '#50ff70', 55, -0.8, 1);
@@ -3187,7 +3263,8 @@ export class Player {
                 this.score += 250;
             }
             this.grenadePickupFlash = 30;
-            audio.sfx('pickup');
+            audio.sfx('pickup_ammo');
+            audio.sfxAt('pickup', 0.5);
             burstBurst('#80ff40', 12);
             particles.shockRing(cx, cy, 18, 12, '#80ff40');
             particles.floatingText(cx, this.textY(),
@@ -3225,9 +3302,7 @@ export class Player {
             } else {
                 this.weapon = type;
                 this.weaponLevel = 1;
-                // R566o: per-weapon pickup voice — each type has its own
-                // synth flavor that hints at the weapon's character. Was
-                // generic `powerup` chime for every weapon class.
+                // R566o: each gun is picked up with a sound of its own.
                 audio.sfx('pickup_' + type.toLowerCase());
                 burstBurst(w.color, 14);
                 // New-weapon swap is the showy beat — double ring in weapon color
@@ -3265,6 +3340,7 @@ export class Player {
         // R418: rage mode — fully invincible, brief deflect spark
         if (this.rageFrames > 0) {
             this.iFrames = Math.max(this.iFrames, 8);
+            if (this._now('bounce', 20)) audio.sfxAt('ricochet', 0.7);
             particles.spawn(this.x + this.w / 2, this.y + this.h / 2,
                 (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, 12, '#ff8060', 2, 0);
             return;
@@ -3308,7 +3384,7 @@ export class Player {
                 this.shieldCooldown = SHIELD_COOLDOWN;
                 this.shieldBreakTimer = 20;
                 this.shieldActive = false;
-                if (typeof audio !== 'undefined') audio.sfx('crateBreak');
+                audio.sfx('shieldBreak');
                 particles.weaponHitBurst(
                     this.x + this.w / 2, this.y + this.h / 2,
                     'SHIELD', '#80e0ff'
@@ -3318,7 +3394,7 @@ export class Player {
                 this.knockX = knockDir * 1.8;
                 this.vy = Math.min(this.vy, -2.0);
             } else {
-                if (typeof audio !== 'undefined') audio.sfx('bossHit');
+                audio.sfx('shieldHit');
                 particles.hitSpark(this.x + this.w / 2, this.y + this.h / 2, '#80e0ff');
                 particles.floatingText(this.x + this.w / 2, this.textY(), 'BLOCK', '#80e0ff', 26);
             }
@@ -3337,6 +3413,9 @@ export class Player {
             this.secondChanceUsed = true;
             this.hp = 1;
             this.bulletTimeFrames = 60;
+            // The world slows down (game.js): his heart is louder than the music for as long.
+            audio.sfx('heartbeat');
+            audio.duck(0.05, 0.3, 0.6, 0.5);
             particles.floatingText(this.x + this.w / 2, this.textY(), 'CLOSE!', '#ff5050', 60);
         }
         if (this.hp <= 0) {
@@ -3344,8 +3423,7 @@ export class Player {
             return;
         }
         this.state = STATE.HURT;
-        this._chargeTimer = 0;
-        this._chargeActive = false;
+        this._endCharge();
         this.hurtTimer = HURT_FRAMES;
         this.iFrames = IFRAMES;
         this.knockX = knockDir * 2.4;
@@ -3371,6 +3449,7 @@ export class Player {
             this.weaponLevel = 1;
             this.weaponTimer = 0;
             this.weaponInventory = ['MG'];
+            this._gunFalls = 9;     // it is heard on the floor after his cry
             particles.floatingText(
                 this.x + this.w / 2, this.textY(),
                 'LOST ' + lostWeapon, '#ff5050', 50, -0.4, 1
@@ -3385,7 +3464,8 @@ export class Player {
         this._ledgeCooldown = 18;
         this._grappleCooldown = 12;
         this._grappleReleaseFrames = 0;
-        audio.sfx('hurt');
+        // With his last heart he roars instead, on the next tick (RAGE).
+        if (this.hp > 1 || this.rageUsedThisStage) audio.sfx(this._sound.hurt);
         this.input.rumble(0.7, 0.3, 140);   // R666: damage thump on gamepad
         particles.blood(this.x + this.w / 2, this.y + 6, knockDir > 0 ? -1 : 1);
         // Big game-feel: hit-pause + heavy screen shake on player damage
@@ -3408,8 +3488,7 @@ export class Player {
             return;
         }
         this.state = STATE.DIE;
-        this._chargeTimer = 0;
-        this._chargeActive = false;
+        this._endCharge();
         this.deathTimer = 0;
         this._grappleReleaseFrames = 0;
         // Bigger pop-up — Clippy launches dramatically before gravity yanks him
@@ -3418,10 +3497,11 @@ export class Player {
         this.vx = -this.facing * 1.6;
         // Lock the spin direction at death time so it doesn't oscillate.
         this._deathSpin = this.facing >= 0 ? -1 : 1;
-        // R566m: dramatic player-death sting (sub collapse + descending
-        // minor chord + heart-monitor flatline) replacing the generic
-        // enemy `die` deathStinger. Also ducks the music bus so the
-        // sting cuts through. YOU DIED moment finally has weight.
+        // His last cry, and the sting under it (chord and flatline, the music steps back).
+        // His body is heard when it comes down: see update().
+        this._isDown = false;
+        this._gunFalls = 0;
+        audio.sfx(this._sound.die);
         audio.sfx('playerDeath');
         this.input.rumble(1.0, 1.0, 450);   // R666: long full-body death rumble
         const cx = this.x + this.w / 2, cy = this.y + this.h / 2;
@@ -4374,7 +4454,7 @@ export class Player {
         if (foundX == null) {
             // Failed throw — short cooldown so the player can retry quickly
             this._grappleCooldown = 12;
-            audio.sfx('select');
+            audio.sfxAt('grappleFire', 0.5);
             return false;
         }
         this._grappleAnchor = { x: foundX, y: foundY };
@@ -4385,7 +4465,7 @@ export class Player {
         this._grappleReleaseFrames = 0;
         this.state = STATE.GRAPPLE;
         this.iFrames = Math.max(this.iFrames, 18);
-        audio.sfx('slide');
+        audio.sfx('grappleFire');
         // Tiny anchor-impact burst at the hit tile
         for (let i = 0; i < 3; i++) {
             particles.spawn(
@@ -4440,6 +4520,7 @@ export class Player {
         }
         this.vx = (ax / d) * PULL_SPEED;
         this.vy = (ay / d) * PULL_SPEED;
+        audio.sfx('grappleReel');      // a loop: it runs for as long as he is pulled
         // Cap drift to a max so vertical pulls don't snap-teleport
         this.iFrames = Math.max(this.iFrames, 4);
     }
@@ -4491,7 +4572,7 @@ export class Player {
         this.facing = side;
         this.airJumpsLeft = 1;             // fresh air-jump granted on release
         this.iFrames = Math.max(this.iFrames, 6);
-        audio.sfx('land');
+        audio.sfx(this._sound.grab);
         particles.dust(this.x + this.w / 2, this.y + 4);
     }
 
@@ -4506,7 +4587,7 @@ export class Player {
             // Start the climb-up animation
             this.state = STATE.LEDGE_CLIMB;
             this._ledgeClimbT = 0;
-            audio.sfx('select');
+            audio.sfxAt(this._sound.grab, 0.5);
             return;
         }
         if (this.input.isHeld('down')) {
@@ -4540,6 +4621,7 @@ export class Player {
             this._ledgeAnchor = null;
             this._ledgeCooldown = 18;       // brief cooldown so we don't re-grab
             this.onGround = true;
+            this._footfall(level);
             particles.dust(this.x + this.w / 2, this.y + this.h);
         }
     }
@@ -4575,14 +4657,11 @@ export class Player {
         this.state = STATE.POUNCE;
         this.iFrames = Math.max(this.iFrames, 30);
         this.onCover = false;
-        // R566k: leap whoosh + body-weight sub-thump on takeoff. Pairs
-        // with the existing pounceStab on contact for the strike-arrival.
-        audio.sfx?.('pounceLaunch');
+        audio.sfx('pounceLaunch');
         // If we came from COVER state, releasing input would normally drop us
         // back to IDLE next tick — but state is now POUNCE so that branch
         // skips. Just clear the visual cover flag.
         this.facing = side; // approach and vault follow the target-facing direction
-        audio.sfx('slide');
         // Visual: tight ring burst from spawn point
         particles.dust(playerCX, this.y + this.h);
         for (let i = 0; i < 8; i++) {

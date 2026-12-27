@@ -29,13 +29,13 @@ check('waiting on the title does not fill the console', warned.length <= 4, `${w
 const r = await page.evaluate(async () => {
     const { audio } = await import('/src/audio.js');
     const { trackGain, MASTER_LUFS, MUSIC_LUFS } = await import('/src/music_levels.js');
+    await audio.everything('common', 'platform', 'world');       // the recordings, not what is computed until they are there
     const S = 44100, dB = (x) => 10 * Math.log10(x);
     // The game's mixer on a context that renders into memory.
     const mixer = (seconds) => {
         const off = new OfflineAudioContext(2, S * seconds, S), real = window.AudioContext;
         window.AudioContext = function () { return off; };
-        const a = Object.create(Object.getPrototypeOf(audio));
-        Object.assign(a, { ctx: null, muted: false });
+        const a = audio.twin();
         try { a.init(); a.setMusicVolume(1); a.setSfxVolume(1); a.setMasterVolume(1); } finally { window.AudioContext = real; }
         return a;
     };

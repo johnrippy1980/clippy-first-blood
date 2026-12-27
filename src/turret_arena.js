@@ -57,6 +57,8 @@ const FIRE_RATE = 4;
 const OVERHEAT_RATE = 1.4;
 const OVERHEAT_COOLDOWN = 0.8;
 const OVERHEAT_MAX = 100;
+// 18 ticks before a locked gun is free: the handle is pulled then, and slams home with it
+const READY_HEAT = OVERHEAT_COOLDOWN * 1.5 * 18;
 const WAVE_BREAK_FRAMES = 60;
 const BOSS_APPROACH_FRAMES = 90;
 
@@ -259,10 +261,20 @@ export class TurretArena {
                  y: GUN_PIVOT_Y - Math.cos(ang) * (GUN_LEN - back) };
     }
 
+    // A sound from the place x on the screen
+    _heard(name, x, gain = 1) { audio.sfxAt?.(name, gain, Math.max(-1, Math.min(1, x / GAME.W * 2 - 1)) * 0.8); }
+
     update() {
         this.t++;
+        audio.look?.(0);
+        // The racks and the tubes over his head never stop: loops, so they are asked for again
+        // and again (recorded.js, hold). The tubes less often: until the recording is there each
+        // call computes 1.2 s of hum, and those would pile up.
+        if (this.t % 15 === 1) audio.sfx?.('serverHum');
+        if (this.t % 50 === 1) audio.sfx?.('fluorescent');
         if (this._introT > 0) {
             this._introT--;
+            if (!this._introT) audio.sfx?.('mgReady');      // INCOMING
             return;
         }
         if (this.player.hp <= 0) {
@@ -287,7 +299,9 @@ export class TurretArena {
             this._tickSmoke();
             this._tickDamageNumbers();
             this._checkWaveClear();
-            if (this.t % 300 === 60) audio.sfx?.('fluorescent');     // the tubes over his head
+            // The last heart is heard, as in every other stage
+            this._hbTick = this.player.hp === 1 ? (this._hbTick || 0) + 1 : 0;
+            if (this._hbTick >= 50) { this._hbTick = 0; audio.sfx?.('heartbeat'); }
         } else if (this.phase === 'clear') {
             this.clearT++;
             // R708: in duo either gunner can advance past the clear screen.
@@ -302,7 +316,8 @@ export class TurretArena {
         }
         if (this.screenShake > 0) this.screenShake--;
         if (this.player.iframes > 0) this.player.iframes--;
-        if (this._rigRepairT > 0) this._rigRepairT--;
+        // The gun is whole again: heard once the crash has died away
+        if (this._rigRepairT > 0 && --this._rigRepairT === 75) { audio.sfx?.('mgReady'); audio.sfx?.('respawn'); }
     }
 
     // R708: parameterized on (gunner, input source) so duo ticks P1 on
@@ -339,11 +354,13 @@ export class TurretArena {
         // Fire
         if (p.fireT > 0) p.fireT--;
         if (p.overheated) {
+            const hot = p.heat > READY_HEAT;
             p.heat -= OVERHEAT_COOLDOWN * 1.5;
+            if (hot && p.heat <= READY_HEAT) this._heard('mgReady', this._pivotXFor(p));
+            else if (src.isPressed('shoot')) this._heard('grenadeFail', this._pivotXFor(p));     // a dead trigger clicks
             if (p.heat <= 0) {
                 p.heat = 0;
                 p.overheated = false;
-                audio.sfx?.('select');
             }
         } else {
             if (src.isHeld('shoot') && p.fireT <= 0) {
@@ -354,7 +371,7 @@ export class TurretArena {
                 if (p.heat >= OVERHEAT_MAX) {
                     p.heat = OVERHEAT_MAX;
                     p.overheated = true;
-                    audio.sfx?.('mgOverheat');
+                    this._heard('mgOverheat', this._pivotXFor(p));
                 }
             } else if (!src.isHeld('shoot')) {
                 p.heat = Math.max(0, p.heat - OVERHEAT_COOLDOWN);
@@ -367,7 +384,7 @@ export class TurretArena {
             this._throwGrenade(p);
             p.grenades--;
             p.grenadeCD = 24;
-        }
+        } else if (src.isPressed('grenade') && p.grenades <= 0) audio.sfx?.('grenadeFail');
     }
 
     _fire(p = this.player) {
@@ -391,7 +408,7 @@ export class TurretArena {
         });
         p.muzzleFlashT = 4;
         this.screenShake = Math.max(this.screenShake, 1);
-        audio.sfx?.('mg');
+        audio.sfx?.('mgMounted');
         // R525+R567g: eject a brass shell casing perpendicular to the
         // barrel, from the right side of the breech.
         const ejectFX = Math.cos(g.ang);
@@ -454,7 +471,7 @@ export class TurretArena {
             tumble: 0,
             _pIdx: p.pIdx || 0,   // R708: kill/score attribution
         });
-        audio.sfx?.('grenadeThrow');
+        this._heard('grenadeThrow', startX);
     }
 
     _tickBullets() {
@@ -477,6 +494,8 @@ export class TurretArena {
                 const [x, y] = b.spark || [b.startX + (b.ax - b.startX) * b.lands, b.startY + (b.ay - b.startY) * b.lands];
                 this.bullets.splice(i, 1);
                 this.explosions.push({ x, y, age: 0, maxAge: 10, small: true });
+                // Heard where and when the spark shows. He takes 140 of them: every second one will do.
+                if (this.voltron?.hp > 0 && !(this.t - this._rangT < 6)) { this._rangT = this.t; this._heard('crtronHit', x); }
                 // Side by side, or a held trigger piles them into one black column
                 if (b.dealt) this.damageNumbers.push({ x: x + (this.t * 7) % 41 - 20, y, vy: -1, age: 0, maxAge: 36, value: String(b.dealt),
                     color: b.phase2 ? '#ff8060' : '#ffe070', big: true });
@@ -526,7 +545,7 @@ export class TurretArena {
                 this.bullets.splice(i, 1);
                 this.explosions.push({ x: hit.target.x, y: hit.target.y,
                     age: 0, maxAge: 12, size: 30, front: true });
-                audio.sfx?.('hit');
+                this._heard('crtSmash', hit.target.x);
             } else if (hit) {
                 const target = hit.target;
                 const x = oldX + (nowX - oldX) * hit.entry;
@@ -547,10 +566,9 @@ export class TurretArena {
                 if (hit.isBoss) {
                     this._breakBsodCharge();
                     if (target.hp <= 0) this._triggerVoltronDeath(b._pIdx || 0);
-                    else audio.sfx?.('bossHit');
                 } else if (target.hp <= 0) {
                     this._killMonster(target, b._pIdx || 0);
-                } else audio.sfx?.('hit');
+                } else this._heard('crtHit', x, 0.85 + 0.15 * target.t);
             } else if (b.t <= 0) {
                 this.bullets.splice(i, 1);
             }
@@ -617,7 +635,7 @@ export class TurretArena {
             this.explosions.push({ x: g.x + dx, y: g.detonateY + dy, t: depth, age: -late, maxAge: 20, size: 40 });
         }
         this.screenShake = Math.max(this.screenShake, 8);
-        audio.sfx?.('explosion');
+        this._heard('explode', g.x, 0.7 + 0.3 * Math.max(0, depth ?? 1));
     }
 
     _tickExplosions() {
@@ -639,6 +657,9 @@ export class TurretArena {
             // Bounce off floor
             const floor = c.floor ?? GAME.H - 5;
             if (c.y >= floor && c.vy > 0) {
+                // Brass on the floor, where it first comes down and not fifteen times a second
+                if (!c.shard && !c.rang && !(this.t - this._brassT < 8)) { this._brassT = this.t; this._heard('shellDrop', c.x); }
+                c.rang = true;
                 c.y = floor;
                 c.vy *= -0.35;
                 c.vx *= 0.7;
@@ -683,6 +704,8 @@ export class TurretArena {
         this._bsodWaveT = 0;
         this._bsodThunderPending = 0;
         v._bsodCharge = 0;
+        this._hushCharge();
+        audio.setMusicIntensity?.('normal');
         // R708: credit the killing shot's owner + stamp the boss-kill
         // character for RIDE OR DIE (matches beatem_up R707).
         const owner = this.players[pIdx] || this.player;
@@ -723,7 +746,7 @@ export class TurretArena {
             v.introT--;
             v.scale = v.introT ? v.scale + (v.targetScale - v.scale) * 0.05 : v.targetScale;
             v.y = VOLTRON_Y - (1 - v.scale / v.targetScale) * 117;
-            v.stride += 0.2;
+            this._voltronWalk(0.2, 1 - v.introT / 90);
             return;
         }
         // Hit flash. The first of a row of hits is remembered: only that one is bright (hitLight)
@@ -740,17 +763,14 @@ export class TurretArena {
         // No attacks during his death sequence. The timers above still have to
         // run out, or the flash of the last hit covers all of it.
         if (v.hp <= 0) return;
-        // Stride for stomping
-        const foot = Math.floor(v.stride / Math.PI);
-        v.stride += 0.06;
-        if (Math.floor(v.stride / Math.PI) !== foot) { audio.sfxAt?.('land', 2.5); audio.sfxAt?.('metalCreak', 0.35); }
+        this._voltronWalk(0.06);
         // Phase transition at 50% HP
         if (v.hp <= v.maxHp / 2 && v.phase === 1) {
             v.phase = 2;
             v.hurtT = 45;
             this.bossBark = { text: 'YOU CAN\'T DELETE ME', age: 0, maxAge: 180 };
             this.screenShake = Math.max(this.screenShake, 8);
-            audio.sfx?.('bossChargeTell');
+            audio.sfx?.('crtronRoar');
         }
         // Bark cadence
         v.barkCD--;
@@ -758,6 +778,7 @@ export class TurretArena {
             v.barkCD = v.phase === 2 ? 120 : 180;
             v.barkIdx = (v.barkIdx + 1) % VOLTRON_BARKS.length;
             this.bossBark = { text: VOLTRON_BARKS[v.barkIdx], age: 0, maxAge: 120 };
+            audio.sfx?.('crtHum');          // his voice is what comes out of a tube
         }
         // Attack cadence
         v.attackCD--;
@@ -778,6 +799,13 @@ export class TurretArena {
                 }
             }
         }
+    }
+
+    // His stride. Every foot that comes down is heard, louder the nearer he is (t).
+    _voltronWalk(by, t = 1) {
+        const v = this.voltron, foot = Math.floor(v.stride / Math.PI);
+        v.stride += by;
+        if (Math.floor(v.stride / Math.PI) !== foot) this._heard('crtronStep', v.x, 0.25 + 0.75 * t);
     }
 
     // Where a throw comes down: around the gun, drawn half way to where its barrel points.
@@ -811,7 +839,7 @@ export class TurretArena {
         // R527: the arm that threw stays up for a moment
         v._throwingArm = side;
         v._throwingArmT = 14;
-        audio.sfx?.('grenadeThrow');
+        this._heard('crtronThrow', armX);
     }
 
     _voltronThrowFloppy() {
@@ -836,7 +864,7 @@ export class TurretArena {
         });
         v._throwingArm = side;
         v._throwingArmT = 14;
-        audio.sfx?.('grenadeThrow');
+        this._heard('crtronThrow', armX);
     }
 
     // A blast across the whole room cannot be dodged from a fixed gun, so it can
@@ -848,8 +876,12 @@ export class TurretArena {
         this.voltron._bsodCharge = 0;
         this.voltron.hurtT = 30;
         this.bossBark = { text: 'ABORT, RETRY, FAIL?', age: 0, maxAge: 90 };
-        audio.sfx?.('comboBreak');
+        this._hushCharge();
+        audio.sfx?.('bsodAbort');
     }
+
+    // Broken off, the whine must not go on rising as if the wave were still to come.
+    _hushCharge() { audio.hush?.('bsodCharge'); }
 
     _voltronBsodWave() {
         // R529: BSOD wave telegraph — he charges up in plain sight, then it fires.
@@ -860,8 +892,8 @@ export class TurretArena {
             v._bsodCharge = BSOD_CHARGE;     // fists up, screen glowing, until it comes
         }
         this.bossBark = { text: 'INITIALIZING BLUE SCREEN', age: 0, maxAge: 90 };
-        audio.sfx?.('bossChargeTell');
-        // Thunder fires on the actual wave-impact frame (handled in tick)
+        audio.sfx?.('bsodCharge');           // rises for exactly as long as he charges
+        // The blast is heard on the actual wave-impact frame (handled in tick)
         this._bsodThunderPending = BSOD_CHARGE;
     }
 
@@ -882,6 +914,7 @@ export class TurretArena {
             // One that misses the gun breaks on the sandbags
             if (b.y > NEST_Y + 18) {
                 this.explosions.push({ x: b.x, y: b.y, age: 0, maxAge: 12, size: 24, front: true });
+                this._heard('crtSmash', b.x, 0.6);
                 this.bossProjectiles.splice(i, 1);
                 continue;
             }
@@ -913,18 +946,19 @@ export class TurretArena {
                 if (this.player.hp <= 0) this._onRigDown();
             }
         }
-        // R529: deferred thunder sfx fires on the wave-impact frame
+        // R529: deferred blast sfx fires on the wave-impact frame
         if (this._bsodThunderPending > 0) {
             this._bsodThunderPending--;
-            if (this._bsodThunderPending === 0) audio.sfx?.('thunder');
+            if (this._bsodThunderPending === 0) audio.sfx?.('bsodBlast');
         }
     }
 
     _bossProjectileHit(b) {
         const p = this.player;
-        if (p.iframes > 0) return;
+        if (p.iframes > 0) { this._heard('crtSmash', b.x, 0.6); return; }
         const dmg = relicHurt(p, b.damage || 1);
         p.hp -= dmg;
+        if (p.hp > 0) this._heard('rigHit', b.x);          // the last one is rigDown
         // R706: report damage so the noDamage medal isn't free
         if (this.game) this.game.stageStats.damageTaken += dmg;
         p.iframes = 60;
@@ -942,6 +976,7 @@ export class TurretArena {
     // where the first death ended the run, however many lives he had.
     _onRigDown() {
         audio.sfx?.('playerDeath');
+        audio.sfx?.('rigDown');
         achievements.countLifeDeath();   // R695: lifetime STATS counter
         const g = this.game;
         if (g) g.totalDeaths++;
@@ -965,9 +1000,8 @@ export class TurretArena {
         // A spare life alone patches the gun up; the shared ones are fewer for two.
         this.player.hp = this.duo ? this.player.maxHp : Math.ceil(this.player.maxHp / 2);
         this.player.iframes = 120;
-        this._rigRepairT = 120;
+        this._rigRepairT = 120;          // heard a little later, see update
         this.screenShake = Math.max(this.screenShake, 10);
-        audio.sfx?.('respawn');
     }
 
     _tickBossBark() {
@@ -984,9 +1018,9 @@ export class TurretArena {
         const owner = this.players[pIdx] || this.player;
         owner.kills++;
         owner.score += m.isBoss ? 1000 : 100;
-        audio.sfx?.('enemyDie');
         const ms = depthScale(m.t);
         const cx = depthX(m.lane, m.t);
+        this._heard('dieMonitor', cx, 0.75 + 0.25 * m.t);
         const cy = depthY(m.t) - m.h * 1.5 * ms / 2;
         // R567f: bigger death payoff — the painted fireball, 3 late sparks and
         // a few pieces of him (reuse casing physics — they tumble + gravity).
@@ -1039,17 +1073,17 @@ export class TurretArena {
             // the tube, louder the nearer they are, from the side they come up on.
             const foot = Math.floor((m._stride || 0) / Math.PI);
             m._stride = (m._stride || 0) + 0.08 + m.t * 0.05;
-            const side = (depthX(m.lane, m.t) / GAME.W * 2 - 1) * 0.8;
-            if (Math.floor(m._stride / Math.PI) !== foot) audio.sfxAt?.('stepMetal', 0.6 + m.t * 4, side);
+            const x = depthX(m.lane, m.t);
+            if (Math.floor(m._stride / Math.PI) !== foot) this._heard('stepMetal', x, 0.2 + 0.8 * m.t);
             m._humT = (m._humT ?? 40 + Math.random() * 160) - 1;
-            if (m._humT <= 0) { m._humT = 170 + Math.random() * 170; audio.sfxAt?.('enemyGrowl', 0.25 + m.t * 0.9, side); }
+            if (m._humT <= 0) { m._humT = 170 + Math.random() * 170; this._heard('crtHum', x, 0.5 + 0.5 * m.t); }
         }
         this.monsters = this.monsters.filter(m => m.alive || (m.deathT != null && m.deathT < 40));
     }
 
     _monsterReachedTurret(m) {
         const p = this.player;
-        if (p.iframes > 0) return;
+        if (p.iframes > 0) { this._heard('dieMonitor', depthX(m.lane, 1), 0.8); return; }
         const dmg = relicHurt(p, 1);
         p.hp -= dmg;
         // R706: report damage so the noDamage medal isn't free
@@ -1057,7 +1091,7 @@ export class TurretArena {
         p.iframes = 60;
         this.screenShake = Math.max(this.screenShake, 6);
         this.explosions.push({ x: depthX(m.lane, 1), y: RAIL_Y - 24, age: 0, maxAge: 20, size: 44, front: true });
-        audio.sfx?.('explode');
+        this._heard('explode', depthX(m.lane, 1));
         audio.sfx?.('playerHit');
         if (p.hp <= 0) this._onRigDown();
     }
@@ -1104,6 +1138,7 @@ export class TurretArena {
         // Make that recovery an explicit clear reward when shortening them.
         // Both gunners keep their aim, ammo, score, health and repair pool.
         for (const p of this.players) {
+            if (p.overheated && p.heat > READY_HEAT) this._heard('mgReady', this._pivotXFor(p));
             p.heat = 0;
             p.overheated = false;
         }
@@ -1118,6 +1153,7 @@ export class TurretArena {
         if (bossNext) {
             this._bossNameplateT = BOSS_APPROACH_FRAMES;
             audio.sfx?.('bossSpotted');
+            audio.setMusicIntensity?.('high');     // the music steps back, as for every boss
         } else {
             audio.sfx?.('pickup');
         }
@@ -1205,6 +1241,7 @@ export class TurretArena {
                         this._voltronStampT = 120;
                     }
                     if (this._voltronStampT > 0) this._voltronStampT--;
+                    if (this._voltronStampT === 113) audio.sfx?.('rankStamp');      // comes down in 7 ticks, see drawStamp
                 } else {
                     this.voltron = null;
                     this._heap = true;            // he stays where he fell
@@ -1215,7 +1252,7 @@ export class TurretArena {
                     // route through _onStageClear, so stage 25 never entered
                     // runStats.stagesCleared and CRTRON was unearnable).
                     if (this.game) this.game._creditStageClear?.();
-                    audio.sfx?.('secretFound');
+                    audio.sfx?.('bossDefeated');
                 }
             }
             return;

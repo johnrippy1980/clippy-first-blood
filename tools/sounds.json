@@ -1,0 +1,4207 @@
+{
+ "mg": {
+  "bank": "common",
+  "takes": [
+   "a3",
+   "a2",
+   "b2",
+   "b1",
+   "b6"
+  ],
+  "loud": -15,
+  "len": 0.5,
+  "fade": 0.34,
+  "cut": 45,
+  "thump": [
+   118,
+   48,
+   0.11,
+   0.3
+  ],
+  "drive": 1.2,
+  "alike": true,
+  "text": [
+   "Heavy machine gun, one single gunshot, close microphone, hard sharp attack, strong bass punch, short dry tail",
+   "Single assault rifle shot, close, loud crack with deep thump, action movie sound design, very short tail"
+  ],
+  "air": -1
+ },
+ "shotgun": {
+  "bank": "common",
+  "takes": [
+   "a4",
+   "c4",
+   "c6",
+   "c1"
+  ],
+  "loud": -12.5,
+  "len": 1.1,
+  "fade": 0.75,
+  "cut": 40,
+  "thump": [
+   96,
+   38,
+   0.18,
+   0.25
+  ],
+  "drive": 1.4,
+  "alike": true,
+  "text": [
+   "12 gauge shotgun fired once, massive boom, deep bass punch, short echo tail, action movie",
+   "Single combat shotgun blast, explosive attack, thick body, professional weapon recording"
+  ]
+ },
+ "spread": {
+  "bank": "common",
+  "takes": [
+   "e4",
+   "e2",
+   "d6",
+   "e5"
+  ],
+  "loud": -14,
+  "len": 0.65,
+  "fade": 0.45,
+  "cut": 45,
+  "thump": [
+   105,
+   45,
+   0.13,
+   0.4
+  ],
+  "drive": 1.3,
+  "alike": true,
+  "text": [
+   "Triple barrel gun, one powerful blast, sharp attack, thick mid range, dry",
+   "Heavy combat rifle and shotgun fired at the same moment, one thick aggressive blast, bright crack, short"
+  ],
+  "air": 0
+ },
+ "enemyShoot": {
+  "bank": "common",
+  "takes": [
+   "a4",
+   "a3",
+   "a1",
+   "a2",
+   "a5"
+  ],
+  "loud": -16,
+  "len": 0.5,
+  "fade": 0.36,
+  "cut": 45,
+  "drive": 1.6,
+  "alike": true,
+  "text": [
+   "Single 9mm pistol gunshot, medium distance, dry snap, short"
+  ],
+  "air": 1,
+  "thump": [
+   130,
+   60,
+   0.1,
+   0.4
+  ]
+ },
+ "laser": {
+  "bank": "common",
+  "takes": [
+   "b1",
+   "b3",
+   "b2",
+   "b6"
+  ],
+  "loud": -17,
+  "len": 0.36,
+  "fade": 0.22,
+  "cut": 60,
+  "drive": 1.2,
+  "text": [
+   "Heavy plasma bolt fired once, bright crackling attack, short falling tail, science fiction"
+  ],
+  "air": -2
+ },
+ "rpgLaunch": {
+  "bank": "common",
+  "takes": [
+   "a4",
+   "a1",
+   "a6"
+  ],
+  "loud": -19.5,
+  "len": 0.95,
+  "fade": 0.7,
+  "cut": 45,
+  "thump": [
+   90,
+   40,
+   0.16,
+   0.4
+  ],
+  "drive": 1.2,
+  "text": [
+   "Rocket launcher fired, sharp ignition blast then a whoosh of the rocket flying away"
+  ]
+ },
+ "rpgImpact": {
+  "bank": "common",
+  "takes": [
+   "a2",
+   "a4",
+   "b3"
+  ],
+  "loud": -15,
+  "len": 1.5,
+  "fade": 1.1,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Rocket hits and explodes, hard crack then deep boom, debris, close",
+   "Missile impact explosion, heavy bass, metal fragments, short tail"
+  ]
+ },
+ "thunder": {
+  "bank": "platform",
+  "takes": [
+   "e1",
+   "e2",
+   "e4"
+  ],
+  "loud": -15,
+  "len": 0.95,
+  "fade": 0.6,
+  "cut": 45,
+  "air": 1,
+  "drive": 1.6,
+  "layer": [
+   [
+    "thunder/d3",
+    0.55,
+    0,
+    0.45
+   ]
+  ],
+  "text": [
+   "Whip-like electrical arc explosion, instant sharp crack then deep boom, very close lightning"
+  ]
+ },
+ "mgCharged": {
+  "bank": "common",
+  "takes": [
+   "a3",
+   "a1",
+   "a5"
+  ],
+  "loud": -13.5,
+  "len": 0.8,
+  "fade": 0.5,
+  "cut": 36,
+  "drive": 1.2,
+  "text": [
+   "Charged energy cannon released, one enormous punchy blast with electric crackle, science fiction heavy weapon"
+  ]
+ },
+ "bfgCharge": {
+  "bank": "corridor",
+  "takes": [
+   "a2",
+   "b1"
+  ],
+  "loud": -18,
+  "len": 0.85,
+  "fade": 0.25,
+  "cut": 60,
+  "drive": 1.1,
+  "text": [
+   "Giant energy weapon charging up, rising electric hum, one second, science fiction",
+   "Plasma cannon powering up quickly, rising whine and crackle"
+  ]
+ },
+ "bfgFire": {
+  "bank": "corridor",
+  "takes": [
+   "b2",
+   "b4"
+  ],
+  "loud": -10.5,
+  "len": 1.8,
+  "fade": 1.2,
+  "cut": 30,
+  "drive": 1.3,
+  "text": [
+   "Massive energy weapon discharge, deep explosion and electric roar, long bass tail"
+  ]
+ },
+ "grenadeThrow": {
+  "bank": "common",
+  "takes": [
+   "e6",
+   "e3",
+   "b4"
+  ],
+  "loud": -25,
+  "len": 0.36,
+  "fade": 0.2,
+  "cut": 90,
+  "drive": 1.1,
+  "text": [
+   "Air whoosh of a heavy metal object thrown past the microphone, quick",
+   "Quick throw whoosh of a heavy object, short, close"
+  ]
+ },
+ "grenadeFail": {
+  "bank": "common",
+  "takes": [
+   "d4",
+   "a2",
+   "d1"
+  ],
+  "loud": -24,
+  "len": 0.2,
+  "fade": 0.14,
+  "cut": 200,
+  "drive": 1.1,
+  "text": [
+   "Pistol dry fire, hammer click on an empty chamber, one metallic click, close microphone",
+   "Empty gun dry fire click, metallic, single click"
+  ]
+ },
+ "mgOverheat": {
+  "bank": "common",
+  "takes": [
+   "b1",
+   "b4"
+  ],
+  "loud": -19,
+  "len": 0.9,
+  "fade": 0.5,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Pressure valve releasing steam, mechanical clunk, short hiss"
+  ]
+ },
+ "explode": {
+  "bank": "common",
+  "takes": [
+   "c2",
+   "c1",
+   "c5",
+   "a6"
+  ],
+  "loud": -12,
+  "len": 1.5,
+  "fade": 1.15,
+  "cut": 32,
+  "thump": [
+   78,
+   27,
+   0.8,
+   1.2
+  ],
+  "drive": 1.8,
+  "text": [
+   "Fuel barrel exploding, metal and fire, heavy punch",
+   "Grenade explosion, close, hard attack, deep bass boom, falling debris, action movie"
+  ],
+  "bass": 3,
+  "air": 1
+ },
+ "bulletWall": {
+  "bank": "common",
+  "takes": [
+   "e1",
+   "a1",
+   "e3",
+   "e5",
+   "b3"
+  ],
+  "loud": -23,
+  "len": 0.32,
+  "fade": 0.2,
+  "cut": 120,
+  "drive": 1.2,
+  "text": [
+   "Bullet hits brick wall, sharp crack and falling grit, close",
+   "Bullet hitting a concrete wall, one impact, sharp crack with small chips falling",
+   "Single bullet ricochet off concrete, dry impact, very short"
+  ]
+ },
+ "bulletMetal": {
+  "bank": "common",
+  "takes": [
+   "b1",
+   "b3",
+   "b2",
+   "b5"
+  ],
+  "loud": -21,
+  "len": 0.32,
+  "fade": 0.22,
+  "cut": 150,
+  "drive": 1.2,
+  "text": [
+   "Single bullet impact on sheet metal, sharp ping, dry"
+  ],
+  "air": -3
+ },
+ "chainsawIdle": {
+  "bank": "common",
+  "takes": [
+   "b2"
+  ],
+  "loud": -22,
+  "loop": 2.2,
+  "cut": 50,
+  "drive": 1.4,
+  "text": [
+   "Small petrol chainsaw engine idle, low rhythmic rumble, constant"
+  ]
+ },
+ "chainsaw": {
+  "bank": "common",
+  "takes": [
+   "a4"
+  ],
+  "loud": -18,
+  "loop": 2.2,
+  "cut": 60,
+  "drive": 1.3,
+  "text": [
+   "Chainsaw at full throttle, aggressive screaming two-stroke engine, close, steady"
+  ]
+ },
+ "flame": {
+  "bank": "common",
+  "takes": [
+   "a2"
+  ],
+  "loud": -19.5,
+  "loop": 2.2,
+  "cut": 45,
+  "drive": 1.2,
+  "text": [
+   "Military flamethrower burning continuously, roaring jet of fire, close, steady"
+  ]
+ },
+ "mgTail": {
+  "bank": "common",
+  "file": "mg",
+  "takes": [
+   "a3",
+   "a2",
+   "b2"
+  ],
+  "echo": [
+   1.1,
+   0.5
+  ],
+  "loud": -22,
+  "len": 0.95,
+  "fade": 0.8,
+  "cut": 70,
+  "text": [
+   "Heavy machine gun, one single gunshot, close microphone, hard sharp attack, strong bass punch, short dry tail",
+   "Single assault rifle shot, close, loud crack with deep thump, action movie sound design, very short tail"
+  ]
+ },
+ "shotgunPump": {
+  "bank": "common",
+  "takes": [
+   "a2",
+   "a4",
+   "a1"
+  ],
+  "loud": -21.0,
+  "len": 0.34,
+  "fade": 0.17,
+  "from": [
+   0.132,
+   0,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Pump action of a shotgun worked once, very fast: two tight heavy steel clacks, back and forward, within a fifth of a second. Close, dry."
+  ]
+ },
+ "flameStart": {
+  "bank": "common",
+  "takes": [
+   "a1",
+   "a4"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Flamethrower ignites: short click of a pilot spark, sudden deep whoomp of fuel catching fire. Close, a third of a second."
+  ]
+ },
+ "chainsawRev": {
+  "bank": "common",
+  "takes": [
+   "a2"
+  ],
+  "loud": -17.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Idling petrol chainsaw is revved up hard once: engine jumps from putter to a scream in a third of a second. Close, ends at full throttle."
+  ]
+ },
+ "sawBite": {
+  "bank": "common",
+  "takes": [
+   "a1"
+  ],
+  "loud": -16.5,
+  "loop": 2.2,
+  "from": 0.45,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Chainsaw chain grinding through sheet metal at full power, close: shrieking steel, showering sparks, engine labouring under load. Even level from start to end, seamless loop."
+  ]
+ },
+ "bulletWood": {
+  "bank": "common",
+  "takes": [
+   "a3",
+   "a1",
+   "a4"
+  ],
+  "loud": -23.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "from": [
+   0.331,
+   0.233,
+   0.033
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Bullet strikes thick wooden boards a few metres away: dull dry thock with a small splinter crack. One impact only."
+  ]
+ },
+ "ricochet": {
+  "bank": "common",
+  "takes": [
+   "b2",
+   "a3",
+   "b4",
+   "a4"
+  ],
+  "loud": -18.0,
+  "len": 0.45,
+  "fade": 0.23,
+  "from": [
+   0,
+   0,
+   0.389,
+   0
+  ],
+  "cut": 120,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Bullet bouncing off a thick steel riot shield: loud hard clang and a short ricochet whine flying off to the side. Close, dry.",
+   "Bullet bounces off a heavy steel riot shield: sharp clang and a fast whining ricochet flying off to the side. Medium distance, one hit."
+  ],
+  "air": -2
+ },
+ "hit": {
+  "bank": "common",
+  "takes": [
+   "a7",
+   "a6",
+   "a1",
+   "a8",
+   "a4"
+  ],
+  "loud": -22,
+  "len": 0.2,
+  "fade": 0.1,
+  "cut": 90,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Rifle bullet slams into a solid target a few metres away: one short, dry, blunt thwack with a small hard click in front."
+  ],
+  "hit": true
+ },
+ "bossHit": {
+  "bank": "common",
+  "takes": [
+   "a5",
+   "a8",
+   "a6",
+   "a7",
+   "a1"
+  ],
+  "loud": -21.5,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 90,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Bullet striking thick sheet steel at close range: short hard metal thud with a tight clank, dry and punchy, ends at once."
+  ],
+  "hit": true,
+  "air": -3
+ },
+ "grenadeBounce": {
+  "bank": "common",
+  "takes": [
+   "a4",
+   "a4",
+   "a3"
+  ],
+  "loud": -24.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "from": [
+   0,
+   0.191,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Hand grenade bounces once on a concrete floor: heavy solid iron clunk with a tiny rattle of its lever. Close, one bounce."
+  ]
+ },
+ "shellDrop": {
+  "bank": "common",
+  "takes": [
+   "a4",
+   "a4",
+   "a5",
+   "a1"
+  ],
+  "loud": -30.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0,
+   0.133,
+   0,
+   0
+  ],
+  "cut": 120,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "One empty brass cartridge case falls on a hard floor, bounces twice and settles: small bright tinkling, close, very light. One case only."
+  ],
+  "air": -3
+ },
+ "hurt": {
+  "bank": "common",
+  "takes": [
+   "d3",
+   "d4",
+   "d2",
+   "d1",
+   "d8"
+  ],
+  "loud": -14.5,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Short male grunt of pain, gritty action hero, one short grunt, close, dry"
+  ]
+ },
+ "bodyFall": {
+  "bank": "world",
+  "takes": [
+   "a1",
+   "a5"
+  ],
+  "loud": -18.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Limp body made of steel wire drops onto a hard floor: loose metal clatter, one bounce, a gun skids a little, then silence. Close, half a second."
+  ],
+  "hit": true
+ },
+ "jump": {
+  "bank": "common",
+  "takes": [
+   "a4",
+   "a3",
+   "a2"
+  ],
+  "loud": -25.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "from": [
+   0.112,
+   0,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Light wiry figure in boots jumps off the ground, close: quick boot scuff and push, small springy metal rattle, soft rush of air."
+  ]
+ },
+ "land": {
+  "bank": "common",
+  "takes": [
+   "d4",
+   "d3",
+   "d2"
+  ],
+  "loud": -20.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Person landing on both feet after a jump, heavy boots on concrete, one thud, close, dry, foley"
+  ],
+  "hit": true
+ },
+ "slide": {
+  "bank": "common",
+  "takes": [
+   "d2",
+   "d4",
+   "d3"
+  ],
+  "loud": -23.0,
+  "len": 0.45,
+  "fade": 0.23,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Person sliding across a floor, cloth and boots scraping, short, close, dry, foley"
+  ]
+ },
+ "backdash": {
+  "bank": "common",
+  "takes": [
+   "d4",
+   "d2"
+  ],
+  "loud": -24.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0,
+   0.041
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Quick cloth whoosh of a person dodging backwards, short, close, dry, foley"
+  ]
+ },
+ "step": {
+  "bank": "common",
+  "takes": [
+   "d7",
+   "d3",
+   "d5",
+   "d1",
+   "d6"
+  ],
+  "loud": -27.0,
+  "len": 0.18,
+  "fade": 0.09,
+  "cut": 70,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Single boot footstep on hard concrete floor, close, dry, foley"
+  ],
+  "hit": true
+ },
+ "stepMetal": {
+  "bank": "common",
+  "takes": [
+   "d1",
+   "a7",
+   "d5",
+   "a5",
+   "d4"
+  ],
+  "loud": -25.0,
+  "len": 0.2,
+  "fade": 0.1,
+  "cut": 70,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Single boot footstep on a metal grate, close, dry, foley",
+   "One running footstep in boots on a steel floor grate: short hard tap, light rattle of the grate, tiny ring. Close, dry."
+  ],
+  "hit": true
+ },
+ "stepWet": {
+  "bank": "common",
+  "takes": [
+   "a2",
+   "a7",
+   "a5",
+   "a4"
+  ],
+  "loud": -25.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 70,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "One running footstep of a shoe on a wet stone floor in a sewer tunnel, close. Short flat slap with a few droplets, under a fifth of a second, one step only."
+  ],
+  "hit": true
+ },
+ "stepCarpet": {
+  "bank": "common",
+  "takes": [
+   "a5",
+   "a4",
+   "a1",
+   "a7"
+  ],
+  "loud": -28.0,
+  "len": 0.18,
+  "fade": 0.09,
+  "from": [
+   0,
+   0,
+   0.12,
+   0
+  ],
+  "cut": 70,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "One running footstep of a light person in boots on thin office carpet: soft dull thud with a little scuff of fibre. Close, dry."
+  ]
+ },
+ "stepGrass": {
+  "bank": "common",
+  "takes": [
+   "a3",
+   "a1",
+   "a6",
+   "a7"
+  ],
+  "loud": -26.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 70,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "One running footstep of a boot on damp forest ground with moss, roots and dry leaves: soft crunch and rustle over a light thud, close. One step only."
+  ],
+  "hit": true
+ },
+ "climbRung": {
+  "bank": "common",
+  "takes": [
+   "a2",
+   "a4",
+   "a5"
+  ],
+  "loud": -26.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Hand and boot of a light metal figure catch one rung of a steel ladder: short hollow clink with a small creak, close. One rung only."
+  ],
+  "hit": true
+ },
+ "heartbeat": {
+  "bank": "common",
+  "takes": [
+   "a2"
+  ],
+  "loud": -20.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 30,
+  "drive": 5,
+  "text": [
+   "One heartbeat heard from inside the chest: deep soft double thump, close, heavy and warm, very low, under half a second."
+  ],
+  "hit": true
+ },
+ "whizz": {
+  "bank": "common",
+  "takes": [
+   "a1",
+   "a3",
+   "a4",
+   "a2"
+  ],
+  "loud": -25.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Bullet passes very close to the ear from front to back: sharp thin zip with a falling pitch, a quarter of a second."
+  ]
+ },
+ "punch": {
+  "bank": "common",
+  "takes": [
+   "a1",
+   "a9",
+   "a2",
+   "a8",
+   "a7"
+  ],
+  "loud": -15.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Leather boxing glove slamming into a heavy punching bag, one hard hit, tight smack and dull thud, close, dry, foley recording"
+  ],
+  "hit": true
+ },
+ "kick": {
+  "bank": "common",
+  "takes": [
+   "a7",
+   "a5",
+   "a1",
+   "a4"
+  ],
+  "loud": -13.5,
+  "len": 0.4,
+  "fade": 0.2,
+  "from": [
+   0,
+   0.192,
+   0.618,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "thump": [
+   90,
+   45,
+   0.1,
+   0.25
+  ],
+  "text": [
+   "Single heavy finishing blow to a man's ribs with full body weight behind it: deep chest thump, crunch of leather and cloth, short low aftershock. Close, dry, brutal, instant attack, low end gone within 0.35 seconds."
+  ]
+ },
+ "bone_crack": {
+  "bank": "common",
+  "takes": [
+   "a2",
+   "a2",
+   "a5"
+  ],
+  "loud": -14.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "from": [
+   0.109,
+   0.245,
+   0.091
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Thick green branch snapped in half with a wet crunch of celery stalks, one sharp crack, close, dry, foley recording"
+  ]
+ },
+ "rageRoar": {
+  "bank": "world",
+  "takes": [
+   "b2",
+   "a2"
+  ],
+  "loud": -13.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Tough man lets out a short furious battle roar through clenched teeth, with the twang of steel wire snapping tight. Very close, dry, one second.",
+   "A small tough soldier losing his temper: one raw battle cry through clenched teeth, steel wire creaking under tension beneath it. Close, dry, fierce, instant, one second."
+  ]
+ },
+ "pickup_health": {
+  "bank": "common",
+  "takes": [
+   "a5",
+   "a1"
+  ],
+  "loud": -19.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Snatching up a small plastic first-aid box: quick rattle of bottles, lid snapping open, a strip of bandage torn off. Close, dry, light, half a second."
+  ]
+ },
+ "pickup_ammo": {
+  "bank": "common",
+  "takes": [
+   "a5",
+   "a3"
+  ],
+  "loud": -20.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Scooping up ammunition: a few brass cartridges clinking into a steel box, lid slapped shut. Close, dry, solid, a third of a second."
+  ]
+ },
+ "pickup_shotgun": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -18.0,
+  "len": 0.9,
+  "fade": 0.45,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Picking up an old double-barrel shotgun: the barrels snap open, two shells drop in, the gun clacks shut. Close, heavy, oiled steel and wood, under one second."
+  ]
+ },
+ "pickup_chainsaw": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -17.0,
+  "len": 1.2,
+  "fade": 0.48,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Picking up a petrol chainsaw and starting it: one hard pull of the cord, the motor catches, barks twice and settles into a rough idle. Close, loud, greasy, just over one second."
+  ]
+ },
+ "pickup_laser": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Energy rifle picked up and switched on: light metal grip clack, then a quick clean electric power-up hum that settles. Close, short."
+  ]
+ },
+ "pickup_flame": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Flamethrower picked up: fuel valve squeaks open, short hiss of gas, pilot flame lights with a soft deep whoomp. Close."
+  ]
+ },
+ "pickup_thunder": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -18.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Electric coil gun picked up and powered: heavy switch thrown, coils hum up quickly, two loud sparks snap across a gap. Close, short."
+  ]
+ },
+ "pickup_homing": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy rocket launcher lifted onto a shoulder and loaded: metal tube thuds, a rocket slides in and locks with a solid clunk. Close, dry."
+  ]
+ },
+ "pickup_spread": {
+  "bank": "world",
+  "takes": [
+   "a4"
+  ],
+  "loud": -18.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Short wide-mouthed scatter gun grabbed and its break action snapped shut: brass rattle, hinge click, one thick metal clack. Close, dry."
+  ]
+ },
+ "hudWeaponCycle": {
+  "bank": "common",
+  "takes": [
+   "a3",
+   "a1",
+   "a5"
+  ],
+  "loud": -22.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Swapping one heavy gun for another: sling rattle, gloved hand slapping a metal grip, the gun comes up with a short clack. Very close, dry, a quarter of a second."
+  ]
+ },
+ "gunCock": {
+  "bank": "world",
+  "takes": [
+   "d5",
+   "d3"
+  ],
+  "loud": -18.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Assault rifle being cocked, bolt pulled back and released, hard metal clack, close, dry"
+  ]
+ },
+ "doorLocked": {
+  "bank": "world",
+  "takes": [
+   "a2",
+   "a1"
+  ],
+  "loud": -21.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A locked steel security door refusing to open: handle rattled twice, dull bolt clunk. Close, dry, half a second."
+  ]
+ },
+ "electricalSpark": {
+  "bank": "world",
+  "takes": [
+   "a4",
+   "a4",
+   "a6",
+   "a2"
+  ],
+  "loud": -24.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0,
+   0.115,
+   0,
+   0
+  ],
+  "cut": 120,
+  "drive": 1.1,
+  "text": [
+   "Broken live cable sparking: two or three sharp electric snaps and a short crackle, bright, close, indoors."
+  ]
+ },
+ "waterDrip": {
+  "bank": "world",
+  "takes": [
+   "a3",
+   "a5",
+   "a5",
+   "a2"
+  ],
+  "loud": -28.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "from": [
+   0.117,
+   0,
+   0.128,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "One water drop falling into a shallow puddle in a big concrete sewer tunnel: clear plop with a short natural echo. very quiet background."
+  ]
+ },
+ "metalCreak": {
+  "bank": "world",
+  "takes": [
+   "a5",
+   "a3",
+   "a1"
+  ],
+  "loud": -27.0,
+  "len": 1.2,
+  "fade": 0.48,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Old steel pipework groaning somewhere in the walls, far off in an underground corridor. One slow low creak with a scraping overtone, two seconds, hollow, lonely."
+  ]
+ },
+ "crateHit": {
+  "bank": "common",
+  "takes": [
+   "a7",
+   "a1",
+   "a5",
+   "a4"
+  ],
+  "loud": -22.0,
+  "len": 0.2,
+  "fade": 0.1,
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Bullet hitting a small thick wooden crate at close range: dry hollow knock with a small splintering crack. Very short."
+  ],
+  "hit": true
+ },
+ "crateBreak": {
+  "bank": "common",
+  "takes": [
+   "a6",
+   "a5",
+   "a3",
+   "a1"
+  ],
+  "loud": -15.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small wooden crate smashed to pieces: sharp crack of planks, splinters and nails scattering over a hard floor. Close, dry, under one second."
+  ],
+  "hit": true
+ },
+ "thunderRoll": {
+  "bank": "world",
+  "takes": [
+   "a2",
+   "a4",
+   "a1"
+  ],
+  "loud": -21.0,
+  "len": 3.0,
+  "fade": 1.2,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Thunder from a strike about one kilometer away over a ruined city: sharp first crack, then a long deep rolling rumble fading over three seconds."
+  ]
+ },
+ "distantGunfire": {
+  "bank": "world",
+  "takes": [
+   "a2",
+   "a4",
+   "a5"
+  ],
+  "loud": -28.0,
+  "len": 1.4,
+  "fade": 0.56,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Short burst of automatic rifle fire far away in the same building, heard through several walls. Three or four dull thuds with a hollow corridor echo, quiet."
+  ]
+ },
+ "windHowl": {
+  "bank": "world",
+  "takes": [
+   "a2",
+   "a1"
+  ],
+  "loud": -29.0,
+  "len": 3.0,
+  "fade": 1.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Cold draught moaning through a long ventilation duct somewhere above. Slow swell and fall of a low hollow whistle, three and a half seconds, distant, lonely."
+  ]
+ },
+ "fluorescent": {
+  "bank": "world",
+  "takes": [
+   "d2"
+  ],
+  "loud": -31,
+  "loop": 4.0,
+  "from": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Fluorescent light buzzing, steady electric hum"
+  ]
+ },
+ "serverHum": {
+  "bank": "world",
+  "takes": [
+   "a1"
+  ],
+  "loud": -31,
+  "loop": 4.0,
+  "from": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Inside a large server hall: steady rush of many cooling fans with a low electrical hum. Even loudness, seamless loop."
+  ]
+ },
+ "bossChargeTell": {
+  "bank": "common",
+  "takes": [
+   "g1",
+   "g5"
+  ],
+  "loud": -17.5,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Weapon charging up, electric whine rising fast in pitch, science fiction"
+  ]
+ },
+ "bossEntrance": {
+  "bank": "world",
+  "takes": [
+   "a2",
+   "a3"
+  ],
+  "loud": -13.0,
+  "len": 1.5,
+  "fade": 0.6,
+  "cut": 32,
+  "drive": 2.4,
+  "text": [
+   "Gigantic machine steps into a hall: one colossal low impact, steel groaning, floor and air shaking, a deep mechanical growl that swells and dies away. Threatening, cinematic."
+  ],
+  "air": 3
+ },
+ "bossExplode": {
+  "bank": "world",
+  "takes": [
+   "a2",
+   "a5"
+  ],
+  "loud": -12,
+  "len": 2.0,
+  "fade": 0.8,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Large machine blowing up: deep heavy blast, a second smaller blast right after, metal parts and glass raining onto a hard floor, low rumble fading out. Close, powerful."
+  ],
+  "hit": true
+ },
+ "painHuman": {
+  "bank": "world",
+  "takes": [
+   "d2",
+   "a7",
+   "a2",
+   "d3",
+   "a6"
+  ],
+  "loud": -19.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Short male pain groan, big man, one short oof, close, dry",
+   "A rough adult man hit hard but still standing: one short hoarse groan with the breath knocked out of him. Close, dry, gritty, 0.3 seconds."
+  ]
+ },
+ "enemyDie": {
+  "bank": "world",
+  "takes": [
+   "d4",
+   "a4",
+   "a6",
+   "d6"
+  ],
+  "loud": -15.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Short male death yell, enemy soldier in an action game, one voice, close, dry",
+   "Adult man is shot down while running: one short hoarse cry that breaks off, close, dry. Raw and human."
+  ]
+ },
+ "doctorDie": {
+  "bank": "world",
+  "takes": [
+   "a4",
+   "a1"
+  ],
+  "loud": -13.0,
+  "len": 1.7,
+  "fade": 0.68,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A mad scientist, a hoarse older man, is shot down: long scream of disbelief breaking into a choking gasp, then after 0.8 seconds his body and two guns drop on a stone floor. Human, ten metres away indoors."
+  ]
+ },
+ "chopperCrash": {
+  "bank": "world",
+  "takes": [
+   "a1"
+  ],
+  "loud": -11.5,
+  "len": 2.6,
+  "fade": 1.04,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Attack helicopter going down: turbine choking, rotor blades beating unevenly and slowing, metal screaming, then a huge crash with a fireball. Outdoors, close, two and a half seconds."
+  ]
+ },
+ "chopper": {
+  "bank": "world",
+  "takes": [
+   "a1"
+  ],
+  "loud": -25,
+  "loop": 3.2,
+  "from": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy attack helicopter hovering low overhead: deep steady rotor blades chopping the air, turbine whine behind, completely even level from start to end for a seamless loop."
+  ]
+ },
+ "carBomb": {
+  "bank": "world",
+  "takes": [
+   "a1"
+  ],
+  "loud": -12.0,
+  "len": 3.2,
+  "fade": 1.28,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "A parked car blown up by a bomb on a quiet suburban street in the rain: one huge fuel blast, windows shattering, metal and glass raining onto wet asphalt. Medium distance, outdoors, three and a half seconds."
+  ],
+  "hit": true
+ },
+ "gameOver": {
+  "bank": "world",
+  "takes": [
+   "a1"
+  ],
+  "loud": -15.0,
+  "len": 3.0,
+  "fade": 1.2,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "A final defeat hit for an action film: one deep dull slam of an iron door, a long dark rumble dying away, a faint crackle of embers at the end. Heavy, close to far, three seconds."
+  ],
+  "hit": true
+ },
+ "chopperFlyover": {
+  "bank": "world",
+  "takes": [
+   "a4"
+  ],
+  "loud": -19.0,
+  "len": 3.6,
+  "fade": 1.44,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A heavy attack helicopter approaching low over a ruined city and passing overhead: deep chopping rotor growing from far to very close, turbine whine, then moving off. Outdoors, menacing, four seconds."
+  ]
+ },
+ "labDescent": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 1.6,
+  "fade": 0.64,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Combat boots hurrying down a short steel staircase into a sealed laboratory: six quick ringing steps, then a heavy pressure door hissing open and locking shut. Indoors, metallic echo, one and a half seconds."
+  ]
+ },
+ "rankStamp": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A heavy rubber stamp slammed onto paper on a wooden desk: one blunt thump with a crisp paper slap. Close, dry, 0.3 seconds."
+  ],
+  "hit": true
+ },
+ "stormRoom": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -28.0,
+  "loop": 6.0,
+  "from": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Inside a wrecked office at night during a storm: steady rain and wind through broken windows, one low roll of distant thunder, a faint buzz from a damaged screen. Seamless ten-second loop, calm and lonely."
+  ]
+ },
+ "folderShoot": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a3",
+   "a4",
+   "d6"
+  ],
+  "loud": -23.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "from": [
+   0.119,
+   0.374,
+   0.515,
+   0.041
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Stiff sheet of paper folded into a dart and flicked hard: quick papery snap and a short flutter flying off. Close, dry, light.",
+   "Paper dart shot through the air, sharp flick of paper and quick whoosh, close, dry"
+  ]
+ },
+ "hitPaper": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a3",
+   "a5"
+  ],
+  "loud": -21.0,
+  "len": 0.18,
+  "fade": 0.09,
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Bullet punching through a stack of paper and cardboard: short dry slap with a small tear. Very close, ends at once."
+  ],
+  "hit": true
+ },
+ "hitCrystal": {
+  "bank": "platform",
+  "takes": [
+   "a7",
+   "a3",
+   "a6",
+   "a1"
+  ],
+  "loud": -21.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "from": [
+   0.278,
+   0.164,
+   0.509,
+   0.098
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Bullet chipping a large solid crystal: short bright glassy crack with a high clean ring cut off quickly, tiny splinters. Close, dry."
+  ]
+ },
+ "breakMachine": {
+  "bank": "world",
+  "takes": [
+   "a1",
+   "a7",
+   "a5",
+   "a2"
+  ],
+  "loud": -15.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small steel office machine breaks apart: short metallic crunch, springs, screws and sheet metal clattering over a hard floor. Close, about a second."
+  ],
+  "hit": true
+ },
+ "diePaper": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a6",
+   "a4"
+  ],
+  "loud": -17.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Cardboard folder full of paper ripped apart in the air: fast loud tear, loose sheets fluttering down. Close, dry, under one second."
+  ]
+ },
+ "dieStapler": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a3",
+   "a1"
+  ],
+  "loud": -18.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Steel desk stapler bursting apart: spring snapping loose with a twang, small metal parts and a strip of staples scattering on a hard floor. Close, dry."
+  ]
+ },
+ "dieCabinet": {
+  "bank": "platform",
+  "takes": [
+   "d2",
+   "d3",
+   "a4"
+  ],
+  "loud": -14.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Metal filing cabinet thrown down stairs, one loud sheet metal crash with drawers rattling, close",
+   "Steel filing cabinet torn open and collapsing: big sheet metal crash, drawers clattering out, papers spilling. Close, heavy, about one second."
+  ],
+  "hit": true
+ },
+ "dieWire": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a5"
+  ],
+  "loud": -17.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Figure of thick steel wire snapping: thin metallic shriek, wire under tension breaks with a hard twang, coils whip and rattle down on stone. Close, eerie."
+  ]
+ },
+ "cabinetWindup": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Steel filing cabinet getting ready to ram: drawers slamming shut one after the other, loose metal rattling, rising scrape of steel feet. Close, threatening, under half a second."
+  ]
+ },
+ "cabinetSlam": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a1"
+  ],
+  "loud": -13.5,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Loaded steel filing cabinet running full speed into a wall: one heavy sheet metal crash with drawers banging, short. Close, dry."
+  ],
+  "hit": true
+ },
+ "staplerHop": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a6",
+   "a4"
+  ],
+  "loud": -25.0,
+  "len": 0.2,
+  "fade": 0.1,
+  "from": [
+   0,
+   0.097,
+   0.195
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Steel stapler snapping shut like a jaw while jumping: hard spring click and a small metallic clack. Very short, close, dry."
+  ]
+ },
+ "mineDrop": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a1"
+  ],
+  "loud": -21.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0.126,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small tracked machine dropping a land mine: mechanical latch clicks open, flat heavy steel disc lands on concrete with a dull clunk. Short, close, dry."
+  ]
+ },
+ "minePunt": {
+  "bank": "platform",
+  "takes": [
+   "g4",
+   "g5"
+  ],
+  "loud": -16.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Boot kicking a metal plate, hard metallic clang and a short scrape, one kick, close, dry"
+  ],
+  "hit": true
+ },
+ "mineChainPop": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a6",
+   "a1"
+  ],
+  "loud": -17.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0.258,
+   0.106,
+   0.163
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small land mine going off as one of a row: hard snappy crack, tiny thump, sprinkle of grit. Very short so the next can follow at once, outdoors, dry."
+  ]
+ },
+ "sapperPanic": {
+  "bank": "platform",
+  "takes": [
+   "a2"
+  ],
+  "loud": -18.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small robot in panic: fast shrill alarm chirps while three heavy steel discs clatter onto the floor and a little motor races away. Close, under one second."
+  ]
+ },
+ "summonCast": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a2"
+  ],
+  "loud": -16,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Rusty steel wire creature calling for help: thin metallic screech like wire drawn over a blade, swelling, ending in a burst of fluttering paper. Eerie, close, under one second."
+  ]
+ },
+ "jetDive": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a1"
+  ],
+  "loud": -15,
+  "len": 1.2,
+  "fade": 0.48,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Paper jet diving at you: fast rising flutter and whistle of stiff paper cutting the air, coming nearer for one second."
+  ]
+ },
+ "jetCrash": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a1"
+  ],
+  "loud": -18.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "from": [
+   0.275,
+   0.397
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Paper jet smashing into the ground: quick crumple of stiff paper with a small dull pop, scraps fluttering. Close, very short."
+  ]
+ },
+ "mortarLaunch": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a5"
+  ],
+  "loud": -16.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Mortar tube firing once twenty meters away: deep hollow thunk, short metallic ring of the tube, shell rushing off upward. Dry."
+  ],
+  "hit": true
+ },
+ "turretOverheat": {
+  "bank": "platform",
+  "takes": [
+   "a1"
+  ],
+  "loud": -23.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Red hot gun barrel cooling: short burst of steam hiss and quick ticking metal. Close, dry, under one second."
+  ]
+ },
+ "shieldDrop": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a3"
+  ],
+  "loud": -23.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy steel riot shield lowered by hydraulics: pressure hiss, short motor groan, solid metal clunk at the end. Close, half a second."
+  ],
+  "hit": true
+ },
+ "hitSpark": {
+  "bank": "platform",
+  "takes": [
+   "a6",
+   "a3",
+   "a1"
+  ],
+  "loud": -26.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 120,
+  "drive": 1.1,
+  "text": [
+   "Small shell shot out of the air: bright metal ping, tiny powder pop, a few light fragments tinkling down. Harmless and quick, close, dry."
+  ],
+  "hit": true
+ },
+ "boss_copier_fire": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a5",
+   "a6"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Big old office copying machine spitting out three sheets at high speed: heavy solenoid clunk, rubber rollers whirring up, three fast paper slaps. Close, mechanical, aggressive."
+  ]
+ },
+ "boss_shredder_fire": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a1",
+   "a5"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Industrial paper shredder biting hard and throwing out shreds: steel teeth grinding at full speed for a moment, rough metal growl, burst of torn paper strips. Close, brutal."
+  ]
+ },
+ "boss_bsod_fire": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a4",
+   "a5"
+  ],
+  "loud": -17.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Overloaded server rack discharging: loud electric arc snap, clack of a failing hard drive, short distorted electrical buzz that cuts off. Close, harsh."
+  ]
+ },
+ "boss_ballmer_fire": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a4",
+   "a1"
+  ],
+  "loud": -16.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Big furious man grunts with effort and hurls a heavy office chair: short angry shout without words, deep whoosh of the tumbling chair, plastic casters rattling. Close, dry."
+  ]
+ },
+ "boss_gates_fire": {
+  "bank": "world",
+  "takes": [
+   "a1",
+   "a3",
+   "a4"
+  ],
+  "loud": -18.0,
+  "len": 0.45,
+  "fade": 0.23,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Shiny metal disc thrown hard by hand: quick sleeve whoosh, bright thin steel ring like a spinning saw blade flying away. Close, sharp."
+  ]
+ },
+ "boss_algorithm_fire": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a5",
+   "a3"
+  ],
+  "loud": -16.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Huge floating crystal releasing a burst of glass shards: bright icy crack, many thin splinters whistling outwards, deep energy pulse underneath. Cold, powerful."
+  ]
+ },
+ "boss_clippy2_fire": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a2",
+   "a6"
+  ],
+  "loud": -17.0,
+  "len": 0.45,
+  "fade": 0.23,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Steel robot shooting bent wire clips: tight spring twang, hard metallic snap, quick servo twitch, thin wires whistling away. Close, sharp, mechanical."
+  ]
+ },
+ "boss_spindler_fire": {
+  "bank": "platform",
+  "takes": [
+   "a6",
+   "a1",
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 0.45,
+  "fade": 0.23,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Glass syringe thrown hard like a dart: quick sleeve whoosh, thin glass clink and a short hiss of pressurized liquid. Close, light but dangerous."
+  ]
+ },
+ "boss_jobs_fire": {
+  "bank": "platform",
+  "takes": [
+   "a6",
+   "a3",
+   "a4"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Smooth heavy electronic gadget thrown hard by a man: short breath of effort, clean whoosh of plastic and glass spinning through the air. Close, dry."
+  ]
+ },
+ "boss_jobs_glitch": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a1"
+  ],
+  "loud": -17.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Reality tearing for a moment: deep backwards suck of air, glassy digital stutter, sharp snap at the end. Strange, close."
+  ]
+ },
+ "dieCopier": {
+  "bank": "platform",
+  "takes": [
+   "a4"
+  ],
+  "loud": -12.5,
+  "len": 2.0,
+  "fade": 0.8,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Huge copying machine on tank tracks breaking down: gears grinding and jamming, motor howling to a stop, burst of steam, heavy panels and glass crashing to the floor. Close, two seconds."
+  ]
+ },
+ "dieShredder": {
+  "bank": "platform",
+  "takes": [
+   "a4"
+  ],
+  "loud": -12.5,
+  "len": 2.0,
+  "fade": 0.8,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Giant steel robot with a furnace inside collapsing: saw teeth screeching to a halt, metal joints tearing, tons of steel falling, hot coals hissing. Close, two seconds."
+  ]
+ },
+ "dieServer": {
+  "bank": "platform",
+  "takes": [
+   "a1"
+  ],
+  "loud": -12.5,
+  "len": 2.0,
+  "fade": 0.8,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Server tower with three tube screens dying: fans winding down, electric arcs, three glass tubes imploding one after the other, rack falling over. Close, two seconds."
+  ]
+ },
+ "dieChromeRobot": {
+  "bank": "platform",
+  "takes": [
+   "a1"
+  ],
+  "loud": -13.0,
+  "len": 1.5,
+  "fade": 0.6,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Chrome robot made of thick bent steel wire falling apart: servo motors stuttering, springs snapping, heavy steel tubes clanging onto stone. Close, one and a half seconds."
+  ]
+ },
+ "dieCrystal": {
+  "bank": "platform",
+  "takes": [
+   "a4"
+  ],
+  "loud": -12,
+  "len": 2.2,
+  "fade": 0.88,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "House-sized crystal bursting: deep crack, bright explosion of glass, hundreds of heavy shards raining down and ringing out. Cold, huge, two seconds."
+  ]
+ },
+ "rageMachine": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a3"
+  ],
+  "loud": -13.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Damaged war machine going into overdrive: metal plate blows off with a bang, engine revs up screaming, one short warning horn. Close, one second."
+  ]
+ },
+ "rageHuman": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a2",
+   "a5"
+  ],
+  "loud": -13.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Man losing control: one long furious roar through clenched teeth, hoarse and real. Very close, about one second."
+  ]
+ },
+ "humanWindup": {
+  "bank": "world",
+  "takes": [
+   "a5",
+   "a6",
+   "a3"
+  ],
+  "loud": -21.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Big man gathering strength for a throw: sharp deep breath in, cloth stretching, low rising growl for half a second, stopping before the throw. Very close."
+  ]
+ },
+ "stomp": {
+  "bank": "platform",
+  "takes": [
+   "g2",
+   "g3",
+   "g1"
+  ],
+  "loud": -13.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 32,
+  "drive": 3,
+  "text": [
+   "Heavy boot stomp on a wooden stage, loud hard thud with rattling boards, one stomp"
+  ],
+  "hit": true
+ },
+ "sawField": {
+  "bank": "platform",
+  "takes": [
+   "a3"
+  ],
+  "loud": -17.0,
+  "len": 1.5,
+  "fade": 0.6,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Three steel circular saw blades spinning up out of a concrete floor: quick rising whine, sparks and grinding for one second, then winding down. Close, dangerous."
+  ]
+ },
+ "inkRain": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a1"
+  ],
+  "loud": -21.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Thick black ink squirting out of a machine and raining down: pressurized spurt, then a handful of heavy wet drops slapping on the floor. Close, under one second."
+  ]
+ },
+ "vialBreak": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a1",
+   "a5"
+  ],
+  "loud": -23.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "from": [
+   0,
+   0.167,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small glass vial of liquid smashing on a stone floor: quick bright shatter, wet splat, short chemical fizz. Close, dry, under half a second."
+  ]
+ },
+ "bossRun": {
+  "bank": "world",
+  "takes": [
+   "a2"
+  ],
+  "loud": -19.0,
+  "len": 1.8,
+  "fade": 0.72,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy man in leather shoes running away over a hard floor: eight fast panicked steps getting quieter, gasping breath."
+  ]
+ },
+ "vanish": {
+  "bank": "platform",
+  "takes": [
+   "a4"
+  ],
+  "loud": -18.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Person disappearing in a burst of light: soft deep whoomp of air rushing in, then dozens of paper sheets fluttering down. Strange, clean, one second."
+  ]
+ },
+ "gateSteel": {
+  "bank": "platform",
+  "takes": [
+   "a2"
+  ],
+  "loud": -16.0,
+  "len": 1.3,
+  "fade": 0.52,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy steel security door dropping shut behind you: chain rattling for a second, then one massive slam that shakes the floor. Large room."
+  ]
+ },
+ "gateCurtain": {
+  "bank": "platform",
+  "takes": [
+   "a2"
+  ],
+  "loud": -21.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Huge velvet stage curtain falling shut behind you: rope pulleys whirring, heavy cloth rushing down, thick soft thump on the boards. One second."
+  ]
+ },
+ "gateVine": {
+  "bank": "platform",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Thick jungle vines growing across a path very fast: creaking wood, fibers stretching and snapping, leaves rustling. Close, one second, natural."
+  ]
+ },
+ "gateLava": {
+  "bank": "platform",
+  "takes": [
+   "a1"
+  ],
+  "loud": -18.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Wall of lava bursting up out of the ground: deep rumble, thick boiling liquid rushing, spitting and hissing. Close, hot, one second."
+  ]
+ },
+ "gateData": {
+  "bank": "platform",
+  "takes": [
+   "g1"
+  ],
+  "loud": -19.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Science fiction energy barrier switching on, bright electric hum with a sharp snap"
+  ]
+ },
+ "wallBreak": {
+  "bank": "platform",
+  "takes": [
+   "d3",
+   "d6",
+   "d1"
+  ],
+  "loud": -15.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Brick wall smashed, hard crack and stones crumbling to the floor, close, action game"
+  ],
+  "hit": true
+ },
+ "ledgeCrack": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a5"
+  ],
+  "loud": -21.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "from": [
+   0.123,
+   0.068
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Stone ledge starts to give way under a boot: quick dry cracking and grinding with small crumbs falling. Close, a third of a second."
+  ]
+ },
+ "ledgeFall": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a1"
+  ],
+  "loud": -19.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Stone ledge breaks off and falls: one short deep crack, a handful of heavy chunks dropping away into the depth. Close, under a second."
+  ]
+ },
+ "liftRide": {
+  "bank": "platform",
+  "takes": [
+   "a1"
+  ],
+  "loud": -22.0,
+  "len": 1.4,
+  "fade": 0.56,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small steel freight lift moving down one floor: motor starts with a clunk, steady whirr with rattling chains for one second, stops with a heavy clank. Close."
+  ]
+ },
+ "arcZap": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a6",
+   "a5"
+  ],
+  "loud": -18.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 120,
+  "drive": 1.1,
+  "text": [
+   "High voltage arc jumping between two electrodes: hard snap, then a loud ripping electric buzz for a third of a second, cut off. Close, dangerous."
+  ],
+  "hit": true
+ },
+ "fireLoop": {
+  "bank": "world",
+  "takes": [
+   "a3"
+  ],
+  "loud": -31.0,
+  "loop": 3.0,
+  "from": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small open fire burning on the ground: steady soft crackle and low flutter, even level for a seamless loop. Close."
+  ]
+ },
+ "shieldBreak": {
+  "bank": "platform",
+  "takes": [
+   "a3",
+   "a2"
+  ],
+  "loud": -13.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Energy shield bursts: sharp crack like thick glass giving way, electric discharge, shimmering splinters fading fast. Close, under a second."
+  ],
+  "hit": true
+ },
+ "shieldHit": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a4",
+   "a1"
+  ],
+  "loud": -19.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "from": [
+   0,
+   0.22,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Bullet hits an energy shield right around the listener: dull glassy thump with a quick electric ripple running over the surface. Close, one hit."
+  ]
+ },
+ "shieldUp": {
+  "bank": "platform",
+  "takes": [
+   "g3"
+  ],
+  "loud": -25.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Energy shield activating, short bright electric shimmer, science fiction"
+  ]
+ },
+ "weaponLost": {
+  "bank": "platform",
+  "takes": [
+   "a3"
+  ],
+  "loud": -21.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy gun knocked out of a hand: hard metal clatter as it hits the floor and skids away. Close, short."
+  ]
+ },
+ "parry": {
+  "bank": "platform",
+  "takes": [
+   "b2",
+   "b1",
+   "a3"
+  ],
+  "loud": -16.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 120,
+  "drive": 1.1,
+  "text": [
+   "Combat knife knocking a small fast projectile away: sharp bright blade ring with a quick ping flying off. Close, clean, satisfying.",
+   "Combat knife knocks a flying bullet away: one brilliant hard steel ting with a tight ringing tail of a quarter second. Close, triumphant, one hit."
+  ],
+  "hit": true
+ },
+ "knifeHit": {
+  "bank": "platform",
+  "takes": [
+   "d5",
+   "d3",
+   "d4"
+  ],
+  "loud": -17.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Knife slash hitting, sharp blade slice with a wet thud, one fast hit, close, action game"
+  ],
+  "hit": true
+ },
+ "dashAttack": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a3",
+   "a5"
+  ],
+  "loud": -19.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0.147,
+   0,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Fast forward lunge with a combat knife: boots push off, the blade rips through the air with a sharp steel swish. Close."
+  ]
+ },
+ "pounceLaunch": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a4"
+  ],
+  "loud": -21.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "from": [
+   0.043,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Sudden leap out of hiding: quick push off soft ground, leaves rustle, short rising rush of air with a light metal rattle."
+  ]
+ },
+ "pounceStab": {
+  "bank": "world",
+  "takes": [
+   "a4",
+   "a2",
+   "a6"
+  ],
+  "loud": -17.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Combat knife rammed down through thin sheet metal: hard steel punch-through at once, then a short grinding scrape. One stab, close and dry."
+  ]
+ },
+ "grappleFire": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a1"
+  ],
+  "loud": -20.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small harpoon launcher fires a steel hook on a wire: compressed air snap, thin cable whizzing out, hook bites into concrete with a hard clack. Close, half a second."
+  ],
+  "hit": true
+ },
+ "grappleReel": {
+  "bank": "platform",
+  "takes": [
+   "a3"
+  ],
+  "loud": -25.0,
+  "loop": 2.0,
+  "from": 0.1,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Steel cable reeling in fast on a small motor winch: tight ratcheting whirr under tension, close, even level from start to end, seamless loop."
+  ]
+ },
+ "coverIn": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a5",
+   "p1"
+  ],
+  "loud": -26.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Figure ducks quickly into a narrow hiding place: cloth and leaves brush, one soft bump against a wall, then stillness. Close, very short.",
+   "Quick cloth rustle and one soft bump of a shoulder against a wooden wall, foley, close, dry"
+  ]
+ },
+ "crawl": {
+  "bank": "platform",
+  "takes": [
+   "a6",
+   "a4",
+   "a5"
+  ],
+  "loud": -31.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Metal figure in boots crawls on its belly over a rough floor: one slow soft scrape with a light clink. Close, quiet, one pull only."
+  ]
+ },
+ "ledgeGrab": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a3"
+  ],
+  "loud": -23.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Two steel wire hands catch the edge of a concrete ledge: quick double slap with a thin metal scratch, short strained breath. Close."
+  ],
+  "hit": true
+ },
+ "wade": {
+  "bank": "platform",
+  "takes": [
+   "a1",
+   "a3",
+   "a4"
+  ],
+  "loud": -25.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0,
+   0,
+   0.215
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "One wading step through knee-deep swamp water: soft swoosh and gurgle as a leg pushes forward, a few drips. Close, one step only."
+  ]
+ },
+ "splash": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a3",
+   "a1"
+  ],
+  "loud": -19.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Light figure drops into shallow pond water: quick splash with a small plop and falling droplets. Close, short."
+  ]
+ },
+ "owlHoot": {
+  "bank": "platform",
+  "takes": [
+   "a4",
+   "a1"
+  ],
+  "loud": -27.0,
+  "len": 1.2,
+  "fade": 0.48,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Great horned owl hooting twice from a tree a few meters away at night, deep, clear and a little eerie. Quiet forest air."
+  ]
+ },
+ "batChitter": {
+  "bank": "platform",
+  "takes": [
+   "a5",
+   "a4",
+   "a1"
+  ],
+  "loud": -29.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A few small bats flying past in the dark: quick high squeaks and clicks with leathery wing flutter, light and close. Very short."
+  ]
+ },
+ "frogCroak": {
+  "bank": "platform",
+  "takes": [
+   "a2",
+   "a5",
+   "a4"
+  ],
+  "loud": -27.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "One frog croaking once from reeds a few meters away in a night swamp: short, throaty, wet. Natural."
+  ]
+ },
+ "waveHorn": {
+  "bank": "world",
+  "takes": [
+   "a2"
+  ],
+  "loud": -17.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Loud industrial warning horn in a server hall: one harsh blast of one second with a short hall echo."
+  ]
+ },
+ "chopperGun": {
+  "bank": "platform",
+  "takes": [
+   "a6",
+   "a1",
+   "a2"
+  ],
+  "loud": -16.5,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Helicopter nose cannon firing one fast burst of eight heavy rounds, twenty meters away outdoors: ripping mechanical roar, brass rattling, short open-air tail."
+  ]
+ },
+ "bombsDrop": {
+  "bank": "platform",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 1.1,
+  "fade": 0.44,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy iron bombs released from a helicopter right overhead: metal clamps opening one after the other, then a thin falling whistle growing for one second."
+  ]
+ },
+ "mgCharge": {
+  "bank": "platform",
+  "takes": [
+   "n4"
+  ],
+  "loud": -19,
+  "len": 0.6,
+  "fade": 0.03,
+  "rise": 5,
+  "pitch": 1.2,
+  "cut": 60,
+  "drive": 1.1,
+  "text": [
+   "Rising electric whine getting louder and higher, energy weapon charging up, science fiction"
+  ]
+ },
+ "enemyTurret": {
+  "bank": "first",
+  "takes": [
+   "a2",
+   "a6",
+   "a1"
+  ],
+  "loud": -15.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Wall-mounted gun turret in a wet pipe tunnel fires one burst: tiny servo chirp, then a compact metallic triple thump, hard and mechanical. About ten metres away, short slap off concrete."
+  ]
+ },
+ "faxRing": {
+  "bank": "first",
+  "takes": [
+   "a5",
+   "a2",
+   "a4"
+  ],
+  "loud": -19.0,
+  "len": 0.45,
+  "fade": 0.23,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Old office fax machine used as a weapon: one harsh short electronic ring cut off by the clunk of the paper feed and a hard puff of air as it spits something out. Small plastic box, a few metres away."
+  ]
+ },
+ "projectorShot": {
+  "bank": "first",
+  "takes": [
+   "a6",
+   "a1",
+   "a4"
+  ],
+  "loud": -17.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Overhead projector turned into a weapon: lamp flares with a hot electric buzz and fires with a loud glassy snap, cooling fan whirring. Medium distance, under half a second."
+  ]
+ },
+ "typewriter": {
+  "bank": "first",
+  "takes": [
+   "a6",
+   "a2",
+   "a3",
+   "a7"
+  ],
+  "loud": -21.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Man flings a flat plastic computer disk like a throwing star: fast whip of sleeve and arm, then thin plastic spinning and fluttering through the air. A few metres away, dry, very short."
+  ]
+ },
+ "enemyGrunt": {
+  "bank": "first",
+  "takes": [
+   "a5",
+   "a3",
+   "d4",
+   "d5"
+  ],
+  "loud": -17.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Small-calibre pistol shot in a concrete tunnel, about ten metres away: quick dry snap with a short slap echo. Clearly lighter and thinner than a rifle.",
+   "Small calibre pistol shot indoors, dry snap with short room slap, one shot"
+  ],
+  "hit": true
+ },
+ "enemyCore": {
+  "bank": "first",
+  "takes": [
+   "a2",
+   "a1",
+   "a5"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Pressurised syringe launcher fires a volley: sharp pneumatic cough, rattle of thin glass tubes, wet chemical hiss trailing off. Medium distance, nasty, clinical, half a second."
+  ]
+ },
+ "roomOpen": {
+  "bank": "first",
+  "takes": [
+   "a4",
+   "a2"
+  ],
+  "loud": -17.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy security door unlocks and swings open in a corridor: loud clank of the bolt, steel door groans and thuds against the wall. Close, one second."
+  ],
+  "hit": true
+ },
+ "barrierCharge": {
+  "bank": "first",
+  "takes": [
+   "a5",
+   "a1"
+  ],
+  "loud": -17,
+  "len": 0.45,
+  "fade": 0.23,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Electric barrier about to switch on: low buzz that swells and sputters for half a second, relays ticking. Close to the floor, indoors."
+  ]
+ },
+ "electrocute": {
+  "bank": "first",
+  "takes": [
+   "a3",
+   "a1",
+   "a2"
+  ],
+  "loud": -14.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Body touches a live high-voltage cable: loud harsh electric zap with rapid buzzing and a muffled jolt. Very close, under half a second."
+  ]
+ },
+ "orbBreak": {
+  "bank": "first",
+  "takes": [
+   "a3",
+   "a3",
+   "a1"
+  ],
+  "loud": -15.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "from": [
+   0,
+   0.445,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Glowing glass orb full of electric energy bursts: bright glass shatter, sharp electric snap, thin shards tinkling on a steel floor. A few metres away, half a second."
+  ]
+ },
+ "liftDoor": {
+  "bank": "first",
+  "takes": [
+   "a3"
+  ],
+  "loud": -21.0,
+  "len": 1.6,
+  "fade": 0.64,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy steel elevator doors slide open a few metres away: motor hum, low rolling rumble, soft thud at the end. Quiet office at night, one second."
+  ]
+ },
+ "suitShout": {
+  "bank": "first",
+  "takes": [
+   "a1",
+   "a6",
+   "a4"
+  ],
+  "loud": -22.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Angry office worker shouts one short wordless battle cry while charging down a corridor: hoarse male voice, ten metres away, half a second."
+  ]
+ },
+ "crowdMurmur": {
+  "bank": "first",
+  "takes": [
+   "g1"
+  ],
+  "loud": -33,
+  "loop": 4.0,
+  "from": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Crowd of people talking quietly in a large hall, indoor ambience"
+  ]
+ },
+ "mgMounted": {
+  "bank": "turret",
+  "takes": [
+   "a1",
+   "a5",
+   "a2",
+   "a4"
+  ],
+  "loud": -15.5,
+  "len": 0.42,
+  "fade": 0.3,
+  "from": [
+   0,
+   0,
+   0,
+   0,
+   0.231
+  ],
+  "cut": 32,
+  "drive": 1.4,
+  "alike": true,
+  "thump": [
+   100,
+   40,
+   0.14,
+   0.35
+  ],
+  "text": [
+   "Heavy belt-fed machine gun on a mount, one single shot, deep hard bang with a strong low punch and a heavy bolt clank, close",
+   "Browning fifty caliber machine gun, one single round fired, huge dry boom, thick bass, metal clatter, close microphone"
+  ],
+  "air": -3
+ },
+ "dieMonitor": {
+  "bank": "turret",
+  "takes": [
+   "g4",
+   "g6",
+   "g1",
+   "g7"
+  ],
+  "loud": -15.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Old tube television smashed, glass implosion and plastic debris falling, one hit, close"
+  ],
+  "hit": true
+ },
+ "crtHit": {
+  "bank": "turret",
+  "takes": [
+   "a7",
+   "a7",
+   "a6",
+   "a6"
+  ],
+  "loud": -22.5,
+  "len": 0.15,
+  "fade": 0.07,
+  "from": [
+   0,
+   0.21,
+   0,
+   0.207
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Rifle bullet punches into the thick plastic case of an old computer monitor: short hard crack of plastic with a tick of glass. Close, dry."
+  ],
+  "air": -3
+ },
+ "crtSmash": {
+  "bank": "turret",
+  "takes": [
+   "a5",
+   "a5",
+   "a6"
+  ],
+  "loud": -14.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "from": [
+   0,
+   0.561,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Thrown computer monitor bursts: sharp explosion of glass and plastic, small electric pop, shards raining down. Close, bright, half a second."
+  ]
+ },
+ "rigHit": {
+  "bank": "turret",
+  "takes": [
+   "a1",
+   "a4"
+  ],
+  "loud": -14.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy plastic and glass object crashes into a steel gun mount: loud metal clang, breaking glass, rattling ammunition belt. Very close, hard, half a second."
+  ],
+  "hit": true
+ },
+ "crtronStep": {
+  "bank": "turret",
+  "takes": [
+   "g3",
+   "g3",
+   "g2"
+  ],
+  "loud": -14.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "from": [
+   0,
+   0.132,
+   0
+  ],
+  "cut": 32,
+  "drive": 3,
+  "text": [
+   "Giant robot footstep, heavy metal stomp with rattling parts, one step, close"
+  ]
+ },
+ "crtronThrow": {
+  "bank": "turret",
+  "takes": [
+   "a4",
+   "a1",
+   "a5"
+  ],
+  "loud": -16.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Giant machine arm hurls a heavy object: fast strained servo whine, big rush of air, loose cables slapping. Large, close, half a second."
+  ]
+ },
+ "bsodCharge": {
+  "bank": "turret",
+  "takes": [
+   "g1"
+  ],
+  "loud": -16.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Big energy weapon charging up, electric whine rising in pitch for one second, science fiction"
+  ]
+ },
+ "bsodBlast": {
+  "bank": "turret",
+  "takes": [
+   "a2",
+   "a3"
+  ],
+  "loud": -12,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Electric shock wave bursts out of a giant screen and rolls through a hall: sub-bass slam, tearing digital crackle, lamps buzzing and dying. Huge, close, one second."
+  ]
+ },
+ "bsodAbort": {
+  "bank": "turret",
+  "takes": [
+   "a2"
+  ],
+  "loud": -16.0,
+  "len": 0.75,
+  "fade": 0.38,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Large electrical machine loses its power: whine drops rapidly in pitch, a relay clacks, one last short fizz. Close, three quarters of a second."
+  ]
+ },
+ "crtHum": {
+  "bank": "turret",
+  "takes": [
+   "a4",
+   "a2",
+   "a5"
+  ],
+  "loud": -24.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Old tube monitor hums and crackles: low mains buzz with a thin high whine and a short burst of static, almost like breathing. A few metres away, under one second."
+  ]
+ },
+ "mgReady": {
+  "bank": "turret",
+  "takes": [
+   "a1"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy machine gun is made ready to fire: big steel charging handle pulled back and slammed home. Close, dry, solid, half a second."
+  ]
+ },
+ "crtronRoar": {
+  "bank": "turret",
+  "takes": [
+   "a2"
+  ],
+  "loud": -13.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Roar of a giant machine made of old computers: distorted loudspeaker growl, modem-like screech and grinding metal. Angry, very large, one second."
+  ]
+ },
+ "rigDown": {
+  "bank": "turret",
+  "takes": [
+   "a1"
+  ],
+  "loud": -12,
+  "len": 1.5,
+  "fade": 0.6,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Steel machine-gun emplacement is blown apart: heavy metallic crash, mount collapsing, a few rounds popping, sandbags thudding down. Very close, one and a half seconds."
+  ],
+  "hit": true
+ },
+ "crtron_death": {
+  "bank": "turret",
+  "takes": [
+   "a2"
+  ],
+  "loud": -11,
+  "len": 3.0,
+  "fade": 1.2,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Giant robot built of old computer monitors dies: rapid popping of picture tubes and short circuits for a good second while its power whine sinks, then the whole heap of plastic, glass and steel crashes to the floor. Huge, close."
+  ]
+ },
+ "enemySpot": {
+  "bank": "world",
+  "takes": [
+   "a4",
+   "a2",
+   "p4",
+   "a1"
+  ],
+  "loud": -18.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A man-sized creature of twisted steel wire notices its prey. Rising metallic snarl out of a wet, slime-filled throat, ending in a snapping rasp. Sudden, aggressive, inhuman, a few metres away in a corridor.",
+   "Slimy monster snarls, wet throat, horror creature attack snarl, short, close"
+  ]
+ },
+ "enemyPain": {
+  "bank": "corridor",
+  "takes": [
+   "a3",
+   "a1",
+   "a4",
+   "a6",
+   "p3"
+  ],
+  "loud": -19.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "from": [
+   0.221,
+   0.154,
+   0.177,
+   0,
+   0
+  ],
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Short cry of pain from a man-sized creature made of bent steel wire with a throat full of slime. Strangled metallic squeal, like a spring twanging inside a gurgling mouth, over in a fifth of a second. A few metres away.",
+   "Slimy monster shrieks in pain, short wet gurgling shriek, horror creature, close"
+  ]
+ },
+ "enemyGrowl": {
+  "bank": "corridor",
+  "takes": [
+   "a7",
+   "a4",
+   "a3",
+   "a2"
+  ],
+  "loud": -24.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "One slow wet breath of a man-sized creature of steel wire waiting in a corridor. Bubbling throat, low metallic rattle, faint creak of bending wire. Quiet, menacing, inhuman."
+  ]
+ },
+ "cloneSpit": {
+  "bank": "corridor",
+  "takes": [
+   "k3",
+   "a7",
+   "k2",
+   "k7"
+  ],
+  "loud": -18.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Slime monster spitting a glob of goo, wet gurgling retch and splat, creature sound"
+  ]
+ },
+ "cloneDie": {
+  "bank": "world",
+  "takes": [
+   "a7",
+   "a4",
+   "a1",
+   "a3"
+  ],
+  "loud": -15.5,
+  "len": 0.9,
+  "fade": 0.45,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A man-sized creature of steel wire dies: strangled metallic shriek breaking off in a gurgle, then, after a third of a second, the wire body folds up on a hard floor with a springy clatter and a wet slap of slime. Inhuman, a few metres away."
+  ]
+ },
+ "cloneStep": {
+  "bank": "corridor",
+  "takes": [
+   "g6",
+   "g2",
+   "g5",
+   "g1"
+  ],
+  "loud": -27.0,
+  "len": 0.15,
+  "fade": 0.07,
+  "cut": 70,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "Metal claw tapping once on a stone floor, light sharp tick, close, dry"
+  ],
+  "hit": true
+ },
+ "barrelClang": {
+  "bank": "corridor",
+  "takes": [
+   "g3",
+   "g4",
+   "g6"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Bullet hits an empty steel oil drum, loud hollow metallic bong, one hit, close"
+  ],
+  "hit": true
+ },
+ "uziBurst": {
+  "bank": "corridor",
+  "takes": [
+   "a1",
+   "a3",
+   "a5",
+   "a2"
+  ],
+  "loud": -14,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 32,
+  "drive": 1.4,
+  "alike": true,
+  "text": [
+   "Two compact submachine guns fired together from both hands, one short burst of about six rounds, ten metres down a tiled corridor. Fast dry rattle, sharp cracks, hard slap of the walls. A third of a second."
+  ]
+ },
+ "minigunBurst": {
+  "bank": "corridor",
+  "takes": [
+   "a4",
+   "a6",
+   "a2"
+  ],
+  "loud": -12,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 32,
+  "drive": 1.4,
+  "alike": true,
+  "text": [
+   "Two motor-driven rotary machine guns firing one short burst ten metres away indoors. Dense tearing roar like ripping canvas, barrels whining, brass raining on the floor. Under half a second, brutal."
+  ]
+ },
+ "uziRack": {
+  "bank": "corridor",
+  "takes": [
+   "a2",
+   "a5"
+  ],
+  "loud": -18,
+  "len": 0.32,
+  "fade": 0.16,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Bolts of two compact submachine guns pulled back at the same moment: double metallic clack-clack, sharp and oily, ten metres away indoors. Three tenths of a second, threatening."
+  ]
+ },
+ "minigunSpin": {
+  "bank": "corridor",
+  "takes": [
+   "a1",
+   "a2"
+  ],
+  "loud": -19.0,
+  "len": 0.34,
+  "fade": 0.17,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Two rotary machine guns spinning up before they fire: electric motors whine from standstill to full speed in a third of a second, barrels rattling round. Ten metres away indoors, rising, cut off at the top."
+  ]
+ },
+ "doctorLaugh": {
+  "bank": "world",
+  "takes": [
+   "k5",
+   "a1"
+  ],
+  "loud": -16.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Mad scientist laughing, evil old man, short hoarse cackle, deep male voice"
+  ]
+ },
+ "doctorPain": {
+  "bank": "world",
+  "takes": [
+   "a6",
+   "a2",
+   "a6",
+   "p4"
+  ],
+  "loud": -19.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "from": [
+   0,
+   0,
+   0.493,
+   0
+  ],
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Short angry cry of pain from a mad scientist, a hoarse older man hit by a bullet. Between a gasp and a snarl, human, furious rather than weak, ten metres away indoors, a third of a second.",
+   "Old man groans in pain, one short hoarse human voice, close, dry"
+  ]
+ },
+ "doctorRage": {
+  "bank": "corridor",
+  "takes": [
+   "a3",
+   "a2"
+  ],
+  "loud": -13.0,
+  "len": 1.1,
+  "fade": 0.44,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A mad scientist loses his temper: hoarse older man, one furious rising scream that cracks into a wild cackle. Human, unhinged, ten metres away in a hall, just over one second."
+  ]
+ },
+ "doctorMutter": {
+  "bank": "corridor",
+  "takes": [
+   "a2",
+   "a3",
+   "a5"
+  ],
+  "loud": -23.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A mad scientist chuckling under his breath, a hoarse older man, ten metres away in a corridor. One short wheezing laugh through the nose, human, restless, quiet, one second."
+  ]
+ },
+ "wheelchairRoll": {
+  "bank": "corridor",
+  "takes": [
+   "a3",
+   "a4",
+   "a1"
+  ],
+  "loud": -25.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy steel wheelchair rolling one turn of its wheels over office carpet: dry squeak of the axle, spokes ticking, ammunition belts clinking softly. Ten metres away, slow, creepy, six tenths of a second."
+  ]
+ },
+ "wheelchairCrash": {
+  "bank": "corridor",
+  "takes": [
+   "a3"
+  ],
+  "loud": -15.0,
+  "len": 1.5,
+  "fade": 0.6,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy steel wheelchair with two big guns bolted on topples over on carpet: frame crashes down, hundreds of brass cartridges spill and roll, one wheel spins out. Ten metres away in a hall, one and a half seconds."
+  ]
+ },
+ "chairWhoosh": {
+  "bank": "corridor",
+  "takes": [
+   "a3",
+   "a1"
+  ],
+  "loud": -19.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy steel wheelchair shooting forward over office carpet: sudden rush of big spoked wheels, frame rattling, swinging ammunition belts clinking, loudest at the start, half a second. A few metres away."
+  ]
+ },
+ "doorSlide": {
+  "bank": "corridor",
+  "takes": [
+   "a3",
+   "a2"
+  ],
+  "loud": -19.0,
+  "len": 1.3,
+  "fade": 0.52,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Heavy steel blast door sliding open one metre away in a concrete corridor: bolts clunk back, hydraulic hiss, thick plates grinding apart on a rail, solid stop at the end. Just over one second."
+  ]
+ },
+ "doorOpen": {
+  "bank": "corridor",
+  "takes": [
+   "a3",
+   "a1"
+  ],
+  "loud": -19.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Old wooden office door with a brass knob thrown open one metre away: click of the latch, short dry creak, the door bumping against the wall. Under one second, indoors."
+  ]
+ },
+ "switchLever": {
+  "bank": "corridor",
+  "takes": [
+   "a1"
+  ],
+  "loud": -17.0,
+  "len": 0.8,
+  "fade": 0.4,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Big red lever on a riveted steel wall panel thrown down by hand: heavy clunk of the contacts, short hum of current, relay snapping in behind the plate. Very close, industrial, under one second."
+  ]
+ },
+ "sewerPlop": {
+  "bank": "corridor",
+  "takes": [
+   "a6",
+   "a3",
+   "a2"
+  ],
+  "loud": -29.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Something small dropping into shallow sewer water round the corner: one plop with a short ripple and a hollow tunnel echo, ten metres away. Quiet, lonely, under one second."
+  ],
+  "hit": true
+ },
+ "exitBeam": {
+  "bank": "corridor",
+  "takes": [
+   "n1"
+  ],
+  "loud": -27.0,
+  "loop": 3.0,
+  "from": 0.85,
+  "cut": 45,
+  "drive": 4,
+  "text": [
+   "Energy field humming, bright steady science fiction hum, constant level"
+  ],
+  "bass": -8,
+  "air": 4
+ },
+ "bulletPanel": {
+  "bank": "corridor",
+  "takes": [
+   "a6",
+   "a4",
+   "a2",
+   "a5"
+  ],
+  "loud": -23.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "One bullet punching through a fabric-covered office partition a few metres away. Dull thud, splintering chipboard, a rip of cloth, a little dust pattering down. Short, dry, soft."
+  ],
+  "hit": true
+ },
+ "bfgImpact": {
+  "bank": "corridor",
+  "takes": [
+   "a1",
+   "a6",
+   "a5"
+  ],
+  "loud": -12.0,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "Ball of plasma bursting against a wall a few metres away: hard electric crack, deep thump, sizzling arcs crawling over stone and dying out. One second, powerful."
+  ]
+ },
+ "enemyAttack": {
+  "bank": "brawler",
+  "takes": [
+   "a2",
+   "a3",
+   "a7",
+   "a1"
+  ],
+  "loud": -18.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A rough man throwing a punch with all his weight: short hoarse effort grunt and a heavy sleeve whoosh, together. Close, dry, aggressive, 0.35 seconds."
+  ]
+ },
+ "whiff": {
+  "bank": "brawler",
+  "takes": [
+   "a1",
+   "a3",
+   "a7",
+   "a2"
+  ],
+  "loud": -19.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "cut": 45,
+  "drive": 1.1,
+  "alike": true,
+  "text": [
+   "A fast fist cutting through the air past the ear and missing: one short tight whoosh with a slight sleeve flutter. Close, dry, under a quarter of a second."
+  ]
+ },
+ "punchMetal": {
+  "bank": "brawler",
+  "takes": [
+   "a2",
+   "a5",
+   "a1"
+  ],
+  "loud": -14.0,
+  "len": 0.4,
+  "fade": 0.2,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A gloved fist with a steel core slamming into thick armour plate: hard metal clank with a low hollow boom from inside the hull and a short rattle. Close, dry, instant attack, 0.4 seconds."
+  ],
+  "hit": true
+ },
+ "chairSwing": {
+  "bank": "brawler",
+  "takes": [
+   "a1",
+   "a4"
+  ],
+  "loud": -15.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A furious heavy man heaving a burning office chair over his head: hoarse bellow and a roaring rush of flame through the air, rising over half a second. Close, violent."
+  ]
+ },
+ "chairCrash": {
+  "bank": "brawler",
+  "takes": [
+   "a5",
+   "a2"
+  ],
+  "loud": -13.0,
+  "len": 0.9,
+  "fade": 0.45,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A swivel office chair thrown hard and smashing into a person: padded thud, plastic shell cracking, metal base and castors clattering across a hard floor. Close, dry, one second."
+  ],
+  "hit": true
+ },
+ "rubbleHit": {
+  "bank": "brawler",
+  "takes": [
+   "a1",
+   "a3"
+  ],
+  "loud": -14.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A fist-sized chunk of concrete thrown hard and breaking on a man's makeshift armour: blunt stone crack, crumbling grit, small pieces pattering onto asphalt. Close, dry, 0.6 seconds."
+  ],
+  "hit": true
+ },
+ "droneHum": {
+  "bank": "brawler",
+  "takes": [
+   "a3"
+  ],
+  "loud": -27.0,
+  "loop": 2.2,
+  "from": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Steady hover of a small military quadcopter three metres away: tight electric motor whine with a soft buzzing rotor flutter, constant pitch and level. Seamless two-second loop, dry."
+  ]
+ },
+ "mechCollapse": {
+  "bank": "brawler",
+  "takes": [
+   "a1"
+  ],
+  "loud": -11,
+  "len": 2.6,
+  "fade": 1.04,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "A four-metre armoured battle robot breaking apart and collapsing: explosions thudding inside a steel hull, hydraulics bursting with a hiss, then heavy armour plates crashing onto broken concrete. Close, massive, two and a half seconds."
+  ]
+ },
+ "mechStep": {
+  "bank": "brawler",
+  "takes": [
+   "a3",
+   "a4",
+   "a1"
+  ],
+  "loud": -15.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "One footstep of a four-metre steel battle robot on broken asphalt: short hydraulic whine as the leg drops, massive low thud, gravel and loose plates rattling. Close, heavy, 0.7 seconds."
+  ]
+ },
+ "mechVolley": {
+  "bank": "brawler",
+  "takes": [
+   "a4",
+   "a3"
+  ],
+  "loud": -11.5,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "A heavy rotary cannon on a battle robot firing one very short burst: five deep shots melting into a single ripping bark, spin-down whine, brass falling. Close, massive, outdoors, 0.7 seconds."
+  ]
+ },
+ "waveShout": {
+  "bank": "brawler",
+  "takes": [
+   "a1",
+   "a6",
+   "a5"
+  ],
+  "loud": -20.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A rough scavenger spotting his victim across a street: one short hoarse taunting shout without clear words. Ten metres away, outdoors, threatening, 0.7 seconds."
+  ]
+ },
+ "gunJam": {
+  "bank": "brawler",
+  "takes": [
+   "n4"
+  ],
+  "loud": -17,
+  "len": 1.05,
+  "fade": 0.2,
+  "cut": 60,
+  "drive": 1.1,
+  "text": [
+   "Rifle jammed, trigger clicks, the bolt is pulled back and forth twice with a scraping metal sound, close, dry"
+  ]
+ },
+ "gunDrop": {
+  "bank": "brawler",
+  "takes": [
+   "a3"
+  ],
+  "loud": -19.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A heavy assault rifle dropped from two metres onto a hard floor: solid metal clatter, one bounce, sling buckle rattling, then still. Close, dry, 0.7 seconds."
+  ],
+  "hit": true
+ },
+ "bananaFire": {
+  "bank": "gorilla",
+  "takes": [
+   "a2",
+   "a4",
+   "a1",
+   "a5"
+  ],
+  "loud": -17.0,
+  "len": 0.35,
+  "fade": 0.17,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Single shot from a chunky air-powered launcher spitting a glob of thick sticky goo: hollow tube thoomp, puff of air, wet rubbery squelch as it leaves the barrel. Close, dry, comic but heavy, punchy attack, under 0.3 seconds."
+  ],
+  "hit": true
+ },
+ "bananaStick": {
+  "bank": "gorilla",
+  "takes": [
+   "a5",
+   "a1",
+   "a6"
+  ],
+  "loud": -22.0,
+  "len": 0.25,
+  "fade": 0.12,
+  "from": [
+   0,
+   0.072,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "One fist-sized blob of thick wet slime slapping onto a concrete wall and sticking: flat wet splat, short gooey suction. Close, dry, medium weight, instant attack, under a quarter of a second."
+  ]
+ },
+ "bananaDetonate": {
+  "bank": "gorilla",
+  "takes": [
+   "a1",
+   "a6",
+   "a3"
+  ],
+  "loud": -14.0,
+  "len": 0.55,
+  "fade": 0.28,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Small explosion of a sticky goo charge: a tight muffled pop with a low thump, then a wet burst of slime spattering on walls. Medium close, dry, half a second, messy rather than fiery."
+  ],
+  "hit": true
+ },
+ "bananaDetonateChain": {
+  "bank": "gorilla",
+  "takes": [
+   "d3",
+   "d4"
+  ],
+  "loud": -12.0,
+  "len": 0.9,
+  "fade": 0.45,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "Three wet explosions of slime in quick succession, deep squelchy booms, goo splattering, cartoon weapon"
+  ],
+  "hit": true
+ },
+ "popupStorm": {
+  "bank": "gorilla",
+  "takes": [
+   "a3",
+   "a4"
+  ],
+  "loud": -18.0,
+  "len": 0.7,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A burst of cheap computer alert dings and plastic window pops flung out all at once: rapid staggered clicks, bright dings and a papery flutter fanning outward within half a second. Old office computer speaker, close, dry, comic and aggressive."
+  ]
+ },
+ "popupPop": {
+  "bank": "world",
+  "takes": [
+   "a1",
+   "a4",
+   "a2"
+  ],
+  "loud": -20.0,
+  "len": 0.3,
+  "fade": 0.15,
+  "from": [
+   0,
+   0.148,
+   0
+  ],
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "One cheap computer pop-up window bursting on impact: bright plastic snap, tiny error ding cut short, a few shards of thin glass. Close, dry, 0.3 seconds, comic."
+  ]
+ },
+ "dialUpScream": {
+  "bank": "gorilla",
+  "takes": [
+   "s1"
+  ],
+  "loud": -14.0,
+  "len": 0.95,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.6,
+  "text": [
+   "The computed modem of audio.js over the roar of the gorilla"
+  ],
+  "layer": [
+   [
+    "gorillaHurt/a3",
+    0.8,
+    0
+   ]
+  ]
+ },
+ "clippyTagIn": {
+  "bank": "gorilla",
+  "takes": [
+   "a1"
+  ],
+  "loud": -18.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A small steel-wire soldier reporting for duty: bright springy twang of bent steel wire, then a rifle bolt racked hard and locked. Close, dry, confident, two quick beats within half a second, metallic."
+  ]
+ },
+ "bonziTagIn": {
+  "bank": "world",
+  "takes": [
+   "apeOoh/a6",
+   "apeOoh/b1"
+  ],
+  "layer": [
+   [
+    "chestBeat/b3",
+    0.7,
+    0.4
+   ]
+  ],
+  "loud": -15,
+  "len": 1.5,
+  "fade": 0.35,
+  "cut": 45,
+  "drive": 1.2,
+  "pitch": [
+   0.72,
+   0.85
+  ],
+  "text": [
+   "Chimpanzee going ooh ooh ooh aah aah aah, excited, loud, close",
+   "Big ape shouting oo oo oo ah ah ah, deep voice, monkey sound, close",
+   "Fast hollow slaps on a big chest, five quick beats, close, dry, foley"
+  ]
+ },
+ "gorillaHurt": {
+  "bank": "gorilla",
+  "takes": [
+   "a3",
+   "r1",
+   "apeYell/b2"
+  ],
+  "loud": -14.5,
+  "len": 0.62,
+  "fade": 0.3,
+  "cut": 50,
+  "drive": 1.2,
+  "pitch": 0.86,
+  "text": [
+   "A big gorilla struck and annoyed: one short deep grunt, close, dry, chesty",
+   "Silverback gorilla grunting in pain, one deep guttural primate grunt, low chest voice, close, dry",
+   "Big ape bellows once in pain, deep open-mouthed roar, close"
+  ]
+ },
+ "gorillaLand": {
+  "bank": "world",
+  "takes": [
+   "a5",
+   "a3"
+  ],
+  "loud": -15.0,
+  "len": 0.6,
+  "fade": 0.3,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "A two-hundred-kilo gorilla landing from a jump on concrete: deep double thud of feet and knuckles, dust and grit scattering, one short low huff of breath. Close, heavy, dry, 0.6 seconds."
+  ],
+  "hit": true
+ },
+ "gorillaStomp": {
+  "bank": "gorilla",
+  "takes": [
+   "a1"
+  ],
+  "loud": -11.5,
+  "len": 1.0,
+  "fade": 0.4,
+  "cut": 32,
+  "drive": 1.4,
+  "text": [
+   "A huge gorilla slamming both fists into the ground: one crushing low impact, concrete cracking, a wave of dust and small stones rolling outward. Close, powerful, one second."
+  ],
+  "hit": true
+ },
+ "gorillaCharge": {
+  "bank": "gorilla",
+  "takes": [
+   "a2",
+   "a1"
+  ],
+  "loud": -17.0,
+  "len": 0.5,
+  "fade": 0.25,
+  "cut": 45,
+  "drive": 1.1,
+  "text": [
+   "A big gorilla charging shoulder first along a hard floor: angry snort, heavy galloping knuckles and feet, rush of air. Close, powerful, just under half a second."
+  ]
+ },
+ "gorillaChuckle": {
+  "bank": "world",
+  "takes": [
+   "a3",
+   "a5"
+  ],
+  "loud": -21.0,
+  "len": 1.2,
+  "fade": 0.48,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Chimpanzee laughing, playful ape hooting softly"
+  ],
+  "pitch": [
+   0.85,
+   0.8
+  ]
+ },
+ "gorillaDie": {
+  "bank": "gorilla",
+  "takes": [
+   "a2"
+  ],
+  "loud": -13.0,
+  "len": 1.5,
+  "fade": 0.6,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "A huge gorilla is beaten: one long falling roar that breaks into a tired groan, then his heavy body drops to the ground with a deep thud."
+  ]
+ },
+ "rageEnd": {
+  "bank": "world",
+  "takes": [
+   "a2",
+   "a5"
+  ],
+  "loud": -20,
+  "len": 0.95,
+  "fade": 0.5,
+  "cut": 80,
+  "drive": 1.1,
+  "text": [
+   "Exhausted man breathing out heavily, one long tired breath, close, dry"
+  ]
+ }
+}

@@ -14,6 +14,7 @@ import { achievements } from './achievements.js';
 import { options, difficultyMults } from './options.js';
 import { input } from './input.js';
 import { audio } from './audio.js';
+import { PACKAGE } from './recorded.js';
 import { drawBossBar } from './hud.js';
 import { particles } from './particles.js';
 import { drawText, drawTextOutlined } from './pixelfont.js';
@@ -94,6 +95,7 @@ export class BossPractice {
         this.game.transitionTarget = null;
         this.game.scene = PRACTICE_SCENES.MENU;
         this.menuIndex = 0;
+        audio.prepare(PACKAGE.platform, 'gorilla', 'world');     // no stage start fetches them for a drill
         consumeEdges();
     }
     leave(destination = 'mainMenu') {
@@ -180,6 +182,8 @@ export class BossPractice {
         g.scene = PRACTICE_SCENES.PLAY;
         audio.playTrack('bossBattle');
         audio.setMusicIntensity?.('high');
+        audio.look(g.camera.viewX);
+        audio.sfxFrom('bossEntrance', g.boss.x + g.boss.w / 2, 0.7);
         consumeEdges();
         return true;
     }
@@ -189,6 +193,7 @@ export class BossPractice {
         p.weaponLevel = 1;
         p.weaponTimer = -1;
         p.weaponInventory = [weapon];
+        p._gunFalls = 0;        // he gets it straight back
     }
     _change(dir) {
         if (this.menuIndex === 0) this.bossIndex = cycle(this.bossIndex, dir, BOSS_PRACTICE_CATALOG.length);
@@ -210,17 +215,19 @@ export class BossPractice {
             else this.start();
             return;
         }
-        if (input.isPressed('pause')) { this.leave(); return; }
+        if (input.isPressed('pause')) { audio.sfx('pause'); this.leave(); return; }
         if (input.isPressed('up')) this.menuIndex = cycle(this.menuIndex, -1, 6);
         if (input.isPressed('down')) this.menuIndex = cycle(this.menuIndex, 1, 6);
+        this._clickOnMove();
         const dir = Number(input.isPressed('right')) - Number(input.isPressed('left'));
         if (dir && this.menuIndex < 4) this._change(dir);
         if (confirm()) {
             if (this.menuIndex < 4) this._change(1);
             else if (this.menuIndex === 4) this.start();
-            else this.leave();
+            else { audio.sfx('pause'); this.leave(); }
         }
     }
+    _clickOnMove() { if (input.isPressed('up') || input.isPressed('down')) audio.sfx('select'); }
     tickPlay() {
         const g = this.game;
         if (input.isPressed('pause')) { this.pauseIndex = 0; g._enterPauseFrom(PRACTICE_SCENES.PLAY); return; }
@@ -236,6 +243,7 @@ export class BossPractice {
         g.camera.followBossArena(g.player, g.boss);
         if (g.player.requestShake) { g.camera.shake(g.player.requestShake); g.player.requestShake = 0; }
         g.camera.update();
+        audio.look(g.camera.viewX);
         g.parallax.update(g.player.x, g.player.y);
         if (g.player.hp <= 0 || g.player.isDead()) this.finish(false);
         else if (!g.boss.alive || g.boss.hp <= 0) this.finish(true);
@@ -247,13 +255,15 @@ export class BossPractice {
         this.game.scene = PRACTICE_SCENES.RESULT;
         consumeEdges();
         audio.setMusicIntensity?.('normal');
-        audio.sfx(won ? 'menu' : 'select');
+        audio.sfx(won ? 'bossDefeated' : 'select');
     }
     tickResult() {
         if (input.isPressed('pause')) { this.open(); return; }
         if (input.isPressed('up')) this.resultIndex = cycle(this.resultIndex, -1, 3);
         if (input.isPressed('down')) this.resultIndex = cycle(this.resultIndex, 1, 3);
+        this._clickOnMove();
         if (confirm()) {
+            if (this.resultIndex > 0) audio.sfx('menu');
             if (this.resultIndex === 0) this.start();
             else if (this.resultIndex === 1) this.open();
             else this.leave();
@@ -261,11 +271,14 @@ export class BossPractice {
     }
     tickPause() {
         const g = this.game;
-        if (input.isPressed('pause')) { g.scene = PRACTICE_SCENES.PLAY; audio.playTrack('bossBattle'); return; }
+        const resume = () => { g.scene = PRACTICE_SCENES.PLAY; audio.playTrack('bossBattle'); audio.sfx('pauseExit'); };
+        if (input.isPressed('pause')) { resume(); return; }
         if (input.isPressed('up')) this.pauseIndex = cycle(this.pauseIndex, -1, 4);
         if (input.isPressed('down')) this.pauseIndex = cycle(this.pauseIndex, 1, 4);
+        this._clickOnMove();
         if (confirm()) {
-            if (this.pauseIndex === 0) { g.scene = PRACTICE_SCENES.PLAY; audio.playTrack('bossBattle'); }
+            if (this.pauseIndex > 1) audio.sfx('menu');
+            if (this.pauseIndex === 0) resume();
             else if (this.pauseIndex === 1) this.start();
             else if (this.pauseIndex === 2) this.open();
             else this.leave();

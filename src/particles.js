@@ -32,6 +32,7 @@ class Particle {
         this.gravity = gravity;
         this.fade = fade;
         this.floor = null; // bounce floor, set by callers that need a floor collision
+        this.lands = null; // told once, with its x, when it first meets that floor
         this.alive = true;
     }
     update() {
@@ -42,6 +43,8 @@ class Particle {
         // a floor (set on spawn), reflect vy with damping when it crosses.
         // Only fires once per particle (this.floor cleared after bounce).
         if (this.floor != null && this.y >= this.floor && this.vy > 0) {
+            this.lands?.(this.x);
+            this.lands = null;
             this.y = this.floor;
             this.vy = -this.vy * 0.35;
             this.vx *= 0.6;
@@ -606,10 +609,10 @@ class ParticleSystem {
         }
     }
 
-    shellEject(x, y, dx, floorY = null, shotgun = false) {
+    shellEject(x, y, dx, floorY = null, shotgun = false, lands = null) {
         // Brass casing ejecting sideways + falling. floorY (optional) makes
         // the shell bounce once when it hits, then settle in place — sells
-        // the casing as a real object instead of fading into space.
+        // the casing as a real object instead of fading into space. `lands` hears of it.
         const p = this._take();
         p.init(
             x, y,
@@ -617,7 +620,7 @@ class ParticleSystem {
             -1.4 - Math.random() * 0.4,
             34, shotgun ? '#e75a42' : '#ffd040', shotgun ? 2 : 1, 0.18
         );
-        if (floorY != null) p.floor = floorY;
+        if (floorY != null) { p.floor = floorY; p.lands = lands; }
     }
 
     dust(x, y) {

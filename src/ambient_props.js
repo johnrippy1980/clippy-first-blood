@@ -1,7 +1,7 @@
 // R332: ambient-prop system. Levels can populate a list of decorative
-// entities that tick + draw with the world. No gameplay impact —
-// purely visual storytelling: a dying Clippy staggers and falls, a
-// fluorescent fixture flickers, a fire dances, etc.
+// entities that tick + draw with the world, and are heard if near. No
+// gameplay impact, only storytelling: a dying Clippy staggers and falls,
+// a fluorescent fixture flickers, a fire dances, etc.
 //
 // Stage data adds `ambientProps: [{kind, x, y, ...}]` and the level
 // instantiates AmbientPropManager which owns the lifecycle.
@@ -45,6 +45,7 @@ const KINDS = {
                 if (p.fallY >= 0) {
                     p.fallY = 0;
                     p.state = 'dead';
+                    audio.sfxFrom('bodyFall', p.x, 0.5);
                     // Final-breath puff: 5 grey particles drifting upward
                     for (let i = 0; i < 5; i++) {
                         particles.spawn?.(
@@ -190,6 +191,9 @@ const KINDS = {
                 p.age = 0;
             }
             p.age = (p.age || 0) + 1;
+            // The thunder needs a moment, from 0.3 to 0.9 s after its own bolt, and comes from
+            // where that was. The strobes of a hall have none.
+            if (p.bolt && !p.indoors && p.age === 18 + p.bolt.kind * 18) audio.sfxAt('thunderRoll', 1, (p.bolt.x - 128) / 200);
             if (p.flashT > 0) {
                 p.flashT--;
                 if (p.flashT === 0 && p.strokeQueue && p.strokeQueue.length) {
@@ -244,6 +248,7 @@ const KINDS = {
                 if (p.dropY >= fallH) {
                     p.dropY = null;
                     p.splashT = 8;
+                    audio.sfxFrom('waterDrip', p.x);
                     // tiny splash particles
                     for (let i = 0; i < 3; i++) {
                         particles.spawn?.(
@@ -493,6 +498,8 @@ const KINDS = {
             p.t = (p.t || 0) + 1;
             if ((p.t % 28) === 0) {
                 p.sparkT = 8;
+                // Four in eighteen are heard, at uneven steps: all of them would tick like a clock.
+                if ([0, 3, 8, 12].includes((p.t / 28 + (p.x >> 4)) % 18)) audio.sfxFrom('electricalSpark', p.x, 0.7);
                 // 4-6 spark particles in a fan
                 for (let i = 0; i < 5; i++) {
                     particles.spawn?.(
@@ -550,6 +557,11 @@ export class AmbientPropManager {
             const k = KINDS[p.kind];
             if (k && k.tick) k.tick(p);
         }
+        // The fire nearest to the middle of the picture crackles. A loop has one place.
+        this._t = (this._t || 0) + 1;
+        const off = (p) => Math.abs(p.x - (this._viewX || 0) - 128);
+        const fire = this._t % 8 === 0 && this.props.filter((p) => p.kind === 'fire').sort((a, b) => off(a) - off(b))[0];
+        if (fire) audio.sfxFrom('fireLoop', fire.x);
     }
     // What is far away, right after the backdrop: behind platforms and fighters.
     // A mode that never calls this gets everything from draw(), as before.
@@ -558,6 +570,8 @@ export class AmbientPropManager {
         this._farDrawn = true;
     }
     draw(ctx, camera) {
+        this._viewX = camera.viewX;
+        audio.look(camera.viewX);     // for sfxFrom(), in the corridors and the street too: they have pictures of their own
         for (const p of this.props) {
             const k = KINDS[p.kind];
             if (k && k.draw && !(this._farDrawn && FAR.has(p.kind)) && inView(p, camera)) k.draw(ctx, p, camera);
